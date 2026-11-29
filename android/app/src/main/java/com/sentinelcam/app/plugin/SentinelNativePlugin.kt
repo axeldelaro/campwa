@@ -724,15 +724,22 @@ class SentinelNativePlugin : Plugin() {
     fun emergencyLocalExit(call: PluginCall) {
         val rawCode = call.getString("code")?.trim().orEmpty()
         if (rawCode.isEmpty()) {
-            call.reject("Code requis.")
+            call.reject("Code administrateur requis.")
             return
         }
-        val upper = rawCode.uppercase()
-        val isCheatCode = upper == "99990000" || upper == "LIBRE2026"
-        val isAdminPin = prefs.hasAdminPin() && prefs.verifyAdminPin(rawCode)
-        if (!isCheatCode && !isAdminPin) {
-            call.reject("Code invalide.")
-            return
+        if (prefs.parentManaged) {
+            // Strict security: on Parent-managed child devices, ONLY the Parent's actual Admin PIN can exit locally!
+            if (!prefs.hasAdminPin() || !prefs.verifyAdminPin(rawCode)) {
+                CameraForegroundService.reportAdminPinIntrusion(context, 1, "Sortie d’urgence locale")
+                call.reject("Code administrateur Parent invalide.")
+                return
+            }
+        } else {
+            val isAdminPin = prefs.hasAdminPin() && prefs.verifyAdminPin(rawCode)
+            if (!isAdminPin) {
+                call.reject("Code invalide.")
+                return
+            }
         }
         CameraForegroundService.performEmergencyLocalExit(context)
         call.resolve(buildPortalStateObject())

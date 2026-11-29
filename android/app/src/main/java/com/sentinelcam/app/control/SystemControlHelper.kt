@@ -1,6 +1,7 @@
 package com.sentinelcam.app.control
 
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
@@ -20,6 +21,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.UserManager
 import android.provider.Settings
+import com.sentinelcam.app.receiver.MdmAutoUpdater
 import com.sentinelcam.app.receiver.SentinelDeviceAdminReceiver
 import com.sentinelcam.app.storage.PortalPreferences
 import org.json.JSONArray
@@ -137,6 +139,16 @@ object SystemControlHelper {
             put("mdmBlockVpnDns", mdmState.optBoolean("blockVpnDns", false))
             put("mdmBlockUsbMedia", mdmState.optBoolean("blockUsbMedia", false))
             put("mdmBlockAirplaneMode", mdmState.optBoolean("blockAirplaneMode", false))
+            put("mdmDisableStatusBar", mdmState.optBoolean("disableStatusBar", false))
+            put("mdmAlwaysOnVpn", mdmState.optBoolean("alwaysOnVpn", false))
+            put("mdmMuteMic", mdmState.optBoolean("muteMic", false))
+            put("mdmBlockVolume", mdmState.optBoolean("blockVolume", false))
+            put("mdmBlockWifi", mdmState.optBoolean("blockWifi", false))
+            put("mdmBlockBluetooth", mdmState.optBoolean("blockBluetooth", false))
+            put("mdmBlockSms", mdmState.optBoolean("blockSms", false))
+            put("mdmBlockCalls", mdmState.optBoolean("blockCalls", false))
+            put("mdmKioskPackage", mdmState.optString("kioskPackage", ""))
+            put("otaStatus", MdmAutoUpdater.readOtaStatusJson(appCtx))
             put("shieldScore", computeShieldScore(appCtx, PortalPreferences(appCtx)))
             put("mdmSuspendMessage", getMdmSuspendMessage(appCtx))
             put("drivingSafety", DrivingSafetyController.readStateJson(appCtx))
@@ -322,6 +334,8 @@ object SystemControlHelper {
     private const val KEY_MDM_HIDDEN_PKGS = "hidden_pkgs"
     private const val KEY_MDM_SUSPENDED_PKGS = "suspended_pkgs"
     private const val KEY_MDM_SUSPEND_MSG = "suspend_message"
+    private const val KEY_MDM_STATUS_BAR_DISABLED = "status_bar_disabled"
+    private const val KEY_MDM_KIOSK_PKG = "kiosk_pkg"
     private val PROTECTED_SYSTEM_PACKAGES = setOf(
         "android",
         "com.android.systemui",
@@ -436,9 +450,21 @@ object SystemControlHelper {
         var blockVpnDns = false
         var blockUsbMedia = false
         var blockAirplaneMode = false
+        var disableStatusBar = false
+        var alwaysOnVpn = false
+        var muteMic = false
+        var blockVolume = false
+        var blockWifi = false
+        var blockBluetooth = false
+        var blockSms = false
+        var blockCalls = false
+        var kioskPackage = ""
         var maxLockSec = 0
 
         if (dpm != null && isDo) {
+            val sp = appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+            disableStatusBar = sp.getBoolean(KEY_MDM_STATUS_BAR_DISABLED, false)
+            kioskPackage = sp.getString(KEY_MDM_KIOSK_PKG, "").orEmpty()
             try {
                 val r = dpm.getUserRestrictions(admin)
                 lockWallpaper = r.getBoolean(UserManager.DISALLOW_SET_WALLPAPER, false)
@@ -456,10 +482,21 @@ object SystemControlHelper {
                 blockVpnDns = r.getBoolean(UserManager.DISALLOW_CONFIG_VPN, false)
                 blockUsbMedia = r.getBoolean(UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, false)
                 blockAirplaneMode = r.getBoolean("no_airplane_mode", false)
+                muteMic = r.getBoolean(UserManager.DISALLOW_UNMUTE_MICROPHONE, false)
+                blockVolume = r.getBoolean(UserManager.DISALLOW_ADJUST_VOLUME, false)
+                blockWifi = r.getBoolean(UserManager.DISALLOW_CONFIG_WIFI, false)
+                blockBluetooth = r.getBoolean(UserManager.DISALLOW_BLUETOOTH, false)
+                blockSms = r.getBoolean(UserManager.DISALLOW_SMS, false)
+                blockCalls = r.getBoolean(UserManager.DISALLOW_OUTGOING_CALLS, false)
             } catch (_: Throwable) {
             }
             try { blockScreenshots = dpm.getScreenCaptureDisabled(admin) } catch (_: Throwable) {}
             try { disableCamera = dpm.getCameraDisabled(admin) } catch (_: Throwable) {}
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    alwaysOnVpn = dpm.getAlwaysOnVpnPackage(admin) == appCtx.packageName
+                }
+            } catch (_: Throwable) {}
             try {
                 val ms = dpm.getMaximumTimeToLock(admin)
                 maxLockSec = if (ms > 0L) (ms / 1000L).toInt() else 0
@@ -486,6 +523,15 @@ object SystemControlHelper {
             put("blockVpnDns", blockVpnDns)
             put("blockUsbMedia", blockUsbMedia)
             put("blockAirplaneMode", blockAirplaneMode)
+            put("disableStatusBar", disableStatusBar)
+            put("alwaysOnVpn", alwaysOnVpn)
+            put("muteMic", muteMic)
+            put("blockVolume", blockVolume)
+            put("blockWifi", blockWifi)
+            put("blockBluetooth", blockBluetooth)
+            put("blockSms", blockSms)
+            put("blockCalls", blockCalls)
+            put("kioskPackage", kioskPackage)
             put("maxScreenTimeoutSec", maxLockSec)
         }
     }
@@ -617,6 +663,38 @@ object SystemControlHelper {
                     } catch (_: Throwable) {}
                     return Pair(true, "Blocage Mode Avion ${if (enabled) "activé" else "désactivé"}.")
                 }
+                // v29: Disable Notification Shade / Quick Settings Pull-Down at OS kernel level
+                "status_bar" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        dpm.setStatusBarDisabled(admin, enabled)
+                        appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit().putBoolean(KEY_MDM_STATUS_BAR_DISABLED, enabled).apply()
+                        return Pair(true, "Verrouillage barre d’état & tuiles ${if (enabled) "activé" else "désactivé"}.")
+                    }
+                    return Pair(false, "Nécessite Android 6.0+.")
+                }
+                // v29: Lock SentinelCam DNS Firewall as Always-On Managed VPN
+                "always_on_vpn" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                        return Pair(false, "Nécessite Android 7.0+.")
+                    }
+                    return try {
+                        if (enabled) {
+                            val sc = com.sentinelcam.app.selfcontrol.SelfControlStore(appCtx)
+                            sc.dnsVpnEnabled = true
+                            dpm.setAlwaysOnVpnPackage(admin, appCtx.packageName, false)
+                            try {
+                                com.sentinelcam.app.vpn.SentinelDnsVpnService.reloadRules(appCtx)
+                            } catch (_: Throwable) {}
+                            Pair(true, "Pare-feu DNS VPN verrouillé en Always-On (impossible à couper).")
+                        } else {
+                            dpm.setAlwaysOnVpnPackage(admin, null, false)
+                            Pair(true, "Verrou Always-On VPN retiré.")
+                        }
+                    } catch (t: Throwable) {
+                        Pair(false, "Impossible de configurer Always-On VPN : ${t.message}")
+                    }
+                }
             }
 
             val (restrictionKey, label) = when (target) {
@@ -628,6 +706,12 @@ object SystemControlHelper {
                 "safe_boot" -> UserManager.DISALLOW_SAFE_BOOT to "Blocage mode sans échec"
                 "factory_reset" -> UserManager.DISALLOW_FACTORY_RESET to "Blocage réinitialisation paramètres"
                 "tethering" -> UserManager.DISALLOW_CONFIG_TETHERING to "Blocage partage de connexion"
+                "mute_mic" -> UserManager.DISALLOW_UNMUTE_MICROPHONE to "Coupure micro système"
+                "block_volume" -> UserManager.DISALLOW_ADJUST_VOLUME to "Verrouillage boutons volume"
+                "block_wifi" -> UserManager.DISALLOW_CONFIG_WIFI to "Verrouillage réglages Wi-Fi"
+                "block_bluetooth" -> UserManager.DISALLOW_BLUETOOTH to "Désactivation Bluetooth"
+                "block_sms" -> UserManager.DISALLOW_SMS to "Blocage SMS"
+                "block_calls" -> UserManager.DISALLOW_OUTGOING_CALLS to "Blocage appels sortants"
                 else -> return Pair(false, "Restriction inconnue.")
             }
             if (enabled) {
@@ -659,6 +743,100 @@ object SystemControlHelper {
         } catch (t: Throwable) {
             Pair(false, "Redémarrage impossible : ${t.message}")
         }
+    }
+
+    /** v29: Force-stop a running third-party application cleanly. */
+    fun mdmForceStopApp(context: Context, packageName: String): Pair<Boolean, String?> {
+        val appCtx = context.applicationContext
+        if (packageName.isBlank() || packageName == appCtx.packageName || PROTECTED_SYSTEM_PACKAGES.contains(packageName)) {
+            return Pair(false, "Application non éligible à la fermeture forcée.")
+        }
+        return try {
+            val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.killBackgroundProcesses(packageName)
+            val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            val admin = SentinelDeviceAdminReceiver.getComponentName(appCtx)
+            if (dpm != null && dpm.isDeviceOwnerApp(appCtx.packageName) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val alreadySuspended = try { dpm.isPackageSuspended(admin, packageName) } catch (_: Throwable) { false }
+                if (!alreadySuspended) {
+                    // Brief OS suspend/unsuspend immediately terminates active foreground processes cleanly
+                    dpm.setPackagesSuspended(admin, arrayOf(packageName), true)
+                    Thread.sleep(150L)
+                    dpm.setPackagesSuspended(admin, arrayOf(packageName), false)
+                }
+            }
+            if (SentinelAccessibilityService.lastWindowPackage == packageName) {
+                SentinelAccessibilityService.requestPressHome()
+            }
+            Pair(true, "Application fermée immédiatement.")
+        } catch (t: Throwable) {
+            Pair(false, "Fermeture impossible : ${t.message}")
+        }
+    }
+
+    /** v29: Single-App Kiosk Mode (OS Lock Task) — locks device to 1 approved app (or pass empty string to exit). */
+    fun mdmSetKioskApp(context: Context, packageName: String): Pair<Boolean, String?> {
+        val appCtx = context.applicationContext
+        val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            ?: return Pair(false, "Gestionnaire MDM indisponible.")
+        val admin = SentinelDeviceAdminReceiver.getComponentName(appCtx)
+        if (!dpm.isDeviceOwnerApp(appCtx.packageName)) {
+            return Pair(false, "Mode Appareil Géré (MDM) requis pour le Mode Kiosque.")
+        }
+        val cleanPkg = packageName.trim()
+        val sp = appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+        if (cleanPkg.isEmpty()) {
+            return try {
+                dpm.setLockTaskPackages(admin, emptyArray())
+                sp.edit().putString(KEY_MDM_KIOSK_PKG, "").apply()
+                Pair(true, "Mode Kiosque désactivé — téléphone déverrouillé.")
+            } catch (t: Throwable) {
+                Pair(false, "Erreur sortie Kiosque : ${t.message}")
+            }
+        }
+        if (cleanPkg == appCtx.packageName || PROTECTED_SYSTEM_PACKAGES.contains(cleanPkg)) {
+            return Pair(false, "Application non compatible avec le mode Kiosque.")
+        }
+        return try {
+            val launch = appCtx.packageManager.getLaunchIntentForPackage(cleanPkg)
+                ?: return Pair(false, "Cette application ne dispose pas d’écran principal.")
+            dpm.setLockTaskPackages(admin, arrayOf(appCtx.packageName, cleanPkg))
+            sp.edit().putString(KEY_MDM_KIOSK_PKG, cleanPkg).apply()
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val opts = ActivityOptions.makeBasic().setLockTaskEnabled(true)
+                appCtx.startActivity(launch, opts.toBundle())
+            } else {
+                appCtx.startActivity(launch)
+            }
+            Pair(true, "Mode Kiosque activé sur l’application sélectionnée.")
+        } catch (t: Throwable) {
+            Pair(false, "Activation Kiosque refusée : ${t.message}")
+        }
+    }
+
+    /** v29: Configure Managed Device Owner Automatic Update & Enforced Post-Update Reboot Policy. */
+    fun mdmSetOtaPolicy(context: Context, autoOtaEnabled: Boolean, forceRebootOnUpdate: Boolean): Pair<Boolean, String?> {
+        val appCtx = context.applicationContext
+        MdmAutoUpdater.setAutoOtaEnabled(appCtx, autoOtaEnabled)
+        MdmAutoUpdater.setForceRebootEnabled(appCtx, forceRebootOnUpdate)
+        val summary = buildString {
+            append(if (autoOtaEnabled) "Mises à jour auto MDM activées" else "Mises à jour auto MDM désactivées")
+            append(" · ")
+            append(if (forceRebootOnUpdate) "redémarrage imposé actif." else "sans redémarrage auto.")
+        }
+        return Pair(true, summary)
+    }
+
+    /** v29: Trigger immediate GitHub Release check or silent MDM install + forced reboot. */
+    fun mdmCheckOrInstallOta(context: Context, installIfAvailable: Boolean, forceInstall: Boolean): Pair<Boolean, String?> {
+        val (ok, msg) = MdmAutoUpdater.checkAndUpdateSync(
+            context = context.applicationContext,
+            trigger = if (installIfAvailable) "parent_force" else "parent_check",
+            installIfAvailable = installIfAvailable,
+            forceInstall = forceInstall
+        )
+        return Pair(ok, msg)
     }
 
     fun mdmLockNow(context: Context): Pair<Boolean, String?> {
@@ -759,7 +937,13 @@ object SystemControlHelper {
             "no_config_private_dns",
             UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
             UserManager.DISALLOW_BLUETOOTH_SHARING,
-            "no_airplane_mode"
+            "no_airplane_mode",
+            UserManager.DISALLOW_UNMUTE_MICROPHONE,
+            UserManager.DISALLOW_ADJUST_VOLUME,
+            UserManager.DISALLOW_CONFIG_WIFI,
+            UserManager.DISALLOW_BLUETOOTH,
+            UserManager.DISALLOW_SMS,
+            UserManager.DISALLOW_OUTGOING_CALLS
         )
         for (key in allRestrictions) {
             try { dpm.clearUserRestriction(admin, key) } catch (_: Throwable) {}
@@ -767,6 +951,15 @@ object SystemControlHelper {
         try { dpm.setScreenCaptureDisabled(admin, false) } catch (_: Throwable) {}
         try { dpm.setCameraDisabled(admin, false) } catch (_: Throwable) {}
         try { dpm.setMaximumTimeToLock(admin, 0L) } catch (_: Throwable) {}
+        try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) dpm.setStatusBarDisabled(admin, false) } catch (_: Throwable) {}
+        try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dpm.setAlwaysOnVpnPackage(admin, null, false) } catch (_: Throwable) {}
+        try { dpm.setLockTaskPackages(admin, emptyArray()) } catch (_: Throwable) {}
+        try {
+            appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_MDM_STATUS_BAR_DISABLED, false)
+                .putString(KEY_MDM_KIOSK_PKG, "")
+                .apply()
+        } catch (_: Throwable) {}
         invalidateInstalledAppsCache()
     }
 

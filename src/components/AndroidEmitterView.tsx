@@ -537,54 +537,78 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
 
   /* ==================== MODE A: INSTALLATION & ASSOCIATION ==================== */
   if (!portal.parentManaged) {
+    const essentialKeys = new Set(['usage', 'overlay', 'accessibility', 'battery', 'vpn-dns']);
+    const essentialMissing = missingOsSteps.filter((s) => essentialKeys.has(s.key));
+    const optionalMissing = missingOsSteps.filter((s) => !essentialKeys.has(s.key));
+    const totalChecks = 1 + essentialKeys.size;
+    const completedChecks =
+      (portal.deviceAdminActive ? 1 : 0) + Math.max(0, essentialKeys.size - essentialMissing.length);
+    const readinessPct = Math.round((completedChecks / totalChecks) * 100);
+
     return (
-      <div className="mx-auto max-w-md space-y-4 px-4 py-6">
-        {/* Clean Kidslox Mode Chooser: Child Parental Control vs Anti-Addiction Self-Control */}
-        <div className="kl-card p-3">
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-white/[0.06]">
+      <div className="mx-auto max-w-md space-y-4 px-4 py-5">
+        {/* Clean Mode Switcher: Parental Control vs Anti-Addiction Self-Control */}
+        <div className="sc-card p-3.5">
+          <div className="sc-segment grid-cols-2">
             <button
               type="button"
               onClick={() => setLocalAppMode('child')}
-              className="rounded-lg bg-white py-2 text-xs font-bold text-sky-600 shadow-sm dark:bg-slate-800 dark:text-sky-400"
+              className="rounded-lg bg-white py-2 text-xs font-semibold text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white"
             >
               Contrôle Parental
             </button>
             <button
               type="button"
               onClick={() => setLocalAppMode('self')}
-              className="rounded-lg py-2 text-xs font-bold text-slate-600 transition hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              className="rounded-lg py-2 text-xs font-medium text-gray-600 transition hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
             >
               Auto-Contrôle (Pacte)
             </button>
           </div>
-          <p className="mt-2 px-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-            Envie de bloquer vos propres addictions (DNS/VPN, Shorts/Reels, Détox) avec déverrouillage scellé sur un lieu de la carte ? Passez en{' '}
+          <p className="mt-2.5 px-0.5 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+            Configurez cet appareil pour un enfant, ou basculez en{' '}
             <button
               type="button"
               onClick={() => setLocalAppMode('self')}
-              className="font-bold text-emerald-600 underline dark:text-emerald-400"
+              className="font-semibold text-blue-600 underline dark:text-blue-400"
             >
-              Mode Auto-Contrôle
+              Auto-Contrôle scellé par lieu GPS
             </button>
             .
           </p>
         </div>
 
+        {/* Setup Readiness Progress Strip */}
+        <div className="sc-card p-4">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-gray-900 dark:text-white">
+              Préparation de l’appareil
+            </span>
+            <span className="sc-tabular font-mono text-[11px] font-medium text-gray-500 dark:text-gray-400">
+              {completedChecks}/{totalChecks} prêtes ({readinessPct}%)
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                readinessPct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+              }`}
+              style={{ width: `${Math.max(8, readinessPct)}%` }}
+            />
+          </div>
+        </div>
+
         {/* Step 1: Mandatory Android Device Admin at Install */}
-        <div
-          className={`rounded-2xl border p-4 ${
-            portal.deviceAdminActive
-              ? 'border-emerald-500/25 bg-emerald-500/[0.06]'
-              : 'border-amber-500/40 bg-amber-500/[0.08]'
-          }`}
-        >
+        <div className="sc-card p-4">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={handleSecretShieldTap}
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl active:scale-95 ${
-                  portal.deviceAdminActive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg active:scale-95 ${
+                  portal.deviceAdminActive
+                    ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400'
+                    : 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400'
                 }`}
               >
                 {portal.deviceAdminActive ? (
@@ -594,13 +618,13 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 )}
               </button>
               <div>
-                <div className="text-xs font-semibold text-white">
-                  1. Droits administrateur Android
+                <div className="text-xs font-semibold text-gray-900 dark:text-white">
+                  1. Administrateur d’appareil Android
                 </div>
-                <div className="text-[11px] text-zinc-400">
+                <div className="text-[11px] text-gray-500 dark:text-gray-400">
                   {portal.deviceAdminActive
                     ? 'Verrouillage anti-désinstallation actif'
-                    : 'Requis pour verrouiller la désinstallation par défaut'}
+                    : 'Requis pour protéger SentinelCam'}
                 </div>
               </div>
             </div>
@@ -609,7 +633,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 type="button"
                 disabled={busy}
                 onClick={() => void handleRequestDeviceAdmin()}
-                className="shrink-0 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-40"
+                className="shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white sc-solid-white hover:bg-slate-800 disabled:opacity-40 dark:bg-blue-600 dark:hover:bg-blue-700"
               >
                 Activer
               </button>
@@ -618,14 +642,15 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         </div>
 
         {/* Step 2: Bind to Parent Website */}
-        <div className="rounded-2xl border border-white/[0.08] bg-zinc-900/75 p-5">
-          <div className="text-xs font-semibold text-white">2. Associer à l’Espace Parent</div>
-          <p className="mt-1 text-[11px] text-zinc-400">
-            Saisissez le code à 6 caractères affiché sur le site Parent. Toutes les protections seront
-            verrouillées par défaut.
+        <div className="sc-card p-4 sm:p-5">
+          <div className="text-xs font-semibold text-gray-900 dark:text-white">
+            2. Associer à la console Parent
+          </div>
+          <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+            Saisissez le code à 6 caractères affiché sur votre Espace Parent.
           </p>
 
-          <form onSubmit={(e) => void handlePair(e)} className="mt-4 space-y-3">
+          <form onSubmit={(e) => void handlePair(e)} className="mt-3.5 space-y-2.5">
             <input
               type="text"
               inputMode="text"
@@ -634,13 +659,13 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
               maxLength={6}
               value={pairCode}
               onChange={(e) => setPairCode(normalizePairingCode(e.target.value))}
-              placeholder="CODE PARENT"
-              className="w-full rounded-xl border border-white/10 bg-zinc-950 py-3 text-center font-mono text-lg font-semibold uppercase tracking-[0.28em] text-white placeholder-zinc-600 focus:border-emerald-400 focus:outline-none"
+              placeholder="CODE 6 CAR."
+              className="w-full rounded-xl border border-gray-200 bg-gray-50 py-3 text-center font-mono text-lg font-semibold uppercase tracking-[0.28em] text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
             />
             <button
               type="submit"
               disabled={busy || pairCode.length !== 6}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-3 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-35"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-35"
             >
               {portal.pairStatus === 'pairing' ? (
                 <>
@@ -654,7 +679,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           </form>
 
           {(pairMessage || portal.pairStatus === 'timeout') && (
-            <div className="mt-3 text-center text-xs text-emerald-300">
+            <div className="mt-3 text-center text-xs text-blue-600 dark:text-blue-400">
               {portal.pairStatus === 'timeout'
                 ? 'Temps écoulé — vérifiez le code affiché sur le site Parent.'
                 : pairMessage}
@@ -662,14 +687,16 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           )}
         </div>
 
-        {/* Step 3: One-Time Android OS Permissions */}
-        {missingOsSteps.length > 0 && (
-          <div className="rounded-2xl border border-white/[0.08] bg-zinc-900/75 p-4">
-            <div className="text-xs font-semibold text-white">
-              3. Autorisations système ({missingOsSteps.length})
+        {/* Step 3: Essential Permissions (Clean Grouped List) */}
+        {essentialMissing.length > 0 && (
+          <div className="sc-card overflow-hidden">
+            <div className="border-b border-gray-100 px-4 py-3 dark:border-white/[0.06]">
+              <div className="text-xs font-semibold text-gray-900 dark:text-white">
+                3. Protections essentielles ({essentialMissing.length})
+              </div>
             </div>
-            <div className="mt-2.5 space-y-1.5">
-              {missingOsSteps.map((step) => {
+            <div className="divide-y divide-gray-100 dark:divide-white/[0.06]">
+              {essentialMissing.map((step) => {
                 const Icon = step.icon;
                 return (
                   <button
@@ -677,18 +704,54 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                     type="button"
                     disabled={busy}
                     onClick={() => void step.action()}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-zinc-950 px-3 py-2.5 text-left text-xs text-zinc-200 transition hover:border-white/20"
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs text-gray-800 transition hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/[0.03]"
                   >
-                    <span className="inline-flex items-center gap-2">
-                      <Icon className="h-3.5 w-3.5 text-zinc-400" />
-                      <span>{step.label}</span>
+                    <span className="inline-flex items-center gap-2.5">
+                      <Icon className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span className="font-medium">{step.label}</span>
                     </span>
-                    <span className="shrink-0 font-medium text-emerald-400">Autoriser</span>
+                    <span className="shrink-0 font-semibold text-blue-600 dark:text-blue-400">
+                      Autoriser
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
+        )}
+
+        {/* Optional Supervision Permissions (Collapsible Details) */}
+        {optionalMissing.length > 0 && (
+          <details className="sc-card overflow-hidden">
+            <summary className="cursor-pointer list-none px-4 py-3 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-white/[0.02]">
+              <div className="flex items-center justify-between">
+                <span>Fonctions optionnelles ({optionalMissing.length} à activer)</span>
+                <span className="text-[11px] text-gray-400">Afficher</span>
+              </div>
+            </summary>
+            <div className="divide-y divide-gray-100 border-t border-gray-100 dark:divide-white/[0.06] dark:border-white/[0.06]">
+              {optionalMissing.map((step) => {
+                const Icon = step.icon;
+                return (
+                  <button
+                    key={step.key}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void step.action()}
+                    className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs text-gray-700 transition hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-white/[0.03]"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Icon className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                      <span>{step.label}</span>
+                    </span>
+                    <span className="shrink-0 font-medium text-blue-600 dark:text-blue-400">
+                      Autoriser
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </details>
         )}
 
         {/* Brand-Smart Manufacturer Anti-Sleep Assistant */}
@@ -1107,12 +1170,14 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       )}
 
       {/* 3-Tab Child Navigation (Accueil / Règles & Système / Appareil) */}
-      <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-white/[0.08] bg-zinc-900/75 p-1.5">
+      <div className="sc-segment grid-cols-3">
         <button
           type="button"
           onClick={() => setChildTab('home')}
-          className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium transition ${
-            childTab === 'home' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+            childTab === 'home'
+              ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+              : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
           }`}
         >
           <LayoutDashboard className="h-3.5 w-3.5" />
@@ -1121,8 +1186,10 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         <button
           type="button"
           onClick={() => setChildTab('rules')}
-          className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium transition ${
-            childTab === 'rules' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+            childTab === 'rules'
+              ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+              : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
           }`}
         >
           <ShieldCheck className="h-3.5 w-3.5" />
@@ -1131,14 +1198,16 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         <button
           type="button"
           onClick={() => setChildTab('device')}
-          className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium transition ${
-            childTab === 'device' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+            childTab === 'device'
+              ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+              : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
           }`}
         >
           <Smartphone className="h-3.5 w-3.5" />
           Appareil
           {(missingOsSteps.length > 0 || needsDeviceAdmin) && (
-            <span className="rounded-full bg-amber-400 px-1.5 font-mono text-[9px] font-bold text-zinc-950">
+            <span className="sc-tabular rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold text-white sc-solid-white">
               {missingOsSteps.length + (needsDeviceAdmin ? 1 : 0)}
             </span>
           )}

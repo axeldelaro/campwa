@@ -780,6 +780,16 @@ export interface DataScreenTimeMsg {
   dnsBlockedTodayCount?: number;
   recentDnsLogs?: DnsLogEntry[];
   feedKillerTargets?: string[];
+  globalDailyLimitMinutes?: number;
+  globalDailyBonusMinutes?: number;
+  globalDailyEffectiveMinutes?: number;
+  globalDailyCapExceeded?: boolean;
+  parentQuarantineNewApps?: boolean;
+  blockedAppCategories?: string[];
+  mandatoryMessageText?: string;
+  mandatoryMessageSentAtMs?: number;
+  mandatoryMessageAckAtMs?: number;
+  mandatoryMessagePending?: boolean;
   error?: string;
   ts: number;
 }
@@ -1332,6 +1342,21 @@ export interface DrivingSafetyState {
   lastSpeedKmh: number;
 }
 
+export interface OtaUpdateStatus {
+  deviceOwner: boolean;
+  installedVersionName: string;
+  installedVersionCode: number;
+  latestReleaseTag: string;
+  lastAppliedTag: string;
+  updateAvailable: boolean;
+  autoOtaEnabled: boolean;
+  forceRebootOnUpdate: boolean;
+  otaState: 'idle' | 'checking' | 'available' | 'downloading' | 'verifying' | 'installing' | 'installed' | 'up_to_date' | 'error' | string;
+  otaMessage: string;
+  otaProgressPct: number;
+  lastCheckMs: number;
+}
+
 export type MdmRestrictionTarget =
   | 'wallpaper'
   | 'location'
@@ -1349,7 +1374,15 @@ export type MdmRestrictionTarget =
   | 'apps_control'
   | 'vpn_dns'
   | 'usb_media'
-  | 'airplane_mode';
+  | 'airplane_mode'
+  | 'status_bar'
+  | 'always_on_vpn'
+  | 'mute_mic'
+  | 'block_volume'
+  | 'block_wifi'
+  | 'block_bluetooth'
+  | 'block_sms'
+  | 'block_calls';
 
 export interface CmdSetAdvancedControlsMsg {
   type: 'CMD_SET_ADVANCED_CONTROLS';
@@ -1375,6 +1408,12 @@ export interface CmdSetAdvancedControlsMsg {
   dnsWhitelist?: string[];
   dnsBlockedKeywords?: string[];
   feedKillerTargets?: string[];
+  globalDailyLimitMinutes?: number;
+  globalDailyBonusDelta?: number;
+  parentQuarantineNewApps?: boolean;
+  blockedAppCategories?: string[];
+  mandatoryMessageText?: string;
+  clearMandatoryMessage?: boolean;
   ts: number;
 }
 
@@ -1395,7 +1434,12 @@ export interface CmdSystemControlMsg {
     | 'mdm_lock_now'
     | 'mdm_reboot'
     | 'mdm_harden_all'
-    | 'set_driving_safety';
+    | 'set_driving_safety'
+    | 'mdm_force_stop_app'
+    | 'mdm_kiosk_app'
+    | 'mdm_set_ota_policy'
+    | 'mdm_check_update'
+    | 'mdm_force_update';
   stream?: 'music' | 'ring' | 'alarm';
   percent?: number;
   mode?: 'normal' | 'vibrate' | 'silent';
@@ -1409,6 +1453,9 @@ export interface CmdSystemControlMsg {
   thresholdKmh?: number;
   suspendApps?: boolean;
   silentRinger?: boolean;
+  autoOtaEnabled?: boolean;
+  forceRebootOnUpdate?: boolean;
+  forceReinstall?: boolean;
   ts: number;
 }
 
@@ -1448,6 +1495,16 @@ export interface DataSystemStatusMsg {
   mdmBlockVpnDns?: boolean;
   mdmBlockUsbMedia?: boolean;
   mdmBlockAirplaneMode?: boolean;
+  mdmDisableStatusBar?: boolean;
+  mdmAlwaysOnVpn?: boolean;
+  mdmMuteMic?: boolean;
+  mdmBlockVolume?: boolean;
+  mdmBlockWifi?: boolean;
+  mdmBlockBluetooth?: boolean;
+  mdmBlockSms?: boolean;
+  mdmBlockCalls?: boolean;
+  mdmKioskPackage?: string;
+  otaStatus?: OtaUpdateStatus;
   shieldScore?: number;
   mdmSuspendMessage?: string;
   drivingSafety?: DrivingSafetyState;

@@ -711,6 +711,13 @@ object ScreenTimeHelper {
             put("multiWindowGuardEnabled", prefs.multiWindowGuardEnabled)
             put("quickSettingsGuardEnabled", prefs.quickSettingsGuardEnabled)
             put("backdoorGuardEnabled", prefs.backdoorGuardEnabled)
+            put("globalDailyLimitMinutes", prefs.globalDailyLimitMinutes)
+            put("globalDailyBonusMinutes", prefs.getGlobalDailyBonusMinutes())
+            put("parentQuarantineNewApps", prefs.parentQuarantineNewApps)
+            put("blockedAppCategories", JSONArray(prefs.getBlockedAppCategories().toList()))
+            put("mandatoryMessagePending", prefs.isMandatoryMessagePending())
+            put("mandatoryMessageText", prefs.mandatoryMessageText)
+            put("mandatoryMessageAckAtMs", prefs.mandatoryMessageAckAtMs)
             // v28 Local DNS/VPN Firewall & Feed Killer state (visible on Parent Web Dashboard too!)
             val sc = com.sentinelcam.app.selfcontrol.SelfControlStore(context)
             val todayStartMs = Calendar.getInstance().apply {
@@ -1008,6 +1015,63 @@ object ScreenTimeHelper {
             put("avgDailyUnlocks7d", avgDailyUnlocks7d)
             if (unlocksDeltaPct != null) put("unlocksDeltaPct", unlocksDeltaPct)
         }
+    }
+
+    private val SOCIAL_CATEGORY_PKGS = setOf(
+        "com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go",
+        "com.ss.android.ugc.trill.go", "com.ss.android.ugc.aweme", "com.instagram.android",
+        "com.snapchat.android", "com.facebook.katana", "com.facebook.orca", "com.twitter.android",
+        "com.reddit.frontpage", "com.discord", "com.bereal.ft", "com.pinterest",
+        "org.telegram.messenger", "com.whatsapp", "com.tumblr", "com.threads.android",
+        "com.instagram.barcelona"
+    )
+    private val VIDEO_CATEGORY_PKGS = setOf(
+        "com.google.android.youtube", "com.netflix.mediaclient", "tv.twitch.android.app",
+        "com.disney.disneyplus", "com.amazon.avod.thirdpartyclient", "com.crunchyroll.crunchyroid",
+        "com.hbo.hbonow", "com.molotov.app", "fr.francetv.pluzz", "com.mycanal.android"
+    )
+    private val BROWSER_CATEGORY_PKGS = setOf(
+        "com.android.chrome", "com.chrome.beta", "org.mozilla.firefox", "com.microsoft.emmx",
+        "com.brave.browser", "com.opera.browser", "com.opera.mini.native",
+        "com.sec.android.app.sbrowser", "com.duckduckgo.mobile.android", "com.vivaldi.browser"
+    )
+    private val SHOPPING_CATEGORY_PKGS = setOf(
+        "com.amazon.mShop.android.shopping", "com.einnovation.temu", "com.zzkko",
+        "com.alibaba.aliexpresshd", "com.vinted", "com.ebay.mobile", "fr.leboncoin"
+    )
+
+    fun getAppCategoryForPackage(context: Context, pkg: String): String? {
+        val l = pkg.lowercase(Locale.US)
+        if (SOCIAL_CATEGORY_PKGS.contains(l)) return "social"
+        if (VIDEO_CATEGORY_PKGS.contains(l)) return "video"
+        if (BROWSER_CATEGORY_PKGS.contains(l) || l.contains("browser")) return "browsers"
+        if (SHOPPING_CATEGORY_PKGS.contains(l)) return "shopping"
+        if (l.contains("roblox") || l.contains("supercell") || l.contains("minecraft") ||
+            l.contains("epicgames") || l.contains("fortnite") || l.contains("pubg") ||
+            l.contains("freefire") || l.contains("brawlstars") || l.contains("clash") ||
+            l.contains("king.candycrush") || l.contains("activision") || l.contains("ea.gp")
+        ) return "games"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val ai = context.packageManager.getApplicationInfo(pkg, 0)
+                when (ai.category) {
+                    android.content.pm.ApplicationInfo.CATEGORY_GAME -> return "games"
+                    android.content.pm.ApplicationInfo.CATEGORY_SOCIAL -> return "social"
+                    android.content.pm.ApplicationInfo.CATEGORY_VIDEO -> return "video"
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    fun getCategoryLabelFr(cat: String): String = when (cat) {
+        "social" -> "Réseaux sociaux"
+        "games" -> "Jeux"
+        "video" -> "Vidéos & Streaming"
+        "browsers" -> "Navigateurs Web"
+        "shopping" -> "Achats en ligne"
+        else -> cat
     }
 
     fun resolveAppName(pm: PackageManager, packageName: String): String {

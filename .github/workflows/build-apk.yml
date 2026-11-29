@@ -145,25 +145,25 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v28.1.${{ github.run_number }}
-          name: "SentinelCam v28.1.${{ github.run_number }} (Audit & Fiabilisation Complète Contrôle Parental + DNS/VPN IPv4/IPv6 + UI Clair/Sombre)"
+          tag_name: v29.0.${{ github.run_number }}
+          name: "SentinelCam v29.0.${{ github.run_number }} (Refonte UI Native + MDM OTA Auto-Update & Redémarrage + TikTok Scroll Fix + Forteresse Accessibilité)"
           body: |
-            ### SentinelCam v28.1 (`v28.1.${{ github.run_number }}`)
+            ### SentinelCam v29.0 (`v29.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Corrections Critiques du Contrôle Parental & Auto-Contrôle** :
-              - **Suppression de la boucle de blocage sur l’écran d’accueil** : le garde-fou anti-désinstallation sur le launcher ne se déclenche désormais que sur le menu « Infos appli / Désinstaller » ciblant SentinelCam, jamais sur la simple icône du bureau.
-              - **Popups de permissions Android débloquées** : `permissioncontroller` n’est plus bloqué et une fenêtre de grâce est accordée automatiquement lors de chaque demande de permission (Caméra, Micro, GPS, SMS, Contacts, Galerie, VPN, Admin).
-              - **PIN Paramètres véritablement chirurgical** : le menu principal des Paramètres Android (Wi-Fi, Bluetooth, Son, Luminosité) reste accessible, tandis que les sous-pages critiques (Accessibilité, Admin, Développeur, Réinitialisation, Date/Heure, Infos SentinelCam) sont bloquées avec précision. Le Play Store reste strictement verrouillé quand l’option anti-contournement est active.
-              - **Détection Shorts / Reels / Incognito sans faux positifs** : le Tueur de flux et le compteur de swipes ciblent uniquement les vrais lecteurs plein écran (les vidéos longues YouTube et fils normaux Instagram/Facebook ne sont plus fermés), et le bloqueur Incognito ne ferme plus les pages web ordinaires.
-              - **Réactivité `< 50 ms` sur les blocages d’applis** : `AppLockMonitor` priorise la détection instantanée Accessibilité, résout l’heure exacte de fin de couvre-feu sommeil, et évite tout conflit entre Mode Parent et Mode Auto-Contrôle lors de l’appairage.
-            - **Pare-feu DNS/VPN Local durci Android 14/15 & 4G/5G IPv6** :
-              - Déclaration `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` sur Android 14/15 (`targetSdk 34`), bascule réseau fluide (`setUnderlyingNetworks(null)`), prise en charge complète des paquets DNS **IPv6 UDP/53** (zéro fuite sur opérateurs 4G/5G), et correction de SafeSearch sur requêtes `AAAA`/`HTTPS` (Google/YouTube).
-            - **Connexion & Commandes 100 % garanties** :
-              - Keepalive MQTT calibré (`90s`, ping `45s`), mode Haute Disponibilité automatique pendant l’appairage 6 caractères, et **file d’attente hors-ligne + réveil push automatique** étendus à 100 % des règles parentales.
-            - **Finition Visuelle Kidslox Clair & Sombre** :
-              - Contraste corrigé sur 100 % des cartes, dégradés, badges et boutons en thème Clair et Sombre (Web & Android), et refonte haute lisibilité de l’écran de verrouillage natif `AppBlockActivity`.
+            - **Mises à jour MDM automatiques + Redémarrage imposé (`Device Owner`)** :
+              - Vérification automatique des nouvelles releases au démarrage et toutes les 4 h (ou à la demande depuis la console Parent), vérification de l’intégrité du package et de la version, installation silencieuse via `PackageInstaller.Session`, puis redémarrage officiel `DevicePolicyManager.reboot()` dès que la version change.
+            - **Détection TikTok / Shorts / Reels 100 % fonctionnelle & Forteresse Accessibilité** :
+              - Ajout de `flagReportViewIds` + triple moteur de détection de swipes (compatible `VerticalViewPager` TikTok à `scrollDeltaY == 0`, empreinte de contenu et variantes régionales/Lite), ajout de TikTok au Tueur de flux.
+              - Audit anti-désinstallation complet : suppression des anciens codes statiques de secours, verrouillage instantané dans `onDisableRequested()` et `onUnbind()`, protection du bouton Désinstaller dans le Play Store, barre de recherche Paramètres et gestionnaires OEM (Samsung/Xiaomi/Huawei/Vivo), inspection multi-fenêtres complète.
+            - **Nouveaux contrôles parentaux avancés (MDM & Hors-MDM)** :
+              - Plafond journalier global d’écran + Bonus/Malus instantané (`+15m`, `+30m`, `-15m`).
+              - Bloqueur de catégories d’applications en 1 clic (`Réseaux`, `Jeux`, `Vidéos`, `Navigateurs`, `Achats`).
+              - Message parent obligatoire avec accusé de lecture (« J’ai lu et compris ») et quarantaine auto des nouvelles applications en Mode Parent.
+              - 8 nouveaux verrous MDM + Force-Stop & Mode Kiosque mono-application : VPN DNS Always-On verrouillé, barre d’état/tuiles désactivée, micro coupé, volume bloqué, Wi-Fi/Bluetooth/SMS/Appels sortants verrouillables.
+            - **Refonte complète de l’interface globale (Web Parent & App Android)** :
+              - Design produit sobre, plat et structuré inspiré Apple Screen Time / Kidslox (navigation latérale desktop + barre d’onglets mobile, interrupteurs natifs animés, hiérarchie visuelle épurée en mode Clair et Sombre).
 
             `MDM_SIGNATURE_CHECKSUM:${{ env.MDM_SIG_HASH }}`
           files: ./SentinelCam.apk

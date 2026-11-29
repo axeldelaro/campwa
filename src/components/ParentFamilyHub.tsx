@@ -768,18 +768,18 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-3">
                         <div
-                          className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-xs font-extrabold text-white kl-solid-white shadow-sm ${
+                          className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-semibold text-white sc-solid-white ${
                             live?.lostModeEnabled || (live?.screenPausedUntilMs ?? 0) > Date.now()
-                              ? 'bg-gradient-to-br from-rose-500 to-red-600'
+                              ? 'bg-rose-600'
                               : live?.online
-                                ? 'bg-gradient-to-br from-sky-500 to-emerald-500'
-                                : 'bg-gradient-to-br from-slate-400 to-slate-500'
+                                ? 'bg-slate-900 dark:bg-blue-600'
+                                : 'bg-slate-400 dark:bg-slate-700'
                           }`}
                         >
                           {(child.childName || child.deviceName || 'E').trim().slice(0, 2).toUpperCase()}
                           <span
-                            className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-white dark:ring-zinc-950 ${
-                              live?.online ? 'bg-emerald-400' : 'bg-slate-400'
+                            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-[#131720] ${
+                              live?.online ? 'bg-emerald-500' : 'bg-gray-400'
                             }`}
                           />
                         </div>

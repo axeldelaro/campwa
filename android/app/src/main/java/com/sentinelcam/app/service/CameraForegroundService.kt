@@ -3043,6 +3043,44 @@ class CameraForegroundService : Service() {
                                     val (ok, err) = SystemControlHelper.mdmRebootDevice(applicationContext)
                                     opOk = ok; opMsg = err ?: "Redémarrage lancé."
                                 }
+
+                                "mdm_force_stop_app" -> {
+                                    val pkg = msg.optString("packageName", "")
+                                    val (ok, err) = SystemControlHelper.mdmForceStopApp(applicationContext, pkg)
+                                    opOk = ok; opMsg = err ?: "Application fermée."
+                                }
+
+                                "mdm_kiosk_app" -> {
+                                    val pkg = msg.optString("packageName", "")
+                                    val (ok, err) = SystemControlHelper.mdmSetKioskApp(applicationContext, pkg)
+                                    opOk = ok; opMsg = err ?: "Mode kiosque mis à jour."
+                                }
+
+                                "mdm_set_ota_policy" -> {
+                                    val autoOta = msg.optBoolean("autoOtaEnabled", true)
+                                    val forceReboot = msg.optBoolean("forceRebootOnUpdate", true)
+                                    val (ok, err) = SystemControlHelper.mdmSetOtaPolicy(applicationContext, autoOta, forceReboot)
+                                    opOk = ok; opMsg = err ?: "Politique de mise à jour MDM enregistrée."
+                                }
+
+                                "mdm_check_update" -> {
+                                    val (ok, err) = SystemControlHelper.mdmCheckOrInstallOta(
+                                        applicationContext,
+                                        installIfAvailable = false,
+                                        forceInstall = false
+                                    )
+                                    opOk = ok; opMsg = err
+                                }
+
+                                "mdm_force_update" -> {
+                                    val forceReinstall = msg.optBoolean("forceReinstall", false)
+                                    val (ok, err) = SystemControlHelper.mdmCheckOrInstallOta(
+                                        applicationContext,
+                                        installIfAvailable = true,
+                                        forceInstall = forceReinstall
+                                    )
+                                    opOk = ok; opMsg = err
+                                }
                             }
 
                             val snap = SystemControlHelper.readSystemSnapshot(applicationContext)
@@ -3122,6 +3160,38 @@ class CameraForegroundService : Service() {
                         }
                         if (msg.has("backdoorGuardEnabled")) {
                             prefs.backdoorGuardEnabled = msg.optBoolean("backdoorGuardEnabled", true)
+                        }
+                        // v29 Global Daily Cap, Instant Bonus/Penalty, Parent Auto-Quarantine, Category Blocker & Mandatory Read-Receipt Message
+                        if (msg.has("globalDailyLimitMinutes")) {
+                            prefs.globalDailyLimitMinutes = msg.optInt("globalDailyLimitMinutes", 0)
+                        }
+                        if (msg.has("globalDailyBonusDelta")) {
+                            val delta = msg.optInt("globalDailyBonusDelta", 0)
+                            if (delta != 0) {
+                                prefs.addGlobalDailyBonusMinutes(delta)
+                            }
+                        }
+                        if (msg.has("parentQuarantineNewApps")) {
+                            prefs.parentQuarantineNewApps = msg.optBoolean("parentQuarantineNewApps", false)
+                        }
+                        if (msg.has("blockedAppCategories")) {
+                            val arr = msg.optJSONArray("blockedAppCategories")
+                            val set = LinkedHashSet<String>()
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    arr.optString(i, "").trim().lowercase(java.util.Locale.US)
+                                        .takeIf { it.isNotEmpty() }?.let { set.add(it) }
+                                }
+                            }
+                            prefs.setBlockedAppCategories(set)
+                        }
+                        if (msg.optBoolean("clearMandatoryMessage", false)) {
+                            prefs.acknowledgeMandatoryMessage()
+                        } else if (msg.has("mandatoryMessageText")) {
+                            val txt = msg.optString("mandatoryMessageText", "").trim()
+                            if (txt.isNotEmpty()) {
+                                prefs.setMandatoryMessage(txt)
+                            }
                         }
                         // v28 Remote DNS/VPN Firewall & In-App Addictive Feed Killer (Parent-managed)
                         val sc = com.sentinelcam.app.selfcontrol.SelfControlStore(applicationContext)

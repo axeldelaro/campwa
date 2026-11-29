@@ -1164,6 +1164,106 @@ class PortalPreferences(context: Context) {
         }
     }
 
+    /* ==================== V29 ENHANCED PARENTAL CONTROLS (DAILY CAP, CATEGORIES, QUARANTINE, ACK MSG) ==================== */
+
+    var globalDailyLimitMinutes: Int
+        get() = prefs.getInt(KEY_GLOBAL_DAILY_LIMIT_MIN, 0).coerceIn(0, 720)
+        set(value) {
+            prefs.edit().putInt(KEY_GLOBAL_DAILY_LIMIT_MIN, value.coerceIn(0, 720)).commit()
+        }
+
+    fun getGlobalDailyBonusMinutes(): Int {
+        synchronized(LOCK) {
+            val raw = prefs.getString(KEY_GLOBAL_DAILY_BONUS, null) ?: return 0
+            return try {
+                val obj = JSONObject(raw)
+                if (obj.optString("date") != todayDateKey()) return 0
+                obj.optInt("delta", 0)
+            } catch (_: Throwable) {
+                0
+            }
+        }
+    }
+
+    fun addGlobalDailyBonusMinutes(deltaMinutes: Int) {
+        synchronized(LOCK) {
+            val today = todayDateKey()
+            val cur = getGlobalDailyBonusMinutes()
+            val next = (cur + deltaMinutes).coerceIn(-360, 360)
+            val obj = JSONObject().put("date", today).put("delta", next)
+            prefs.edit().putString(KEY_GLOBAL_DAILY_BONUS, obj.toString()).commit()
+        }
+    }
+
+    var parentQuarantineNewApps: Boolean
+        get() = prefs.getBoolean(KEY_PARENT_QUARANTINE_NEW, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PARENT_QUARANTINE_NEW, value).commit()
+        }
+
+    fun getBlockedAppCategories(): Set<String> {
+        synchronized(LOCK) {
+            val raw = prefs.getString(KEY_BLOCKED_APP_CATEGORIES, null) ?: return emptySet()
+            return try {
+                val arr = JSONArray(raw)
+                val out = LinkedHashSet<String>()
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotEmpty()) out.add(s)
+                }
+                out
+            } catch (_: Throwable) {
+                emptySet()
+            }
+        }
+    }
+
+    fun setBlockedAppCategories(cats: Collection<String>) {
+        synchronized(LOCK) {
+            val arr = JSONArray()
+            for (c in cats.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+                arr.put(c)
+            }
+            prefs.edit().putString(KEY_BLOCKED_APP_CATEGORIES, arr.toString()).commit()
+        }
+    }
+
+    var mandatoryMessageText: String
+        get() = prefs.getString(KEY_MANDATORY_MSG_TEXT, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_MANDATORY_MSG_TEXT, value.trim().take(280)).commit()
+        }
+
+    var mandatoryMessageSentAtMs: Long
+        get() = prefs.getLong(KEY_MANDATORY_MSG_SENT_AT, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_MANDATORY_MSG_SENT_AT, value).commit()
+        }
+
+    var mandatoryMessageAckAtMs: Long
+        get() = prefs.getLong(KEY_MANDATORY_MSG_ACK_AT, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_MANDATORY_MSG_ACK_AT, value).commit()
+        }
+
+    fun isMandatoryMessagePending(): Boolean =
+        mandatoryMessageText.isNotEmpty() && mandatoryMessageSentAtMs > mandatoryMessageAckAtMs
+
+    fun setMandatoryMessage(text: String) {
+        val clean = text.trim().take(280)
+        prefs.edit()
+            .putString(KEY_MANDATORY_MSG_TEXT, clean)
+            .putLong(KEY_MANDATORY_MSG_SENT_AT, if (clean.isNotEmpty()) System.currentTimeMillis() else 0L)
+            .putLong(KEY_MANDATORY_MSG_ACK_AT, 0L)
+            .commit()
+    }
+
+    fun acknowledgeMandatoryMessage() {
+        prefs.edit()
+            .putLong(KEY_MANDATORY_MSG_ACK_AT, System.currentTimeMillis())
+            .commit()
+    }
+
     /* ==================== PARENTAL / ADMIN CODE-PROTECTED BACKGROUND MODE ==================== */
 
     var adminProtectionEnabled: Boolean
@@ -1354,6 +1454,13 @@ class PortalPreferences(context: Context) {
                 .putBoolean(KEY_MULTI_WINDOW_GUARD, false)
                 .putBoolean(KEY_QUICK_SETTINGS_GUARD, false)
                 .putBoolean(KEY_BACKDOOR_GUARD, false)
+                .putInt(KEY_GLOBAL_DAILY_LIMIT_MIN, 0)
+                .remove(KEY_GLOBAL_DAILY_BONUS)
+                .putBoolean(KEY_PARENT_QUARANTINE_NEW, false)
+                .remove(KEY_BLOCKED_APP_CATEGORIES)
+                .remove(KEY_MANDATORY_MSG_TEXT)
+                .putLong(KEY_MANDATORY_MSG_SENT_AT, 0L)
+                .putLong(KEY_MANDATORY_MSG_ACK_AT, 0L)
                 .remove(KEY_BLOCKED_NUMBERS)
                 .remove(KEY_ALLOWED_CALL_NUMBERS)
                 .putBoolean(KEY_BLOCK_UNKNOWN_CALLS, false)
@@ -1672,5 +1779,12 @@ class PortalPreferences(context: Context) {
         private const val KEY_MULTI_WINDOW_GUARD = "multi_window_guard_v27"
         private const val KEY_QUICK_SETTINGS_GUARD = "quick_settings_guard_v27"
         private const val KEY_BACKDOOR_GUARD = "backdoor_guard_v27"
+        private const val KEY_GLOBAL_DAILY_LIMIT_MIN = "global_daily_limit_min_v29"
+        private const val KEY_GLOBAL_DAILY_BONUS = "global_daily_bonus_v29"
+        private const val KEY_PARENT_QUARANTINE_NEW = "parent_quarantine_new_v29"
+        private const val KEY_BLOCKED_APP_CATEGORIES = "blocked_app_categories_v29"
+        private const val KEY_MANDATORY_MSG_TEXT = "mandatory_msg_text_v29"
+        private const val KEY_MANDATORY_MSG_SENT_AT = "mandatory_msg_sent_at_v29"
+        private const val KEY_MANDATORY_MSG_ACK_AT = "mandatory_msg_ack_at_v29"
     }
 }

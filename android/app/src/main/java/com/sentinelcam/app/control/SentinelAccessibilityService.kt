@@ -41,6 +41,11 @@ class SentinelAccessibilityService : AccessibilityService() {
     private var lastContentInspectMs = 0L
     private var lastWatchdogReviveMs = 0L
     private var lastReelsScrollCountMs = 0L
+    private var lastScrollFromIndex = -1
+    private var lastScrollToIndex = -1
+    private var lastShortVideoFingerprint = ""
+    private var lastShortVideoPkg = ""
+    private var lastFingerprintCheckMs = 0L
     private var lastQuickShadeDismissMs = 0L
     private var lastBypassShieldMs = 0L
     private var lastIncognitoCloseMs = 0L
@@ -89,6 +94,12 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
 
         when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                val visiblePkgs = collectVisiblePackages()
+                lastVisiblePackages = visiblePkgs
+                inspectAllVisibleWindowsForTamper(now)
+            }
+
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 if (pkg.isNotEmpty()) {
                     val lower = pkg.lowercase(Locale.US)
@@ -104,6 +115,12 @@ class SentinelAccessibilityService : AccessibilityService() {
                     }
 
                     if (!isIme) {
+                        if (lastShortVideoPkg != lower) {
+                            lastShortVideoPkg = lower
+                            lastShortVideoFingerprint = ""
+                            lastScrollFromIndex = -1
+                            lastScrollToIndex = -1
+                        }
                         lastWindowPackage = pkg
                         ScreenTimeHelper.notifyAccessibilityWindowChanged(pkg)
                         val visiblePkgs = collectVisiblePackages()
@@ -113,42 +130,69 @@ class SentinelAccessibilityService : AccessibilityService() {
                             try { l.onContentChanged() } catch (_: Throwable) {}
                         }
                         inspectActiveWindowForGuards(pkg, event, now)
+                        inspectAllVisibleWindowsForTamper(now)
+                    }
+                }
+            }
+
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
+                if (pkg.isNotEmpty()) {
+                    val lower = pkg.lowercase(Locale.US)
+                    if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower)) {
+                        checkPreemptiveClickGuard(pkg, lower, event, now)
                     }
                 }
             }
 
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (now - lastContentInspectMs >= 320L) {
+                if (now - lastContentInspectMs >= 260L) {
                     lastContentInspectMs = now
                     for (l in windowListeners) {
                         try { l.onContentChanged() } catch (_: Throwable) {}
                     }
-                    if (pkg.isNotEmpty()) {
-                        val lower = pkg.lowercase(Locale.US)
+                    val activePkg = pkg.ifEmpty { lastWindowPackage.orEmpty() }
+                    if (activePkg.isNotEmpty()) {
+                        val lower = activePkg.lowercase(Locale.US)
                         if (lower == "com.android.systemui") {
                             checkQuickSettingsGuard(event, now)
-                        } else if (isSettingsOrInstaller(lower) || isKnownBrowser(lower) || isLauncher(lower) || isFeedKillerCandidate(lower)) {
-                            inspectActiveWindowForGuards(pkg, event, now)
+                        } else {
+                            if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isKnownBrowser(lower) || isLauncher(lower) || isFeedKillerCandidate(lower)) {
+                                inspectActiveWindowForGuards(activePkg, event, now)
+                            }
+                            // Engine B for TikTok / Shorts / Reels: detects video-to-video transitions even when
+                            // TikTok's custom VerticalViewPager suppresses TYPE_VIEW_SCROLLED completely!
+                            if (SHORT_VIDEO_PACKAGES.contains(lower) && now - lastFingerprintCheckMs >= 650L) {
+                                lastFingerprintCheckMs = now
+                                detectShortVideoContentSwipe(activePkg, lower, now)
+                            }
                         }
                     }
                 }
             }
 
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val dy = event.scrollDeltaY
-                    if (dy != 0) {
-                        for (l in windowListeners) {
-                            try { l.onScrollDeltaPx(dy) } catch (_: Throwable) {}
-                            try { l.onContentChanged() } catch (_: Throwable) {}
-                        }
-                        // #46 Reels / Shorts / TikTok vertical swipe quota counter
-                        if (abs(dy) >= 120) {
-                            trackReelsSwipeIfApplicable(pkg.ifEmpty { lastWindowPackage.orEmpty() }, now)
-                        }
+                val activePkg = pkg.ifEmpty { lastWindowPackage.orEmpty() }
+                val activeLower = activePkg.lowercase(Locale.US)
+                val dy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) event.scrollDeltaY else 0
+                val fromIdx = event.fromIndex
+                val toIdx = event.toIndex
+                val indexChanged = (fromIdx >= 0 && fromIdx != lastScrollFromIndex) ||
+                    (toIdx >= 0 && toIdx != lastScrollToIndex)
+                if (fromIdx >= 0) lastScrollFromIndex = fromIdx
+                if (toIdx >= 0) lastScrollToIndex = toIdx
+
+                if (dy != 0) {
+                    for (l in windowListeners) {
+                        try { l.onScrollDeltaPx(dy) } catch (_: Throwable) {}
+                        try { l.onContentChanged() } catch (_: Throwable) {}
                     }
-                } else {
-                    trackReelsSwipeIfApplicable(pkg.ifEmpty { lastWindowPackage.orEmpty() }, now)
+                }
+                // Engine A: works for TikTok VerticalViewPager (where scrollDeltaY == 0!) as well as Shorts/Reels!
+                val isTikTok = isTikTokPackage(activeLower)
+                val meaningfulScroll = abs(dy) >= 60 || indexChanged || (isTikTok && (dy != 0 || event.itemCount > 1 || fromIdx >= 0))
+                if (meaningfulScroll && activePkg.isNotEmpty()) {
+                    trackReelsSwipeIfApplicable(activePkg, now)
                 }
             }
         }
@@ -236,9 +280,74 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isTikTokPackage(lower: String): Boolean =
+        lower == "com.zhiliaoapp.musically" ||
+            lower == "com.ss.android.ugc.trill" ||
+            lower == "com.zhiliaoapp.musically.go" ||
+            lower == "com.ss.android.ugc.trill.go" ||
+            lower == "com.ss.android.ugc.aweme"
+
+    /**
+     * Engine B (v29): Detects video-to-video transitions inside TikTok / Shorts / Reels via
+     * live creator/caption text fingerprint changes, catching 100% of swipes even when a custom
+     * VerticalViewPager suppresses standard TYPE_VIEW_SCROLLED events!
+     */
+    private fun detectShortVideoContentSwipe(pkg: String, lower: String, now: Long) {
+        if (now - lastReelsScrollCountMs < 1_500L) return
+        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
+        val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
+        val managedOrSelf = prefs.parentManaged || (sc?.selfControlEnabled == true)
+        if (!managedOrSelf || prefs.parentFreeModeUntilMs > now) return
+        if (prefs.reelsSwipeLimit <= 0) return
+
+        val signals = collectScreenSignals(maxNodes = 40)
+        if (signals.isEmpty()) return
+
+        val inFeed = when {
+            isTikTokPackage(lower) -> true
+            lower == "com.google.android.youtube" -> isYouTubeShortsPlayer(signals)
+            lower == "com.instagram.android" -> isInstagramReelsPlayer(signals)
+            lower == "com.snapchat.android" -> isSnapSpotlightPlayer(signals)
+            lower == "com.facebook.katana" -> isFacebookReelsPlayer(signals)
+            else -> false
+        }
+        if (!inFeed) {
+            lastShortVideoFingerprint = ""
+            return
+        }
+
+        // Build a compact signature from meaningful creator/caption tokens (ignore numeric counters like "12.4K" or timestamps)
+        val fp = signals
+            .split(' ')
+            .asSequence()
+            .filter { it.length in 4..32 && !it.all { ch -> ch.isDigit() || ch == ':' || ch == '.' || ch == ',' || ch == 'k' || ch == 'm' } }
+            .filterNot { it.startsWith("com.") || it.contains("button") || it.contains("container") || it.contains("layout") }
+            .distinct()
+            .take(10)
+            .joinToString("|")
+
+        if (fp.length < 12) return
+        if (lastShortVideoFingerprint.isEmpty()) {
+            lastShortVideoFingerprint = fp
+            return
+        }
+        if (fp != lastShortVideoFingerprint) {
+            val prevTokens = lastShortVideoFingerprint.split('|').toSet()
+            val curTokens = fp.split('|').toSet()
+            val common = prevTokens.intersect(curTokens).size
+            val union = prevTokens.union(curTokens).size.coerceAtLeast(1)
+            val similarity = common.toFloat() / union.toFloat()
+            lastShortVideoFingerprint = fp
+            // Distinct new video (< 55% token overlap) -> count swipe!
+            if (similarity < 0.55f) {
+                recordConfirmedShortVideoSwipe(prefs, pkg, now)
+            }
+        }
+    }
+
     /** #46: Counts vertical video swipes in TikTok / YouTube Shorts / Instagram Reels / Snapchat Spotlight! */
     private fun trackReelsSwipeIfApplicable(pkg: String, now: Long) {
-        if (pkg.isEmpty() || now - lastReelsScrollCountMs < 1_450L) return
+        if (pkg.isEmpty() || now - lastReelsScrollCountMs < 1_350L) return
         val lower = pkg.lowercase(Locale.US)
         val isShortVideoApp = SHORT_VIDEO_PACKAGES.any { lower == it }
         if (!isShortVideoApp) return
@@ -247,11 +356,10 @@ class SentinelAccessibilityService : AccessibilityService() {
         val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
         val managedOrSelf = prefs.parentManaged || (sc?.selfControlEnabled == true)
         if (!managedOrSelf || prefs.parentFreeModeUntilMs > now) return
-        val limit = prefs.reelsSwipeLimit
-        if (limit <= 0) return
+        if (prefs.reelsSwipeLimit <= 0) return
 
         // If YouTube or Instagram, verify user is actually inside full-screen Shorts / Reels player
-        val isAlwaysShortFeed = lower.contains("musically") || lower.contains("trill")
+        val isAlwaysShortFeed = isTikTokPackage(lower)
         if (!isAlwaysShortFeed) {
             val signals = collectScreenSignals(maxNodes = 36)
             val inShortsOrReels = when (lower) {
@@ -264,6 +372,12 @@ class SentinelAccessibilityService : AccessibilityService() {
             if (!inShortsOrReels) return
         }
 
+        recordConfirmedShortVideoSwipe(prefs, pkg, now)
+    }
+
+    private fun recordConfirmedShortVideoSwipe(prefs: PortalPreferences, pkg: String, now: Long) {
+        val limit = prefs.reelsSwipeLimit
+        if (limit <= 0) return
         lastReelsScrollCountMs = now
         val (sessionCount, todayCount) = prefs.incrementReelsSwipe()
         if (sessionCount >= limit) {
@@ -273,7 +387,7 @@ class SentinelAccessibilityService : AccessibilityService() {
             prefs.resetReelsSessionSwipes()
             prefs.appendSecurityEvent(
                 kind = "quota",
-                title = "Quota Reels / Shorts atteint ($limit swipes)",
+                title = "Quota Reels / Shorts / TikTok atteint ($limit swipes)",
                 detail = "$todayCount vidéos courtes vues aujourd’hui · pause de ${prefs.reelsCooldownMin} min déclenchée."
             )
             CameraForegroundService.notifySecurityEventExternal()
@@ -283,6 +397,102 @@ class SentinelAccessibilityService : AccessibilityService() {
                 appName = ScreenTimeHelper.resolveAppName(packageManager, pkg),
                 untilMs = untilMs
             )
+        }
+    }
+
+    /** Pre-emptively intercepts clicks on protected rows/buttons inside Settings, Installer, or Play Store! */
+    private fun checkPreemptiveClickGuard(pkg: String, lower: String, event: AccessibilityEvent, now: Long) {
+        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
+        val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
+        val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
+        val parentActive = prefs.parentManaged && prefs.parentFreeModeUntilMs <= now
+        if (!parentActive && !selfControlLocked) return
+        val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
+        if (settingsUnlocked) return
+
+        val clickedText = buildString {
+            event.text?.forEach { append(it.toString().lowercase(Locale.FRENCH)).append(' ') }
+            event.contentDescription?.let { append(it.toString().lowercase(Locale.FRENCH)).append(' ') }
+            try {
+                val src = event.source
+                if (src != null) {
+                    src.text?.let { append(it.toString().lowercase(Locale.FRENCH)).append(' ') }
+                    src.contentDescription?.let { append(it.toString().lowercase(Locale.FRENCH)).append(' ') }
+                    src.recycle()
+                }
+            } catch (_: Throwable) {}
+        }
+        if (clickedText.isBlank()) return
+
+        val hitsSentinelClick = clickedText.contains("sentinelcam") || clickedText.contains("com.sentinelcam")
+        val hitsDestructiveClick = SETTINGS_DESTRUCTIVE_TERMS.any { clickedText.contains(it) } ||
+            CRITICAL_SETTINGS_HEADER_TERMS.any { clickedText.contains(it) } ||
+            (selfControlLocked && SELF_CONTROL_HEADER_TERMS.any { clickedText.contains(it) })
+
+        if (isAppStorePkg(lower)) {
+            if (hitsDestructiveClick) {
+                val fullText = collectCompactScreenText(maxNodes = 40)
+                if (fullText.contains("sentinelcam") || fullText.contains("com.sentinelcam")) {
+                    if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, "Play Store (SentinelCam)", now)
+                    else ejectAndRequirePin(prefs, pkg, "Protection Play Store (SentinelCam)", now)
+                }
+            }
+            return
+        }
+
+        if (isLauncher(lower)) {
+            if (LAUNCHER_DESTRUCTIVE_TERMS.any { clickedText.contains(it) }) {
+                val fullText = collectCompactScreenText(maxNodes = 32)
+                if (fullText.contains("sentinelcam") || fullText.contains("com.sentinelcam")) {
+                    if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, "Pacte Geo-Vault (SentinelCam)", now)
+                    else ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (SentinelCam)", now)
+                }
+            }
+            return
+        }
+
+        if (hitsSentinelClick || ((prefs.blockSettingsAndStore || selfControlLocked) && hitsDestructiveClick)) {
+            val label = if (hitsSentinelClick) "SentinelCam (Paramètres)" else "Réglage système protégé"
+            if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, label, now)
+            else ejectAndRequirePin(prefs, pkg, label, now)
+        }
+    }
+
+    /** #59 Multi-Window Tamper Inspection: scans ALL visible windows (Split-Screen / Floating Pop-Up)! */
+    private fun inspectAllVisibleWindowsForTamper(now: Long) {
+        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
+        if (!prefs.multiWindowGuardEnabled) return
+        val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
+        val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
+        val parentActive = prefs.parentManaged && prefs.parentFreeModeUntilMs <= now
+        if (!parentActive && !selfControlLocked) return
+        val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
+        if (settingsUnlocked) return
+
+        try {
+            val winList = windows ?: return
+            if (winList.size <= 1) return
+            for (w in winList) {
+                val root = w.root ?: continue
+                try {
+                    val wPkg = root.packageName?.toString()?.trim().orEmpty()
+                    val lower = wPkg.lowercase(Locale.US)
+                    if (isSettingsOrInstaller(lower) || isAppStorePkg(lower)) {
+                        val txt = collectCompactTextFromRoot(root, maxNodes = 36)
+                        val targetsSentinel = txt.contains("sentinelcam") || txt.contains("com.sentinelcam")
+                        val hitsCritical = CRITICAL_ACTION_BODY_TERMS.any { txt.contains(it) } ||
+                            SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }
+                        if (targetsSentinel || ((prefs.blockSettingsAndStore || selfControlLocked) && hitsCritical)) {
+                            if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, wPkg, "Fenêtre protégée ($wPkg)", now)
+                            else ejectAndRequirePin(prefs, wPkg, "Protection multi-fenêtre", now)
+                            return
+                        }
+                    }
+                } finally {
+                    try { root.recycle() } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -315,13 +525,26 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
 
-        // 1) #58 & #68 + v28 Sealed Geo-Vault Anti-Tamper (App-Info / VPN / Private DNS / A11y / Admin / Dev / Date-Time / Uninstall)
-        if (!settingsUnlocked && (isSettingsOrInstaller(lower) || isLauncher(lower))) {
-            val screenText = collectCompactScreenText(maxNodes = 44)
+        // 1) #58 & #68 + v29 Zero-Hole Anti-Tamper (App-Info / Play Store / Settings Search / VPN / Private DNS / A11y / Admin / Dev / Date-Time / Uninstall)
+        if (!settingsUnlocked && (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower))) {
+            val screenText = collectCompactScreenText(maxNodes = 48)
             if (screenText.isNotEmpty()) {
                 val targetsSentinel = screenText.contains("sentinelcam") || screenText.contains("com.sentinelcam")
                 val hasLauncherDestructiveMenu = LAUNCHER_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
                 val hasSettingsDestructiveAction = SETTINGS_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
+
+                // Play Store / OEM Store guard: NEVER allow viewing/tapping Uninstall on SentinelCam!
+                if (isAppStorePkg(lower)) {
+                    if (targetsSentinel && hasSettingsDestructiveAction) {
+                        if (selfControlLocked && !parentActive) {
+                            ejectGeoSealed(sc!!, pkg, "Play Store (SentinelCam)", now)
+                        } else {
+                            ejectAndRequirePin(prefs, pkg, "Protection Play Store (SentinelCam)", now)
+                        }
+                        return
+                    }
+                    return
+                }
 
                 // #68 Backdoor Guard: NEVER fire on the home screen just because the SentinelCam icon is visible!
                 // Only fire on launchers when the user opens an App-Info / Uninstall popup menu targeting SentinelCam.
@@ -341,11 +564,16 @@ class SentinelAccessibilityService : AccessibilityService() {
 
                 // #58 Truly Surgical Settings PIN:
                 // Allows main Android Settings dashboard (Wi-Fi / Bluetooth / Volume / Display) cleanly!
-                // Only blocks when actually INSIDE a critical sub-page (by Activity class OR page header title)
-                // or when viewing SentinelCam inside Settings/Installer.
+                // Blocks IMMEDIATELY if SentinelCam appears (even in Settings Search!), OR when inside a critical sub-page!
                 if ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && isSettingsOrInstaller(lower)) {
                     val clsLower = event.className?.toString()?.lowercase(Locale.US).orEmpty()
                     val isSettingsHomepage = isSettingsDashboardClass(clsLower)
+                    if (targetsSentinel) {
+                        val label = "SentinelCam (Paramètres)"
+                        if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, label, now)
+                        else ejectAndRequirePin(prefs, pkg, label, now)
+                        return
+                    }
                     if (!isSettingsHomepage) {
                         val headerText = collectHeaderText(maxNodes = 6)
                         val hitsClass = CRITICAL_SETTINGS_CLASS_HINTS.any { clsLower.contains(it) } ||
@@ -357,8 +585,8 @@ class SentinelAccessibilityService : AccessibilityService() {
                         val hitsDangerousAction = CRITICAL_ACTION_BODY_TERMS.any { screenText.contains(it) }
                         val shouldShieldGeneric = prefs.blockSettingsAndStore || selfControlLocked
 
-                        if (targetsSentinel || (shouldShieldGeneric && (hitsClass || hitsHeader || hitsDangerousAction))) {
-                            val label = if (targetsSentinel) "SentinelCam (Paramètres)" else "Réglage système protégé"
+                        if (shouldShieldGeneric && (hitsClass || hitsHeader || hitsDangerousAction)) {
+                            val label = "Réglage système protégé"
                             if (selfControlLocked && !parentActive) {
                                 ejectGeoSealed(sc!!, pkg, label, now)
                             } else {
@@ -450,6 +678,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         val signals = collectScreenSignals(maxNodes = 42)
         if (signals.isEmpty()) return null
         return when {
+            isTikTokPackage(pkgLower) && "tiktok_feed" in targets -> "tiktok_feed"
             pkgLower == "com.google.android.youtube" && "yt_shorts" in targets ->
                 if (isYouTubeShortsPlayer(signals)) "yt_shorts" else null
             pkgLower == "com.instagram.android" && "ig_reels" in targets ->
@@ -565,7 +794,8 @@ class SentinelAccessibilityService : AccessibilityService() {
     }
 
     private fun isFeedKillerCandidate(lower: String): Boolean =
-        lower == "com.google.android.youtube" ||
+        isTikTokPackage(lower) ||
+            lower == "com.google.android.youtube" ||
             lower == "com.instagram.android" ||
             lower == "com.snapchat.android" ||
             lower == "com.facebook.katana" ||
@@ -612,6 +842,14 @@ class SentinelAccessibilityService : AccessibilityService() {
 
     private fun collectCompactScreenText(maxNodes: Int): String {
         val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return ""
+        return try {
+            collectCompactTextFromRoot(root, maxNodes)
+        } finally {
+            try { root.recycle() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun collectCompactTextFromRoot(root: AccessibilityNodeInfo, maxNodes: Int): String {
         val sb = StringBuilder(256)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
@@ -642,7 +880,6 @@ class SentinelAccessibilityService : AccessibilityService() {
                 val rem = queue.removeFirst()
                 if (rem !== root) try { rem.recycle() } catch (_: Throwable) {}
             }
-            try { root.recycle() } catch (_: Throwable) {}
         }
         return sb.toString()
     }
@@ -655,7 +892,19 @@ class SentinelAccessibilityService : AccessibilityService() {
     private fun isSettingsOrInstaller(lower: String): Boolean =
         lower.contains("settings") ||
             lower.contains("packageinstaller") ||
-            lower.contains("securitycenter")
+            lower.contains("securitycenter") ||
+            lower.contains("safecenter") ||
+            lower.contains("samsung.android.lool") ||
+            lower.contains("huawei.systemmanager") ||
+            lower.contains("iqoo.secure") ||
+            lower.contains("vivo.permissionmanager")
+
+    private fun isAppStorePkg(lower: String): Boolean =
+        lower == "com.android.vending" ||
+            lower.contains("galaxyapps") ||
+            lower.contains("appmarket") ||
+            lower.contains("xiaomi.market") ||
+            lower.contains("heytap.market")
 
     private fun isLauncher(lower: String): Boolean =
         lower.contains("launcher") || lower.contains("miui.home") || lower.contains("trebuchet")
@@ -671,6 +920,28 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (activeInstance === this) {
             activeInstance = null
             notifyConnectionChanged()
+        }
+        // Self-Defense Tamper Alert: if Accessibility was disabled unexpectedly while managed/sealed, lock & alert Parent!
+        try {
+            val prefs = PortalPreferences(applicationContext)
+            val sc = SelfControlStore(applicationContext)
+            val now = System.currentTimeMillis()
+            val protectedNow = (prefs.parentManaged && prefs.settingsUnlockUntilMs <= now && prefs.parentFreeModeUntilMs <= now) ||
+                sc.isSettingsProtectedNow(now)
+            if (protectedNow) {
+                ScreenTimeHelper.lockScreenNow(applicationContext)
+                prefs.appendSecurityEvent(
+                    kind = "intruder",
+                    title = "Service d’accessibilité désactivé !",
+                    detail = "La protection écran a été coupée sans autorisation — verrouillage renforcé activé."
+                )
+                sc.notifyPartnerIfConfigured(
+                    "Service d’accessibilité désactivé",
+                    "La protection Accessibilité a été coupée sous Pacte scellé."
+                )
+                CameraForegroundService.reportAdminPinIntrusion(applicationContext, 1, "Accessibilité désactivée")
+            }
+        } catch (_: Throwable) {
         }
         return super.onUnbind(intent)
     }
@@ -697,6 +968,14 @@ class SentinelAccessibilityService : AccessibilityService() {
         var lastWindowPackage: String? = null
             private set
 
+        fun requestPressHome(): Boolean {
+            return try {
+                activeInstance?.performGlobalAction(GLOBAL_ACTION_HOME) == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         @Volatile
         var lastVisiblePackages: Set<String> = emptySet()
             private set
@@ -714,6 +993,9 @@ class SentinelAccessibilityService : AccessibilityService() {
         val SHORT_VIDEO_PACKAGES = setOf(
             "com.zhiliaoapp.musically",
             "com.ss.android.ugc.trill",
+            "com.zhiliaoapp.musically.go",
+            "com.ss.android.ugc.trill.go",
+            "com.ss.android.ugc.aweme",
             "com.google.android.youtube",
             "com.instagram.android",
             "com.snapchat.android",

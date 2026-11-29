@@ -1237,232 +1237,248 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     );
   }
 
-  /* ==================== SCREEN 2: CONNECTED CHILD WORKSPACE (KIDSLOX 5-TAB STRUCTURE) ==================== */
+  /* ==================== SCREEN 2: CONNECTED CHILD WORKSPACE (SIDEBAR DESKTOP + BOTTOM BAR MOBILE) ==================== */
+  const displayChildName =
+    activeChildRecord?.childName || telemetry?.deviceName || connectedDeviceName || 'Appareil';
+  const navItems: Array<{
+    id: ViewerTab;
+    label: string;
+    Icon: typeof LayoutDashboard;
+    disabled?: boolean;
+    badge?: string | number;
+    badgeDanger?: boolean;
+    onClick: () => void;
+  }> = [
+    {
+      id: 'home',
+      label: 'Accueil',
+      Icon: LayoutDashboard,
+      disabled: !canUseDeviceControl,
+      badge: telemetry?.unpairRequestPending
+        ? '!'
+        : (telemetry?.pendingRequestsCount ?? 0) > 0
+          ? `+${telemetry?.pendingRequestsCount}`
+          : undefined,
+      badgeDanger: Boolean(telemetry?.unpairRequestPending),
+      onClick: () => handleOpenHomeOrRulesTab('home'),
+    },
+    {
+      id: 'rules',
+      label: 'Blindage & MDM',
+      Icon: ShieldCheck,
+      disabled: !canUseDeviceControl,
+      badge: (telemetry?.securityAlertsCount ?? 0) > 0 ? telemetry?.securityAlertsCount : undefined,
+      onClick: () => {
+        handleOpenHomeOrRulesTab('rules');
+        if (!systemStatus && !systemStatusLoading) {
+          setSystemStatusLoading(true);
+          void controllerRef.current?.sendSystemControl({ action: 'get_status' });
+          window.setTimeout(() => setSystemStatusLoading(false), 10000);
+        }
+      },
+    },
+    {
+      id: 'location',
+      label: 'Position',
+      Icon: MapPin,
+      disabled: !canViewLocation,
+      onClick: handleOpenLocationTab,
+    },
+    {
+      id: 'messages',
+      label: 'Messages',
+      Icon: MessageSquare,
+      onClick: handleOpenMessagesTab,
+    },
+    {
+      id: 'media',
+      label: 'Médias',
+      Icon: ImageIcon,
+      onClick: handleOpenMediaTab,
+    },
+  ];
+
   return (
-    <div className="mx-auto max-w-5xl space-y-4 px-3.5 pb-24 pt-3.5 sm:px-6 sm:pb-10 sm:pt-5">
-      {/* Clean Minimal Top Breadcrumb Row */}
-      <div className="flex items-center justify-between gap-2">
+    <div className="mx-auto max-w-6xl px-3.5 pb-24 pt-4 sm:px-6 lg:pb-10 lg:pt-6">
+      {/* Mobile Compact Header Row (< lg) */}
+      <div className="mb-4 flex items-center justify-between gap-2 lg:hidden">
         <button
           type="button"
           onClick={handleDisconnect}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
           title={account ? 'Revenir à la liste des enfants' : 'Quitter'}
         >
-          <Unplug className="h-3.5 w-3.5 text-sky-500" />
-          <span>{account ? '← Mes enfants' : '← Changer d’appareil'}</span>
+          <Unplug className="h-3.5 w-3.5 text-gray-500" />
+          <span>{account ? 'Mes enfants' : 'Appareils'}</span>
         </button>
 
-        <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={screenTimeLoading}
+          onClick={() => void handleFetchScreenTime()}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 text-gray-500 ${screenTimeLoading ? 'animate-spin' : ''}`} />
+          <span>Actualiser</span>
+        </button>
+      </div>
+
+      {/* Tablet Horizontal Nav (sm..lg only) */}
+      <div className="sc-segment mb-4 hidden grid-cols-5 sm:grid lg:hidden">
+        {navItems.map(({ id, label, Icon, disabled, badge, badgeDanger, onClick }) => (
           <button
+            key={id}
             type="button"
-            disabled={screenTimeLoading}
-            onClick={() => void handleFetchScreenTime()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+            disabled={disabled}
+            onClick={onClick}
+            className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition disabled:opacity-35 ${
+              viewerTab === id
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+            }`}
           >
-            <RefreshCw className={`h-3.5 w-3.5 text-sky-500 ${screenTimeLoading ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Actualiser</span>
+            <Icon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{label}</span>
+            {badge !== undefined && (
+              <span
+                className={`sc-tabular rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white sc-solid-white ${
+                  badgeDanger ? 'bg-rose-600' : 'bg-blue-600'
+                }`}
+              >
+                {badge}
+              </span>
+            )}
           </button>
-        </div>
+        ))}
       </div>
 
-      {/* Desktop Kidslox 5-Tab Clean Segmented Navigation */}
-      <div className="hidden grid-cols-5 gap-1.5 rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-sm dark:border-white/[0.08] dark:bg-[#111827] sm:grid">
-        <button
-          type="button"
-          disabled={!canUseDeviceControl}
-          onClick={() => handleOpenHomeOrRulesTab('home')}
-          className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-semibold transition disabled:opacity-35 ${
-            viewerTab === 'home'
-              ? 'bg-sky-500 text-white kl-solid-white shadow-sm shadow-sky-500/25'
-              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06]'
-          }`}
-        >
-          <LayoutDashboard className="h-4 w-4 shrink-0" />
-          <span>Accueil</span>
-          {(telemetry?.unpairRequestPending || (telemetry?.pendingRequestsCount ?? 0) > 0) && (
-            <span
-              className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                telemetry?.unpairRequestPending
-                  ? 'bg-rose-500 text-white kl-solid-white'
-                  : viewerTab === 'home'
-                    ? 'bg-white/25 text-white kl-solid-white'
-                    : 'bg-emerald-500 text-white kl-solid-white'
-              }`}
-            >
-              {telemetry?.unpairRequestPending ? '!' : `+${telemetry?.pendingRequestsCount}`}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          disabled={!canUseDeviceControl}
-          onClick={() => {
-            handleOpenHomeOrRulesTab('rules');
-            if (!systemStatus && !systemStatusLoading) {
-              setSystemStatusLoading(true);
-              void controllerRef.current?.sendSystemControl({ action: 'get_status' });
-              window.setTimeout(() => setSystemStatusLoading(false), 10000);
-            }
-          }}
-          className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-semibold transition disabled:opacity-35 ${
-            viewerTab === 'rules'
-              ? 'bg-sky-500 text-white kl-solid-white shadow-sm shadow-sky-500/25'
-              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06]'
-          }`}
-        >
-          <ShieldCheck className="h-4 w-4 shrink-0" />
-          <span>Blindage</span>
-          {(telemetry?.securityAlertsCount ?? 0) > 0 && (
-            <span
-              className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                viewerTab === 'rules'
-                  ? 'bg-white/25 text-white kl-solid-white'
-                  : 'bg-amber-500 text-white kl-solid-white'
-              }`}
-            >
-              {telemetry?.securityAlertsCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          disabled={!canViewLocation}
-          onClick={handleOpenLocationTab}
-          className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-semibold transition disabled:opacity-35 ${
-            viewerTab === 'location'
-              ? 'bg-sky-500 text-white kl-solid-white shadow-sm shadow-sky-500/25'
-              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06]'
-          }`}
-        >
-          <MapPin className="h-4 w-4 shrink-0" />
-          <span>Position</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleOpenMessagesTab}
-          className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-semibold transition ${
-            viewerTab === 'messages'
-              ? 'bg-sky-500 text-white kl-solid-white shadow-sm shadow-sky-500/25'
-              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06]'
-          }`}
-        >
-          <MessageSquare className="h-4 w-4 shrink-0" />
-          <span>Messages</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleOpenMediaTab}
-          className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-semibold transition ${
-            viewerTab === 'media'
-              ? 'bg-sky-500 text-white kl-solid-white shadow-sm shadow-sky-500/25'
-              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06]'
-          }`}
-        >
-          <ImageIcon className="h-4 w-4 shrink-0" />
-          <span>Médias</span>
-        </button>
-      </div>
-
-      {/* Mobile Kidslox Fixed Bottom 5-Tab Bar */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.06)] backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#0b1120]/95 sm:hidden">
+      {/* Mobile Fixed Bottom 5-Tab Bar (< sm) */}
+      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-gray-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md dark:border-white/[0.08] dark:bg-[#0b0e14]/95 sm:hidden">
         <div className="grid grid-cols-5 px-1.5 py-1.5">
-          <button
-            type="button"
-            disabled={!canUseDeviceControl}
-            onClick={() => handleOpenHomeOrRulesTab('home')}
-            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-semibold transition disabled:opacity-35 ${
-              viewerTab === 'home' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'
-            }`}
-          >
-            <div className="relative">
-              <LayoutDashboard className="h-5 w-5" />
-              {(telemetry?.unpairRequestPending || (telemetry?.pendingRequestsCount ?? 0) > 0) && (
-                <span className="absolute -right-2 -top-1 rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white kl-solid-white">
-                  {telemetry?.unpairRequestPending ? '!' : telemetry?.pendingRequestsCount}
-                </span>
-              )}
-            </div>
-            <span>Accueil</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!canUseDeviceControl}
-            onClick={() => {
-              handleOpenHomeOrRulesTab('rules');
-              if (!systemStatus && !systemStatusLoading) {
-                setSystemStatusLoading(true);
-                void controllerRef.current?.sendSystemControl({ action: 'get_status' });
-                window.setTimeout(() => setSystemStatusLoading(false), 10000);
-              }
-            }}
-            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-semibold transition disabled:opacity-35 ${
-              viewerTab === 'rules' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'
-            }`}
-          >
-            <div className="relative">
-              <ShieldCheck className="h-5 w-5" />
-              {(telemetry?.securityAlertsCount ?? 0) > 0 && (
-                <span className="absolute -right-2 -top-1 rounded-full bg-amber-500 px-1 font-mono text-[9px] font-bold text-white kl-solid-white">
-                  {telemetry?.securityAlertsCount}
-                </span>
-              )}
-            </div>
-            <span>Blindage</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!canViewLocation}
-            onClick={handleOpenLocationTab}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-semibold transition disabled:opacity-35 ${
-              viewerTab === 'location' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'
-            }`}
-          >
-            <MapPin className="h-5 w-5" />
-            <span>Position</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenMessagesTab}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-semibold transition ${
-              viewerTab === 'messages' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'
-            }`}
-          >
-            <MessageSquare className="h-5 w-5" />
-            <span>Messages</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenMediaTab}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-semibold transition ${
-              viewerTab === 'media' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'
-            }`}
-          >
-            <ImageIcon className="h-5 w-5" />
-            <span>Médias</span>
-          </button>
+          {navItems.map(({ id, label, Icon, disabled, badge, badgeDanger, onClick }) => (
+            <button
+              key={id}
+              type="button"
+              disabled={disabled}
+              onClick={onClick}
+              className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium transition disabled:opacity-35 ${
+                viewerTab === id
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : 'text-gray-500 dark:text-gray-400'
+              }`}
+            >
+              <div className="relative">
+                <Icon className="h-5 w-5" />
+                {badge !== undefined && (
+                  <span
+                    className={`sc-tabular absolute -right-2 -top-1 rounded-full px-1 text-[9px] font-semibold text-white sc-solid-white ${
+                      badgeDanger ? 'bg-rose-600' : 'bg-amber-500'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
+              </div>
+              <span className="truncate">{id === 'rules' ? 'Blindage' : label}</span>
+            </button>
+          ))}
         </div>
       </nav>
 
-      {/* Instant Phone Notifications Without Opening the Website */}
-      <ParentPushAlertsCard
-        familyKey={account?.familyKey}
-        childCode={activeCode}
-        compact
-      />
+      {/* Desktop 2-Column Workspace Layout */}
+      <div className="lg:grid lg:grid-cols-[232px_minmax(0,1fr)] lg:items-start lg:gap-6">
+        {/* Desktop Sticky Left Sidebar */}
+        <aside className="hidden lg:sticky lg:top-20 lg:block">
+          <div className="sc-card space-y-3 p-3">
+            <button
+              type="button"
+              onClick={handleDisconnect}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-500 transition hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/[0.05] dark:hover:text-white"
+            >
+              <Unplug className="h-3.5 w-3.5" />
+              <span>{account ? '← Mes enfants' : '← Changer d’appareil'}</span>
+            </button>
 
-      {/* ==================== TAB 1: ACCUEIL (KIDSLOX HERO + SCREEN TIME) ==================== */}
+            <div className="rounded-xl border border-gray-100 bg-gray-50/80 p-3 dark:border-white/[0.06] dark:bg-white/[0.02]">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-xs font-semibold text-white sc-solid-white dark:bg-blue-600">
+                  {displayChildName.trim().slice(0, 2).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-gray-900 dark:text-white">
+                    {displayChildName}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        portalState !== 'offline' && portalState !== 'connecting'
+                          ? 'bg-emerald-500'
+                          : 'bg-gray-400'
+                      }`}
+                    />
+                    <span className="sc-tabular truncate">
+                      {telemetry ? `${telemetry.batteryLevel}%` : 'Synchronisation…'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <nav className="space-y-0.5">
+              {navItems.map(({ id, label, Icon, disabled, badge, badgeDanger, onClick }) => (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={disabled}
+                  onClick={onClick}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition disabled:opacity-35 ${
+                    viewerTab === id
+                      ? 'bg-gray-100 text-gray-900 dark:bg-white/[0.09] dark:text-white'
+                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/[0.04] dark:hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        viewerTab === id ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400'
+                      }`}
+                    />
+                    <span className="truncate">{label}</span>
+                  </span>
+                  {badge !== undefined && (
+                    <span
+                      className={`sc-tabular rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white sc-solid-white ${
+                        badgeDanger ? 'bg-rose-600' : 'bg-blue-600'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </nav>
+
+            <div className="border-t border-gray-100 pt-2.5 dark:border-white/[0.06]">
+              <button
+                type="button"
+                disabled={screenTimeLoading}
+                onClick={() => void handleFetchScreenTime()}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-gray-200 bg-white py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.03] dark:text-gray-200"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${screenTimeLoading ? 'animate-spin' : ''}`} />
+                <span>Actualiser</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Content Column */}
+        <main className="min-w-0 space-y-4">
+      {/* ==================== TAB 1: ACCUEIL (HERO + SCREEN TIME + CAP + CATEGORIES) ==================== */}
       {viewerTab === 'home' && (
         <div className="space-y-4">
           <KidsloxHeroControl
-            deviceName={activeChildRecord?.childName || telemetry?.deviceName || connectedDeviceName || 'Appareil'}
+            deviceName={displayChildName}
             portalState={portalState}
             telemetry={telemetry}
             screenTime={screenTime}
@@ -1502,6 +1518,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             }}
             onRingDevice={async () => {
               await controllerRef.current?.ringDevice(!(telemetry?.ringingActive ?? false), 15);
+            }}
+            onQuickBonusMinutes={async (delta) => {
+              setControlFeedback(null);
+              await controllerRef.current?.setAdvancedControls({ globalDailyBonusDelta: delta });
             }}
             onOpenShieldTab={() => {
               setViewerTab('rules');
@@ -1587,6 +1607,16 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           onFlashImage={async (base64Jpeg, durationSec, caption) => {
             setControlFeedback(null);
             await controllerRef.current?.flashRemoteImage(base64Jpeg, durationSec, caption);
+          }}
+          onUpdateAdvanced={async (opts) => {
+            setControlFeedback(null);
+            const res = await controllerRef.current?.setAdvancedControls(opts);
+            if (res?.queued) {
+              setControlFeedback({
+                ok: true,
+                text: 'Règle enregistrée dans la file hors ligne.',
+              });
+            }
           }}
         />
         </div>
@@ -2840,21 +2870,21 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         </div>
       )}
 
-      {/* ==================== TAB 5: BLINDAGE (HORS-MDM + MDM & SYSTÈME + RÈGLES) ==================== */}
+      {/* ==================== TAB 5: BLINDAGE (BOUCLIERS + MDM & OTA + HORAIRES & IA) ==================== */}
       {viewerTab === 'rules' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-sm dark:border-white/[0.07] dark:bg-zinc-900/70 sm:inline-flex sm:w-auto">
+          <div className="sc-segment grid-cols-3 sm:inline-grid sm:w-auto">
             <button
               type="button"
               onClick={() => setRulesSubTab('shield')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition sm:px-4 sm:py-1.5 ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition sm:px-4 sm:py-1.5 ${
                 rulesSubTab === 'shield'
-                  ? 'bg-sky-500 text-white kl-solid-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-white'
+                  ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
               }`}
             >
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Boucliers v27</span>
+              <span className="truncate">Boucliers</span>
             </button>
             <button
               type="button"
@@ -2866,22 +2896,22 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   window.setTimeout(() => setSystemStatusLoading(false), 10000);
                 }
               }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition sm:px-4 sm:py-1.5 ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition sm:px-4 sm:py-1.5 ${
                 rulesSubTab === 'system'
-                  ? 'bg-sky-500 text-white kl-solid-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-white'
+                  ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
               }`}
             >
               <Sliders className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">MDM & Apps</span>
+              <span className="truncate">MDM & OTA</span>
             </button>
             <button
               type="button"
               onClick={() => setRulesSubTab('protection')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition sm:px-4 sm:py-1.5 ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition sm:px-4 sm:py-1.5 ${
                 rulesSubTab === 'protection'
-                  ? 'bg-sky-500 text-white kl-solid-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-white'
+                  ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
               }`}
             >
               <Clock className="h-3.5 w-3.5 shrink-0" />
@@ -2900,7 +2930,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                 if (res?.queued) {
                   setControlFeedback({
                     ok: true,
-                    text: 'Règle enregistrée dans la file hors ligne (#22).',
+                    text: 'Règle enregistrée dans la file hors ligne.',
                   });
                 }
               }}
@@ -2910,50 +2940,57 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               }}
             />
           ) : rulesSubTab === 'protection' ? (
-            <ParentalRulesTab
-              screenTime={screenTime}
-              screenTimeLoading={screenTimeLoading}
-              telemetry={telemetry}
-              nowMs={nowMs}
-              feedback={controlFeedback}
-              onDismissFeedback={() => setControlFeedback(null)}
-              onRefresh={handleFetchScreenTime}
-              onSetCurfew={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteCurfew(opts);
-              }}
-              onSetSchoolMode={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteSchoolMode(opts);
-              }}
-              onSetAntiBypass={async (enabled) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteAntiBypass(enabled);
-              }}
-              onSetLostMode={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteLostMode(opts);
-              }}
-              onClearSecurityEvents={async () => {
-                setControlFeedback(null);
-                await controllerRef.current?.clearRemoteSecurityEvents();
-              }}
-              onSetAdminPin={async (pin) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteAdminPin(pin, true);
-              }}
-              onSetAiShield={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteAiShield(opts);
-              }}
-              onSetRemotePolicy={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemotePolicy(opts);
-              }}
-              onRespondUnpair={handleRespondUnpair}
-            />
+            <div className="space-y-4">
+              <ParentPushAlertsCard
+                familyKey={account?.familyKey}
+                childCode={activeCode}
+                compact
+              />
+              <ParentalRulesTab
+                screenTime={screenTime}
+                screenTimeLoading={screenTimeLoading}
+                telemetry={telemetry}
+                nowMs={nowMs}
+                feedback={controlFeedback}
+                onDismissFeedback={() => setControlFeedback(null)}
+                onRefresh={handleFetchScreenTime}
+                onSetCurfew={async (opts) => {
+                  setControlFeedback(null);
+                  await controllerRef.current?.setRemoteCurfew(opts);
+                }}
+                onSetSchoolMode={async (opts) => {
+                  setControlFeedback(null);
+                  await controllerRef.current?.setRemoteSchoolMode(opts);
+                }}
+                onSetAntiBypass={async (enabled) => {
+                  setControlFeedback(null);
+                  await controllerRef.current?.setRemoteAntiBypass(enabled);
+                }}
+                onSetLostMode={async (opts) => {
+                  setControlFeedback(null);
+                  await controllerRef.current?.setRemoteLostMode(opts);
+                }}
+                onClearSecurityEvents={async () => {
+                  setControlFeedback(null);
+                  await controllerRef.current?.clearRemoteSecurityEvents();
+                }}
+                onSetAdminPin={async (pin) => {
+                  setControlFeedback(null);
+                  await controllerRef.current?.setRemoteAdminPin(pin, true);
+                }}
+                onSetAiShield={async (opts) => {
+                  setControlFeedback(null);
+                  await controllerRef.current?.setRemoteAiShield(opts);
+                }}
+                onSetRemotePolicy={async (opts) => {
+                  setControlFeedback(null);
+                  await controllerRef.current?.setRemotePolicy(opts);
+                }}
+                onRespondUnpair={handleRespondUnpair}
+              />
+            </div>
           ) : (
-            <div className="space-y-3.5">
+            <div className="space-y-4">
               <SystemCommandCard
                 data={systemStatus}
                 loading={systemStatusLoading}
@@ -3009,6 +3046,36 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                     message,
                   });
                 }}
+                onMdmForceStopApp={async (packageName) => {
+                  await controllerRef.current?.sendSystemControl({
+                    action: 'mdm_force_stop_app',
+                    packageName,
+                  });
+                }}
+                onMdmSetKioskApp={async (packageName) => {
+                  await controllerRef.current?.sendSystemControl({
+                    action: 'mdm_kiosk_app',
+                    packageName,
+                  });
+                }}
+                onMdmSetOtaPolicy={async (autoOtaEnabled, forceRebootOnUpdate) => {
+                  await controllerRef.current?.sendSystemControl({
+                    action: 'mdm_set_ota_policy',
+                    autoOtaEnabled,
+                    forceRebootOnUpdate,
+                  });
+                }}
+                onMdmCheckUpdate={async () => {
+                  await controllerRef.current?.sendSystemControl({
+                    action: 'mdm_check_update',
+                  });
+                }}
+                onMdmForceUpdate={async (forceReinstall = false) => {
+                  await controllerRef.current?.sendSystemControl({
+                    action: 'mdm_force_update',
+                    forceReinstall,
+                  });
+                }}
                 onSetDrivingSafety={async (opts) => {
                   await controllerRef.current?.sendSystemControl({
                     action: 'set_driving_safety',
@@ -3058,6 +3125,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           )}
         </div>
       )}
+        </main>
+      </div>
     </div>
   );
 };

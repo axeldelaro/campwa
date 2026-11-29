@@ -119,7 +119,8 @@ class AppLockMonitor(
         habitSensors.syncSensors(screenInteractive = true)
 
         val lostEnabled = prefs.lostModeEnabled
-        val parentFreeActive = prefs.parentFreeModeUntilMs > now && !lostEnabled && !scStore.selfControlEnabled
+        val mandatoryPending = prefs.isMandatoryMessagePending()
+        val parentFreeActive = prefs.parentFreeModeUntilMs > now && !lostEnabled && !mandatoryPending && !scStore.selfControlEnabled
         if (parentFreeActive) {
             handler.removeCallbacks(quotaDeadlineRunnable)
             val delay = (prefs.parentFreeModeUntilMs - now).coerceIn(5_000L, 60_000L)
@@ -133,6 +134,8 @@ class AppLockMonitor(
         val curfewActive = prefs.isCurfewActiveNow(now)
         val schoolUntil = prefs.schoolModeUntilMs.takeIf { it > now } ?: 0L
         val reelsCooldownUntil = prefs.reelsCooldownUntilMs.takeIf { it > now } ?: 0L
+        val globalCapMin = prefs.globalDailyLimitMinutes
+        val blockedCats = prefs.getBlockedAppCategories()
         val rules = prefs.getActiveAppLockRules(now)
         val quotas = prefs.getAppQuotas()
         val groupQuotas = prefs.getAppGroupQuotas()
@@ -161,9 +164,9 @@ class AppLockMonitor(
                 scStore.getWeeklySchedules().isNotEmpty()
             )
 
-        if (!lostEnabled && !antiBypass && pausedUntil == 0L && !curfewConfigured &&
-            schoolUntil == 0L && reelsCooldownUntil == 0L && rules.isEmpty() &&
-            quotas.isEmpty() && groupQuotas.isEmpty() && !drivingActive && !scHasAnyWork
+        if (!lostEnabled && !mandatoryPending && !antiBypass && pausedUntil == 0L && !curfewConfigured &&
+            schoolUntil == 0L && reelsCooldownUntil == 0L && globalCapMin == 0 && blockedCats.isEmpty() &&
+            rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !drivingActive && !scHasAnyWork
         ) {
             return // 0% CPU idle
         }
@@ -202,6 +205,20 @@ class AppLockMonitor(
                 )
             }
             handler.postDelayed(pollRunnable, if (a11yActive) 8_000L else POLL_INTERVAL_MS)
+            return
+        }
+
+        if (mandatoryPending) {
+            val onlySelf = candidates.isNotEmpty() && candidates.all { it == appContext.packageName }
+            if (!onlySelf) {
+                launchShield(
+                    mode = AppBlockActivity.MODE_MANDATORY_MSG,
+                    pkg = detectedFg.orEmpty(),
+                    appName = "Message du Parent",
+                    untilMs = now + 3_600_000L
+                )
+            }
+            handler.postDelayed(pollRunnable, if (a11yActive) 6_000L else POLL_INTERVAL_MS)
             return
         }
 
@@ -400,6 +417,50 @@ class AppLockMonitor(
                 break
             }
 
+            // 5b. v29 1-Click App Category Blocker (Social / Games / Video / Browsers / Shopping)
+            if (blockedCats.isNotEmpty()) {
+                val cat = ScreenTimeHelper.getAppCategoryForPackage(appContext, fgPkg)
+                if (cat != null && blockedCats.contains(cat)) {
+                    launchShield(
+                        mode = AppBlockActivity.MODE_CATEGORY,
+                        pkg = fgPkg,
+                        appName = "${ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)} (${ScreenTimeHelper.getCategoryLabelFr(cat)})",
+                        untilMs = endOfTodayMs(now)
+                    )
+                    break
+                }
+            }
+
+            // 5c. v29 Global Daily Screen Time Cap across all non-essential apps
+            if (globalCapMin > 0) {
+                val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
+                if (todayKey != lastUsageDayKey || fgPkg != lastObservedFgPkg || (now - lastUsageRefreshMs) > 30_000L) {
+                    cachedUsageSec = ScreenTimeHelper.computeTodayUsageSecByPackage(appContext)
+                    lastUsageRefreshMs = now
+                    lastUsageDayKey = todayKey
+                }
+                var totalTodaySec = 0L
+                for ((p, sec) in cachedUsageSec) {
+                    if (!ScreenTimeHelper.isProtectedSystemPackage(appContext, p)) {
+                        totalTodaySec += sec
+                    }
+                }
+                val effectiveCapSec = ((globalCapMin + prefs.getGlobalDailyBonusMinutes()).coerceAtLeast(5)) * 60L
+                val remSec = effectiveCapSec - totalTodaySec
+                if (remSec <= 0L) {
+                    launchShield(
+                        mode = AppBlockActivity.MODE_DAILY_CAP,
+                        pkg = "__global__",
+                        appName = "Plafond quotidien (${globalCapMin} min)",
+                        untilMs = endOfTodayMs(now)
+                    )
+                    break
+                } else {
+                    val remMs = (remSec * 1_000L).coerceIn(5_000L, 600_000L)
+                    nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, remMs)
+                }
+            }
+
             // 6. Timed Per-App Lock
             val hit = rules.firstOrNull { it.packageName == fgPkg }
             if (hit != null) {
@@ -546,11 +607,14 @@ class AppLockMonitor(
         if (!started || !screenInteractive) return
         val now = System.currentTimeMillis()
         val hasWork = prefs.lostModeEnabled ||
+            prefs.isMandatoryMessagePending() ||
             prefs.blockSettingsAndStore ||
             prefs.screenPausedUntilMs > now ||
             prefs.curfewEnabled ||
             prefs.schoolModeUntilMs > now ||
             prefs.reelsCooldownUntilMs > now ||
+            prefs.globalDailyLimitMinutes > 0 ||
+            prefs.getBlockedAppCategories().isNotEmpty() ||
             prefs.parentFreeModeUntilMs > now ||
             prefs.getActiveAppLockRules(now).isNotEmpty() ||
             prefs.getAppQuotas().isNotEmpty() ||

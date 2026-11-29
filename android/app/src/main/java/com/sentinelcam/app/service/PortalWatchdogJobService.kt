@@ -39,6 +39,12 @@ class PortalWatchdogJobService : JobService() {
                 val prefs = PortalPreferences(applicationContext)
                 if (prefs.onboardingCompleted && !prefs.userManuallyStopped) {
                     CameraForegroundService.ensureRunningSafely(applicationContext)
+                    com.sentinelcam.app.receiver.MdmAutoUpdater.checkAndUpdateSync(
+                        applicationContext,
+                        trigger = "periodic",
+                        installIfAvailable = true,
+                        forceInstall = false
+                    )
                 } else if (prefs.onboardingCompleted) {
                     checkIncomingPushInvitation(applicationContext, prefs.pairingCode)
                 }

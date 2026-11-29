@@ -55,7 +55,35 @@ class SentinelDeviceAdminReceiver : DeviceAdminReceiver() {
     }
 
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-        return "La désactivation de la protection administrateur permet d’arrêter ou désinstaller SentinelCam."
+        try {
+            val prefs = PortalPreferences(context)
+            val sc = com.sentinelcam.app.selfcontrol.SelfControlStore(context)
+            val now = System.currentTimeMillis()
+            val protectedNow = (prefs.parentManaged && prefs.settingsUnlockUntilMs <= now && prefs.parentFreeModeUntilMs <= now) ||
+                sc.isSettingsProtectedNow(now)
+            if (protectedNow) {
+                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                try { dpm?.lockNow() } catch (_: Throwable) {}
+                prefs.appendSecurityEvent(
+                    kind = "intruder",
+                    title = "Tentative de désactivation Administrateur",
+                    detail = "Écran verrouillé automatiquement pour empêcher la désinstallation de SentinelCam."
+                )
+                CameraForegroundService.reportAdminPinIntrusion(context, 1, "Droits administrateur")
+                try {
+                    val shield = Intent(context.applicationContext, com.sentinelcam.app.control.AppBlockActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_MODE, com.sentinelcam.app.control.AppBlockActivity.MODE_BYPASS)
+                        putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_PACKAGE, context.packageName)
+                        putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_APP_NAME, "Droits Administrateur")
+                        putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_UNTIL_MS, now + 3_600_000L)
+                    }
+                    context.applicationContext.startActivity(shield)
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {
+        }
+        return "La désactivation de la protection administrateur est réservée au Parent (code administrateur requis)."
     }
 
     override fun onDisabled(context: Context, intent: Intent) {

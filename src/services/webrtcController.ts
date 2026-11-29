@@ -1135,7 +1135,12 @@ export class SentinelWebRtcController {
       | 'mdm_lock_now'
       | 'mdm_reboot'
       | 'mdm_harden_all'
-      | 'set_driving_safety';
+      | 'set_driving_safety'
+      | 'mdm_force_stop_app'
+      | 'mdm_kiosk_app'
+      | 'mdm_set_ota_policy'
+      | 'mdm_check_update'
+      | 'mdm_force_update';
     stream?: 'music' | 'ring' | 'alarm';
     percent?: number;
     mode?: 'normal' | 'vibrate' | 'silent';
@@ -1160,12 +1165,23 @@ export class SentinelWebRtcController {
       | 'apps_control'
       | 'vpn_dns'
       | 'usb_media'
-      | 'airplane_mode';
+      | 'airplane_mode'
+      | 'status_bar'
+      | 'always_on_vpn'
+      | 'mute_mic'
+      | 'block_volume'
+      | 'block_wifi'
+      | 'block_bluetooth'
+      | 'block_sms'
+      | 'block_calls';
     enabled?: boolean;
     timeoutSec?: number;
     thresholdKmh?: number;
     suspendApps?: boolean;
     silentRinger?: boolean;
+    autoOtaEnabled?: boolean;
+    forceRebootOnUpdate?: boolean;
+    forceReinstall?: boolean;
   }): Promise<void> {
     const payload: SignalMessage = {
       type: 'CMD_SYSTEM_CONTROL',
@@ -1206,6 +1222,12 @@ export class SentinelWebRtcController {
     dnsWhitelist?: string[];
     dnsBlockedKeywords?: string[];
     feedKillerTargets?: string[];
+    globalDailyLimitMinutes?: number;
+    globalDailyBonusDelta?: number;
+    parentQuarantineNewApps?: boolean;
+    blockedAppCategories?: string[];
+    mandatoryMessageText?: string;
+    clearMandatoryMessage?: boolean;
   }): Promise<{ queued: boolean }> {
     const payload: SignalMessage = {
       type: 'CMD_SET_ADVANCED_CONTROLS',

@@ -81,6 +81,22 @@ class AppBlockActivity : AppCompatActivity() {
                 }
                 MODE_SCHEDULE -> scStore.getActiveScheduleNow(now) != null || scStore.getActiveFocusGeofenceMode(now) != null
                 MODE_LOST -> prefs.lostModeEnabled
+                MODE_MANDATORY_MSG -> prefs.isMandatoryMessagePending()
+                MODE_CATEGORY -> {
+                    val cat = ScreenTimeHelper.getAppCategoryForPackage(applicationContext, blockedPackage)
+                    cat != null && prefs.getBlockedAppCategories().contains(cat) && prefs.parentFreeModeUntilMs <= now
+                }
+                MODE_DAILY_CAP -> {
+                    if (prefs.globalDailyLimitMinutes <= 0 || prefs.parentFreeModeUntilMs > now) {
+                        false
+                    } else {
+                        val map = ScreenTimeHelper.computeTodayUsageSecByPackage(applicationContext)
+                        var sum = 0L
+                        for ((p, s) in map) if (!ScreenTimeHelper.isProtectedSystemPackage(applicationContext, p)) sum += s
+                        val capSec = ((prefs.globalDailyLimitMinutes + prefs.getGlobalDailyBonusMinutes()).coerceAtLeast(5)) * 60L
+                        sum >= capSec
+                    }
+                }
                 MODE_BYPASS -> (prefs.blockSettingsAndStore || prefs.surgicalSettingsPinEnabled || prefs.backdoorGuardEnabled) &&
                     prefs.settingsUnlockUntilMs <= now &&
                     prefs.parentFreeModeUntilMs <= now
@@ -140,8 +156,8 @@ class AppBlockActivity : AppCompatActivity() {
                 return
             }
 
-            if (blockMode == MODE_LOST || blockMode == MODE_BYPASS || blockMode == MODE_GEO_SEALED ||
-                blockMode == MODE_QUARANTINE || blockMode == MODE_MORNING_STEPS || blockMode == MODE_SCHEDULE
+            if (blockMode == MODE_LOST || blockMode == MODE_MANDATORY_MSG || blockMode == MODE_BYPASS || blockMode == MODE_GEO_SEALED ||
+                blockMode == MODE_QUARANTINE || blockMode == MODE_MORNING_STEPS || blockMode == MODE_SCHEDULE || blockMode == MODE_CATEGORY
             ) {
                 countdownView.visibility = View.GONE
             } else {
@@ -178,7 +194,7 @@ class AppBlockActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Android API 33")
     override fun onBackPressed() {
-        if (blockMode != MODE_LOST) {
+        if (blockMode != MODE_LOST && blockMode != MODE_MANDATORY_MSG) {
             goHome()
         }
     }
@@ -287,6 +303,44 @@ class AppBlockActivity : AppCompatActivity() {
                 subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.GONE
+                homeBtn.visibility = View.VISIBLE
+            }
+
+            MODE_MANDATORY_MSG -> {
+                badgeView.text = "MESSAGE DU PARENT"
+                badgeView.setTextColor(Color.parseColor("#0284C7"))
+                titleView.text = "Message important à lire"
+                subtitleView.text = prefs.mandatoryMessageText.ifBlank { "Votre parent vous a envoyé un message important." }
+                subtitleView.visibility = View.VISIBLE
+                callOwnerBtn.text = "J’ai lu et compris ✓"
+                callOwnerBtn.visibility = View.VISIBLE
+                requestMoreBtn.visibility = View.GONE
+                homeBtn.visibility = View.GONE
+            }
+
+            MODE_CATEGORY -> {
+                badgeView.text = "CATÉGORIE BLOQUÉE"
+                badgeView.setTextColor(Color.parseColor("#7C3AED"))
+                titleView.text = "$label bloquée"
+                subtitleView.text = "Cette catégorie d’applications est désactivée par le Parent."
+                subtitleView.visibility = View.VISIBLE
+                callOwnerBtn.visibility = View.GONE
+                requestMoreBtn.visibility = View.VISIBLE
+                requestMoreBtn.text = "Demander l’accès au parent"
+                requestMoreBtn.isEnabled = true
+                homeBtn.visibility = View.VISIBLE
+            }
+
+            MODE_DAILY_CAP -> {
+                badgeView.text = "PLAFOND QUOTIDIEN"
+                badgeView.setTextColor(Color.parseColor("#EA580C"))
+                titleView.text = "Temps d’écran du jour épuisé"
+                subtitleView.text = "La limite quotidienne globale fixée par le Parent est atteinte jusqu’à minuit."
+                subtitleView.visibility = View.VISIBLE
+                callOwnerBtn.visibility = View.GONE
+                requestMoreBtn.visibility = View.VISIBLE
+                requestMoreBtn.text = "Demander +15 min au parent"
+                requestMoreBtn.isEnabled = true
                 homeBtn.visibility = View.VISIBLE
             }
 
@@ -470,6 +524,17 @@ class AppBlockActivity : AppCompatActivity() {
             setPadding(dp(20), dp(13), dp(20), dp(13))
             visibility = View.GONE
             setOnClickListener {
+                if (blockMode == MODE_MANDATORY_MSG) {
+                    prefs.acknowledgeMandatoryMessage()
+                    prefs.appendSecurityEvent(
+                        kind = "admin",
+                        title = "Message Parent lu et validé",
+                        detail = "L’enfant a confirmé la lecture : « ${prefs.mandatoryMessageText.take(90)} »"
+                    )
+                    CameraForegroundService.notifySecurityEventExternal()
+                    finish()
+                    return@setOnClickListener
+                }
                 val phone = prefs.lostModePhone.trim()
                 if (phone.isNotEmpty()) {
                     try {
@@ -707,6 +772,9 @@ class AppBlockActivity : AppCompatActivity() {
         const val MODE_SCHOOL = "school"
         const val MODE_BYPASS = "bypass"
         const val MODE_LOST = "lost"
+        const val MODE_MANDATORY_MSG = "mandatory_msg"
+        const val MODE_CATEGORY = "category"
+        const val MODE_DAILY_CAP = "daily_cap"
         const val MODE_REELS = "reels"
         const val MODE_GEO_SEALED = "geo_sealed"
         const val MODE_DETOX = "detox"
