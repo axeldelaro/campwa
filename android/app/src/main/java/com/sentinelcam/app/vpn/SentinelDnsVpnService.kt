@@ -133,14 +133,10 @@ class SentinelDnsVpnService : VpnService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val catsCount = scStore.getDnsCategories().size
-            val statusTxt = if (scStore.pactSealed) {
-                "Pacte Geo-Vault scellé • $catsCount catégorie(s) filtrée(s)"
-            } else {
-                "Filtre DNS local actif • $catsCount catégorie(s) protégée(s)"
-            }
+            val statusTxt = "Filtre DNS administrateur · $catsCount catégorie(s) protégée(s)"
             val notif: Notification = NotificationCompat.Builder(this, VPN_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setContentTitle("SentinelCam • Pare-feu DNS")
+                .setContentTitle("AdminHub · Filtre DNS")
                 .setContentText(statusTxt)
                 .setOngoing(true)
                 .setSilent(true)
@@ -166,7 +162,7 @@ class SentinelDnsVpnService : VpnService() {
 
         val pfd = try {
             val builder = Builder()
-                .setSession("SentinelCam DNS Shield")
+                .setSession("AdminHub DNS")
                 .setMtu(1500)
                 .addAddress(TUN_LOCAL_IP, 32)
                 .addDnsServer(TUN_DNS_IP)
@@ -808,10 +804,10 @@ class SentinelDnsVpnService : VpnService() {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 val ch = NotificationChannel(
                     VPN_CHANNEL_ID,
-                    "Pare-feu DNS SentinelCam",
+                    "Filtre DNS AdminHub",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Filtrage DNS local anti-addiction et sécurité web sans serveur externe"
+                    description = "Filtrage DNS local géré par l’administrateur"
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(ch)

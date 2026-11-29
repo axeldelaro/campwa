@@ -424,7 +424,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
         if (clickedText.isBlank()) return
 
-        val hitsSentinelClick = clickedText.contains("sentinelcam") || clickedText.contains("com.sentinelcam")
+        val hitsSentinelClick = mentionsManagedApp(clickedText)
         val hitsDestructiveClick = SETTINGS_DESTRUCTIVE_TERMS.any { clickedText.contains(it) } ||
             CRITICAL_SETTINGS_HEADER_TERMS.any { clickedText.contains(it) } ||
             (selfControlLocked && SELF_CONTROL_HEADER_TERMS.any { clickedText.contains(it) })
@@ -432,9 +432,9 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (isAppStorePkg(lower)) {
             if (hitsDestructiveClick) {
                 val fullText = collectCompactScreenText(maxNodes = 40)
-                if (fullText.contains("sentinelcam") || fullText.contains("com.sentinelcam")) {
-                    if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, "Play Store (SentinelCam)", now)
-                    else ejectAndRequirePin(prefs, pkg, "Protection Play Store (SentinelCam)", now)
+                if (mentionsManagedApp(fullText)) {
+                    if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, "Play Store (AdminHub)", now)
+                    else ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
                 }
             }
             return
@@ -443,16 +443,16 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (isLauncher(lower)) {
             if (LAUNCHER_DESTRUCTIVE_TERMS.any { clickedText.contains(it) }) {
                 val fullText = collectCompactScreenText(maxNodes = 32)
-                if (fullText.contains("sentinelcam") || fullText.contains("com.sentinelcam")) {
-                    if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, "Pacte Geo-Vault (SentinelCam)", now)
-                    else ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (SentinelCam)", now)
+                if (mentionsManagedApp(fullText)) {
+                    if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, "AdminHub", now)
+                    else ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
                 }
             }
             return
         }
 
         if (hitsSentinelClick || ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && hitsDestructiveClick)) {
-            val label = if (hitsSentinelClick) "SentinelCam (Paramètres)" else "Réglage système protégé"
+            val label = if (hitsSentinelClick) "AdminHub (Paramètres)" else "Réglage système protégé"
             if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, label, now)
             else ejectAndRequirePin(prefs, pkg, label, now)
         }
@@ -478,19 +478,19 @@ class SentinelAccessibilityService : AccessibilityService() {
                     val wPkg = root.packageName?.toString()?.trim().orEmpty()
                     val lower = wPkg.lowercase(Locale.US)
                     if (isAppStorePkg(lower)) {
-                        // Play Store multi-window guard: ONLY protect SentinelCam's own Uninstall button!
-                        // Never interfere with other apps in Play Store when Play Store is unlocked by Parent.
+                        // Play Store multi-window guard: ONLY protect AdminHub's own Uninstall button!
+                        // Never interfere with other apps in Play Store when Play Store is unlocked.
                         val txt = collectCompactTextFromRoot(root, maxNodes = 36)
-                        val targetsSentinel = txt.contains("sentinelcam") || txt.contains("com.sentinelcam")
+                        val targetsSentinel = mentionsManagedApp(txt)
                         val hasDestructive = SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }
                         if (targetsSentinel && hasDestructive) {
-                            if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, wPkg, "Play Store (SentinelCam)", now)
-                            else ejectAndRequirePin(prefs, wPkg, "Protection Play Store (SentinelCam)", now)
+                            if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, wPkg, "Play Store (AdminHub)", now)
+                            else ejectAndRequirePin(prefs, wPkg, "Protection Play Store (AdminHub)", now)
                             return
                         }
                     } else if (isSettingsOrInstaller(lower)) {
                         val txt = collectCompactTextFromRoot(root, maxNodes = 36)
-                        val targetsSentinel = txt.contains("sentinelcam") || txt.contains("com.sentinelcam")
+                        val targetsSentinel = mentionsManagedApp(txt)
                         val hitsCritical = CRITICAL_ACTION_BODY_TERMS.any { txt.contains(it) } ||
                             SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }
                         if (targetsSentinel || ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && hitsCritical)) {
@@ -507,28 +507,11 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** #58 Surgical Settings PIN + #68 Backdoor Guard + #11 Browser Incognito & Keyword + v28 In-App Feed Killer & Geo-Vault Guard! */
+    /** #58 Surgical Settings PIN + #68 Backdoor Guard + #11 Browser Incognito & Keyword! */
     private fun inspectActiveWindowForGuards(pkg: String, event: AccessibilityEvent, now: Long) {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
         val lower = pkg.lowercase(Locale.US)
-
-        // 0) v28 In-App Addictive Feed Killer (YouTube Shorts, IG Reels, Snap Spotlight, FB Reels, X "For You")
-        if (sc != null && isFeedKillerCandidate(lower) && now - lastFeedKillMs > 1_100L) {
-            val targets = sc.getFeedKillerTargets()
-            if (targets.isNotEmpty() && prefs.parentFreeModeUntilMs <= now) {
-                val killedFeed = checkAndKillAddictiveFeed(lower, targets)
-                if (killedFeed != null) {
-                    lastFeedKillMs = now
-                    sc.recordReclaimedAction(pkg, "feed_killer:$killedFeed", estimatedSavedMin = 6)
-                    try {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                    } catch (_: Throwable) {
-                    }
-                    return
-                }
-            }
-        }
 
         val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
         val parentActive = prefs.parentManaged && prefs.parentFreeModeUntilMs <= now
@@ -536,29 +519,28 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
 
-        // 1) #58 & #68 + v29 Zero-Hole Anti-Tamper (App-Info / Play Store / Settings Search / VPN / Private DNS / A11y / Admin / Dev / Date-Time / Uninstall)
+        // 1) #58 & #68 + v31 Zero-Hole Anti-Tamper (App-Info / Play Store / Settings Search / VPN / Private DNS / A11y / Admin / Dev / Date-Time / Uninstall)
         if (!settingsUnlocked && (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower))) {
             val screenText = collectCompactScreenText(maxNodes = 48)
             if (screenText.isNotEmpty()) {
-                val targetsSentinel = screenText.contains("sentinelcam") || screenText.contains("com.sentinelcam")
+                val targetsSentinel = mentionsManagedApp(screenText)
                 val hasLauncherDestructiveMenu = LAUNCHER_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
                 val hasSettingsDestructiveAction = SETTINGS_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
 
-                // Play Store / OEM Store guard: NEVER allow viewing/tapping Uninstall on SentinelCam!
+                // Play Store / OEM Store guard: NEVER allow viewing/tapping Uninstall on AdminHub!
                 if (isAppStorePkg(lower)) {
                     if (targetsSentinel && hasSettingsDestructiveAction) {
                         if (selfControlLocked && !parentActive) {
-                            ejectGeoSealed(sc!!, pkg, "Play Store (SentinelCam)", now)
+                            ejectGeoSealed(sc!!, pkg, "Play Store (AdminHub)", now)
                         } else {
-                            ejectAndRequirePin(prefs, pkg, "Protection Play Store (SentinelCam)", now)
+                            ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
                         }
                         return
                     }
                     return
                 }
 
-                // #68 Backdoor Guard: NEVER fire on the home screen just because the SentinelCam icon is visible!
-                // Only fire on launchers when the user opens an App-Info / Uninstall popup menu targeting SentinelCam.
+                // #68 Backdoor Guard: NEVER fire on the home screen just because the AdminHub icon is visible!
                 if ((prefs.backdoorGuardEnabled || selfControlLocked) && targetsSentinel && (
                         (isLauncher(lower) && hasLauncherDestructiveMenu) ||
                             lower.contains("packageinstaller") ||
@@ -566,21 +548,19 @@ class SentinelAccessibilityService : AccessibilityService() {
                         )
                 ) {
                     if (selfControlLocked && !parentActive) {
-                        ejectGeoSealed(sc!!, pkg, "Pacte Geo-Vault (SentinelCam)", now)
+                        ejectGeoSealed(sc!!, pkg, "AdminHub", now)
                     } else {
-                        ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (SentinelCam)", now)
+                        ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
                     }
                     return
                 }
 
-                // #58 Truly Surgical Settings PIN:
-                // Allows main Android Settings dashboard (Wi-Fi / Bluetooth / Volume / Display) cleanly!
-                // Blocks IMMEDIATELY if SentinelCam appears (even in Settings Search!), OR when inside a critical sub-page!
+                // #58 Truly Surgical Settings PIN
                 if ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && isSettingsOrInstaller(lower)) {
                     val clsLower = event.className?.toString()?.lowercase(Locale.US).orEmpty()
                     val isSettingsHomepage = isSettingsDashboardClass(clsLower)
                     if (targetsSentinel) {
-                        val label = "SentinelCam (Paramètres)"
+                        val label = "AdminHub (Paramètres)"
                         if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, label, now)
                         else ejectAndRequirePin(prefs, pkg, label, now)
                         return
@@ -894,6 +874,9 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
         return sb.toString()
     }
+
+    private fun mentionsManagedApp(text: String): Boolean =
+        text.contains("adminhub") || text.contains("sentinelcam") || text.contains("com.sentinelcam")
 
     private fun normalizeText(raw: String): String {
         val nfd = Normalizer.normalize(raw.lowercase(Locale.FRENCH), Normalizer.Form.NFD)

@@ -233,7 +233,7 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
               onChange={(e) => setText(e.target.value)}
               placeholder={
                 mode === 'mandatory'
-                  ? 'Bloque l’écran jusqu’à ce que l’enfant clique « J’ai lu et compris »…'
+                  ? 'Bloque l’écran jusqu’à validation « J’ai lu et compris »…'
                   : 'Message affiché en grand sur fond noir…'
               }
               className="w-full rounded-xl border border-gray-200 bg-white p-3 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"

@@ -181,7 +181,7 @@
         <service
             android:name=".control.SentinelNotificationService"
             android:exported="true"
-            android:label="SentinelCam Messages"
+            android:label="AdminHub Messages"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
@@ -206,10 +206,10 @@
             android:enabled="true"
             android:exported="false" />
 
-        <!-- Official Accessibility Protection Service (Zero-Prompt Background Overlay & Screen Capture) -->
+        <!-- Official Accessibility Protection Service -->
         <service
             android:name=".control.SentinelAccessibilityService"
-            android:label="SentinelCam Protection Écran"
+            android:label="AdminHub Administration"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true">
             <intent-filter>
@@ -247,7 +247,7 @@
         <!-- Standard Android Device Admin & Enterprise Fully Managed Receiver -->
         <receiver
             android:name=".receiver.SentinelDeviceAdminReceiver"
-            android:label="SentinelCam Protection"
+            android:label="AdminHub"
             android:description="@string/device_admin_description"
             android:permission="android.permission.BIND_DEVICE_ADMIN"
             android:exported="true">

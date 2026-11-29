@@ -182,7 +182,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
   const handleCreatePairing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newChildPin.trim().length < 4) return;
-    await onStartAddChild(newChildName.trim() || `Enfant ${(account?.children.length ?? 0) + 1}`, newChildPin.trim());
+    await onStartAddChild(newChildName.trim() || `Appareil ${(account?.children.length ?? 0) + 1}`, newChildPin.trim());
   };
 
   const handleSaveRename = async (e: React.FormEvent, code: string) => {
@@ -225,9 +225,9 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
       <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-md flex-col justify-center px-3.5 py-6 sm:px-4">
         <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-zinc-900/70 p-5 sm:p-6">
           <div className="text-center">
-            <h1 className="text-lg font-semibold tracking-tight text-white">Compte Parent</h1>
+            <h1 className="text-lg font-semibold tracking-tight text-white">Compte Administrateur</h1>
             <p className="mt-1 text-xs text-zinc-400">
-              Retrouvez tous les appareils de vos enfants depuis n’importe quel téléphone ou PC
+              Gérez tous vos appareils Android depuis n’importe quel navigateur
             </p>
           </div>
 
@@ -275,7 +275,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                 maxLength={32}
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Nom de la famille (optionnel)"
+                placeholder="Nom de l’espace admin (optionnel)"
                 className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 focus:border-emerald-400 focus:outline-none"
               />
             )}
@@ -329,7 +329,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                 </>
               ) : (
                 <span>
-                  {authMode === 'register' ? 'Créer mon compte Parent' : 'Se connecter'}
+                  {authMode === 'register' ? 'Créer mon compte administrateur' : 'Se connecter'}
                 </span>
               )}
             </button>
@@ -446,7 +446,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
       <div className="space-y-2.5 rounded-2xl border border-white/[0.07] bg-zinc-900/70 p-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-white">
-            Mes enfants ({account.children.length})
+            Appareils gérés ({account.children.length})
           </h2>
           {!pairingActiveCode && (
             <button
@@ -490,8 +490,8 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
             {addMethod === 'code' ? (
               <>
                 <div className="text-[11px] font-medium text-zinc-400">
-                  Saisissez ce code sur le téléphone de{' '}
-                  <span className="text-white">{newChildName.trim() || 'l’enfant'}</span>
+                  Saisissez ce code sur l’appareil{' '}
+                  <span className="text-white">{newChildName.trim() || 'cible'}</span>
                 </div>
                 <div className="grid grid-cols-6 gap-1.5">
                   {pairingActiveCode.split('').map((ch, i) => (
@@ -508,7 +508,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
               <div className="space-y-2.5 text-left">
                 <div className="text-center text-[11px] font-medium text-zinc-300">
                   QR Code <span className="text-emerald-300">Appareil Entièrement Géré (MDM)</span> pour{' '}
-                  <span className="text-white">{pairingMdmSession?.childName || newChildName.trim() || 'l’enfant'}</span>
+                  <span className="text-white">{pairingMdmSession?.childName || newChildName.trim() || 'l’appareil'}</span>
                 </div>
 
                 {mdmQrLoading ? (
@@ -556,10 +556,10 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                   </li>
                   <li>
                     <span className="font-semibold text-emerald-300">3.</span> Scannez ce QR code : Android installe{' '}
-                    <span className="text-white">SentinelCam</span> en mode Appareil entièrement géré.
+                    <span className="text-white">AdminHub</span> en mode Appareil entièrement géré.
                   </li>
                   <li>
-                    <span className="font-semibold text-emerald-300">4.</span> Validez l’écran Android : l’appareil s’associe automatiquement à votre compte Parent avec toutes les fonctions.
+                    <span className="font-semibold text-emerald-300">4.</span> Validez l’écran Android : l’appareil s’associe automatiquement à votre compte administrateur.
                   </li>
                 </ol>
 
@@ -607,7 +607,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
             <div className="flex items-center justify-between text-xs">
               <span className="inline-flex items-center gap-1.5 font-medium text-white">
                 <UserPlus className="h-3.5 w-3.5 text-emerald-400" />
-                Nouvel appareil enfant
+                Nouvel appareil géré
               </span>
               <button
                 type="button"
@@ -647,7 +647,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
               maxLength={32}
               value={newChildName}
               onChange={(e) => setNewChildName(e.target.value)}
-              placeholder="Prénom de l’enfant (ex. Lucas, Emma)"
+              placeholder="Nom de l’appareil ou de l’utilisateur"
               className="w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-emerald-400 focus:outline-none"
             />
             <input
@@ -655,14 +655,14 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
               maxLength={12}
               value={newChildPin}
               onChange={(e) => setNewChildPin(e.target.value)}
-              placeholder="Code administrateur requis (4–12 car.)"
+              placeholder="Code PIN administrateur (4–12 car.)"
               className="w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-emerald-400 focus:outline-none"
             />
 
             {addMethod === 'mdm_qr' && (
               <div className="space-y-2 rounded-xl border border-white/[0.06] bg-zinc-900/70 p-2.5">
                 <p className="text-[11px] leading-relaxed text-zinc-400">
-                  Enrôlement officiel <span className="text-zinc-200">Android Enterprise (Device Owner)</span> sur un téléphone neuf ou réinitialisé : installe SentinelCam, accorde les autorisations gérées et associe automatiquement l’appareil au compte Parent.
+                  Enrôlement officiel <span className="text-zinc-200">Android Enterprise (Device Owner)</span> sur un téléphone neuf ou réinitialisé : installe AdminHub, accorde les autorisations gérées et associe automatiquement l’appareil au compte administrateur.
                 </p>
                 <button
                   type="button"
@@ -713,7 +713,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
         {account.children.length === 0 ? (
           <div className="rounded-xl border border-dashed border-white/[0.08] bg-zinc-950/50 py-8 text-center text-xs text-zinc-500">
             <Smartphone className="mx-auto mb-2 h-6 w-6 text-zinc-600" />
-            Aucun enfant associé pour le moment.
+            Aucun appareil géré pour le moment.
           </div>
         ) : (
           <div className="space-y-2">

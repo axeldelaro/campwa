@@ -145,19 +145,24 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v30.0.${{ github.run_number }}
-          name: "SentinelCam v30.0.${{ github.run_number }} (Refonte Mobile-First de Zéro + Épuration Complète + Fix Play Store & Réglages)"
+          tag_name: v31.0.${{ github.run_number }}
+          name: "AdminHub v31.0.${{ github.run_number }} (Fix OTA/Boot/Caméra MDM + 43 Réglages MDM + Contacts + Rebrand AdminHub)"
           body: |
-            ### SentinelCam v30.0 (`v30.0.${{ github.run_number }}`)
+            ### AdminHub v31.0 (`v31.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Interface entièrement reconstruite de zéro, conçue d’abord pour mobile** :
-              - Fin des menus empilés et sous-onglets surchargés : 5 onglets clairs en bas d’écran (**Contrôle**, **MDM & DNS**, **Position**, **SMS**, **Médias**) avec des cartes aérées, un seul niveau de navigation lisible et zéro bouton qui déborde.
-              - **Épuration complète** : uniquement les fonctionnalités essentielles et le MDM complet — Modes de contrôle (`Verrouillé` / `Enfant` / `Parent`), Écran gelé tactile, Image / Message imposé sur l’écran, Temps d’écran + Plafond + Applis + Couvre-feu, tout le MDM (25 restrictions, Kiosque, Force-Stop, OTA auto + redémarrage imposé), Pare-feu DNS/VPN, Localisation simple avec Ping GPS instantané, SMS, Galerie Photos et Caméra/Écran en direct.
-            - **Correction définitive du verrouillage Play Store & séparation stricte des réglages** :
-              - Le Play Store n’est plus bloqué secrètement par défaut ni bloqué à tort par le garde-fou multi-fenêtre sur le mot « Désinstaller » des autres applications : il ne se verrouille QUE lorsque le Parent l’active explicitement, et son déverrouillage prend effet immédiatement.
-              - La protection anti-désinstallation de SentinelCam (Device Admin, MDM, Accessibilité, pages critiques Paramètres et fiche SentinelCam du Play Store) reste active indépendamment.
+            - **Mises à jour à distance & au redémarrage corrigées (Android 12–15 + anciennes versions)** :
+              - Ajout de `USER_ACTION_NOT_REQUIRED` pour l’installation silencieuse Device Owner sur Android 12–15 et exécution asynchrone avec suivi en direct (fini le timeout MQTT).
+              - Vérification automatique au redémarrage déplacée dans le service persistant avec reprises réseau automatiques (15 s / 50 s / 120 s) et prise en charge des anciennes versions.
+            - **Verrouillage Caméra MDM corrigé + 43 réglages MDM officiels Android Enterprise** :
+              - Ajout de `<disable-camera />` et `<disable-keyguard-features />` dans `device_admin_policies.xml` pour un verrouillage caméra MDM 100 % fonctionnel.
+              - 18 nouvelles stratégies MDM officielles (réseaux mobiles/APN, roaming, NFC, partage position tiers, comptes, certificats, reset réseau, luminosité/veille, écran ambiant, impression, capture contenu, muet global, écran verrouillé, message personnalisé, effacement données appli).
+            - **Rebrand complet « AdminHub » & « l’administrateur »** :
+              - Nouveau nom **AdminHub**, nouvelle icône sobre ardoise/acier, et mention système officielle mise à jour automatiquement en **« Appareil géré par l’administrateur »** (y compris sur les appareils déjà enrôlés).
+            - **Épuration & Contacts** :
+              - Suppression complète du mode École, des Vidéos courtes, du Couvre-feu et de l’Auto-contrôle.
+              - Accès direct aux **Contacts** (recherche, appel, envoi SMS) intégré dans l’onglet **Comms**.
 
             `MDM_SIGNATURE_CHECKSUM:${{ env.MDM_SIG_HASH }}`
           files: ./SentinelCam.apk

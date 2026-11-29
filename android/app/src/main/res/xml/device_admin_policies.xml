@@ -3,5 +3,8 @@
     <uses-policies>
         <force-lock />
         <watch-login />
+        <disable-camera />
+        <disable-keyguard-features />
+        <limit-password />
     </uses-policies>
 </device-admin>

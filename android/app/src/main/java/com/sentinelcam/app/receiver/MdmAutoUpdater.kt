@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -22,12 +24,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Official Android Enterprise Device Owner Managed Update Engine (v29.0):
- * - Checks GitHub Releases (`axeldelaro/campwa`) on boot, periodically (4h), or on Parent demand.
- * - Verifies package name (`com.sentinelcam.app`) and version code/name before installing.
- * - Installs updates via standard Android `PackageInstaller.Session` (Device Owner policy install).
- * - When `forceRebootOnUpdate` is enabled and a version change completes, triggers an official
- *   `DevicePolicyManager.reboot(admin)` restart so all managed services boot cleanly on the new release.
+ * Official Android Enterprise Device Owner Managed Update Engine (v31.0):
+ * - Reliably checks GitHub Releases (`axeldelaro/campwa`) inside persistent ForegroundService on boot
+ *   (with automatic network-ready retries at 15s / 50s / 120s), periodically (2h), and on Admin demand.
+ * - Handles upgrades from ANY older version (v27/v28/v29/v30 -> latest) AND same-major patch builds.
+ * - Uses `setRequireUserAction(USER_ACTION_NOT_REQUIRED)` for silent Android 12-15 Device Owner install.
+ * - Runs remote Admin updates asynchronously with live progress push + enforced `dpm.reboot(admin)` on version change.
  */
 object MdmAutoUpdater {
 
@@ -45,14 +47,16 @@ object MdmAutoUpdater {
 
     const val ACTION_OTA_INSTALL_RESULT = "com.sentinelcam.app.action.MDM_OTA_INSTALL_RESULT"
     private const val RELEASES_API_URL = "https://api.github.com/repos/axeldelaro/campwa/releases/latest"
-    private const val MIN_CHECK_INTERVAL_MS = 4L * 3600_000L
+    private const val MIN_CHECK_INTERVAL_MS = 2L * 3600_000L
 
     private val inFlight = AtomicBoolean(false)
+    private val bootCheckScheduled = AtomicBoolean(false)
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(300, TimeUnit.SECONDS)
+            .callTimeout(600, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -73,6 +77,17 @@ object MdmAutoUpdater {
         }
     }
 
+    private fun hasInternetNow(context: Context): Boolean {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
     fun isAutoOtaEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_AUTO_OTA_ENABLED, true)
 
@@ -90,7 +105,7 @@ object MdmAutoUpdater {
     fun getInstalledVersionInfo(context: Context): Pair<String, Long> {
         return try {
             val pi = context.applicationContext.packageManager.getPackageInfo(context.applicationContext.packageName, 0)
-            val vName = pi.versionName ?: "29.0.0"
+            val vName = pi.versionName ?: "31.0.0"
             val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pi.longVersionCode
             } else {
@@ -99,7 +114,7 @@ object MdmAutoUpdater {
             }
             Pair(vName, vCode)
         } catch (_: Throwable) {
-            Pair("29.0.0", 33L)
+            Pair("31.0.0", 35L)
         }
     }
 
@@ -125,18 +140,24 @@ object MdmAutoUpdater {
         }
     }
 
-    private fun setOtaProgress(context: Context, state: String, message: String, pct: Int) {
+    private fun setOtaProgress(
+        context: Context,
+        state: String,
+        message: String,
+        pct: Int,
+        onProgress: (() -> Unit)? = null
+    ) {
         prefs(context).edit()
             .putString(KEY_OTA_STATE, state)
             .putString(KEY_OTA_MESSAGE, message)
             .putInt(KEY_OTA_PROGRESS, pct.coerceIn(0, 100))
             .commit()
+        try {
+            onProgress?.invoke()
+        } catch (_: Throwable) {
+        }
     }
 
-    /**
-     * Parses semantic numbers from release tag e.g. `v29.0.64` -> Triple(29, 0, 64)
-     * and installed versionName e.g. `29.0.0` -> Triple(29, 0, 0).
-     */
     private fun parseVersionTuple(raw: String): Triple<Int, Int, Int> {
         val cleaned = raw.trim().removePrefix("v").removePrefix("V")
         val parts = cleaned.split(".")
@@ -146,6 +167,10 @@ object MdmAutoUpdater {
         return Triple(maj, min, patch)
     }
 
+    /**
+     * Compares release tag (e.g. `v31.0.66`) against installed version (`28.1.0`, `29.0.0`, `30.0.0`, `31.0.0`)
+     * AND lastAppliedTag so older versions AND newer CI run builds are ALWAYS recognized properly!
+     */
     fun isTagNewerThanInstalled(releaseTag: String, installedVersionName: String, lastAppliedTag: String): Boolean {
         if (releaseTag.isBlank()) return false
         if (lastAppliedTag.equals(releaseTag, ignoreCase = true)) return false
@@ -153,20 +178,79 @@ object MdmAutoUpdater {
         val cur = parseVersionTuple(installedVersionName)
         if (rel.first != cur.first) return rel.first > cur.first
         if (rel.second != cur.second) return rel.second > cur.second
+        // Same major.minor (e.g. installed 31.0.0 vs tag v31.0.67): compare patch against lastAppliedTag if known
         if (lastAppliedTag.isNotBlank()) {
             val applied = parseVersionTuple(lastAppliedTag)
             if (rel.first == applied.first && rel.second == applied.second) {
                 return rel.third > applied.third
             }
         }
-        return false
+        return rel.third > cur.third
     }
 
-    fun scheduleCheckAsync(context: Context, trigger: String, forceInstall: Boolean = false) {
+    /**
+     * Reliable boot-time OTA check called from persistent ForegroundService:
+     * waits for Wi-Fi/4G connectivity cleanly with retries at 15s, 50s, and 120s.
+     */
+    fun scheduleBootCheckWithRetry(context: Context) {
+        val appCtx = context.applicationContext
+        if (!isDeviceOwner(appCtx) || !isAutoOtaEnabled(appCtx)) return
+        if (!bootCheckScheduled.compareAndSet(false, true)) return
+
+        val handler = Handler(Looper.getMainLooper())
+        fun attempt(tryNum: Int, delayMs: Long) {
+            handler.postDelayed({
+                Thread({
+                    if (!hasInternetNow(appCtx)) {
+                        if (tryNum < 3) {
+                            attempt(tryNum + 1, if (tryNum == 1) 35_000L else 70_000L)
+                        } else {
+                            bootCheckScheduled.set(false)
+                        }
+                        return@Thread
+                    }
+                    val (ok, _) = checkAndUpdateSync(
+                        context = appCtx,
+                        trigger = "boot",
+                        installIfAvailable = true,
+                        forceInstall = false
+                    )
+                    if (!ok && tryNum < 3) {
+                        attempt(tryNum + 1, 60_000L)
+                    } else {
+                        bootCheckScheduled.set(false)
+                    }
+                }, "AdminHubOtaBoot-$tryNum").apply {
+                    isDaemon = true
+                    start()
+                }
+            }, delayMs)
+        }
+        attempt(1, 15_000L)
+    }
+
+    fun scheduleCheckAsync(
+        context: Context,
+        trigger: String,
+        installIfAvailable: Boolean = true,
+        forceInstall: Boolean = false,
+        onProgress: (() -> Unit)? = null,
+        onFinished: ((Boolean, String) -> Unit)? = null
+    ) {
         val appCtx = context.applicationContext
         Thread({
-            checkAndUpdateSync(appCtx, trigger = trigger, installIfAvailable = true, forceInstall = forceInstall)
-        }, "SentinelMdmOta").apply {
+            val (ok, msg) = checkAndUpdateSync(
+                context = appCtx,
+                trigger = trigger,
+                installIfAvailable = installIfAvailable,
+                forceInstall = forceInstall,
+                onProgress = onProgress
+            )
+            try {
+                onFinished?.invoke(ok, msg)
+            } catch (_: Throwable) {
+            }
+        }, "AdminHubMdmOta").apply {
             isDaemon = true
             start()
         }
@@ -176,7 +260,8 @@ object MdmAutoUpdater {
         context: Context,
         trigger: String,
         installIfAvailable: Boolean = true,
-        forceInstall: Boolean = false
+        forceInstall: Boolean = false,
+        onProgress: (() -> Unit)? = null
     ): Pair<Boolean, String> {
         val appCtx = context.applicationContext
         val isDo = isDeviceOwner(appCtx)
@@ -194,20 +279,20 @@ object MdmAutoUpdater {
         }
 
         try {
-            setOtaProgress(appCtx, "checking", "Vérification de la dernière version…", 5)
+            setOtaProgress(appCtx, "checking", "Vérification de la dernière version…", 5, onProgress)
             val req = Request.Builder()
                 .url(RELEASES_API_URL)
-                .header("User-Agent", "SentinelCam-MDM-OTA/29")
+                .header("User-Agent", "AdminHub-MDM-OTA/31")
                 .header("Accept", "application/vnd.github+json")
                 .build()
 
-            var releaseTag = ""
+            val releaseTag: String
             var apkDownloadUrl = ""
             var apkExpectedSize = 0L
 
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    setOtaProgress(appCtx, "error", "Serveur GitHub indisponible (HTTP ${resp.code}).", 0)
+                    setOtaProgress(appCtx, "error", "Serveur GitHub indisponible (HTTP ${resp.code}).", 0, onProgress)
                     return Pair(false, "Impossible de consulter GitHub Releases (HTTP ${resp.code}).")
                 }
                 val bodyStr = resp.body?.string().orEmpty()
@@ -238,61 +323,60 @@ object MdmAutoUpdater {
             val newer = isTagNewerThanInstalled(releaseTag, curName, lastApplied)
 
             if (!newer && !forceInstall) {
-                setOtaProgress(appCtx, "up_to_date", "Déjà à jour ($curName · $releaseTag).", 100)
+                setOtaProgress(appCtx, "up_to_date", "Déjà à jour (v$curName · $releaseTag).", 100, onProgress)
                 return Pair(true, "Application déjà à jour (v$curName · $releaseTag).")
             }
 
             if (!installIfAvailable) {
-                setOtaProgress(appCtx, "available", "Nouvelle version disponible : $releaseTag", 0)
+                setOtaProgress(appCtx, "available", "Nouvelle version disponible : $releaseTag", 0, onProgress)
                 return Pair(true, "Nouvelle version disponible : $releaseTag")
             }
 
             if (!isDo) {
-                setOtaProgress(appCtx, "available", "Version $releaseTag prête (MDM requis pour installation auto).", 0)
+                setOtaProgress(appCtx, "available", "Version $releaseTag prête (MDM requis pour installation auto).", 0, onProgress)
                 return Pair(false, "Mode Appareil Géré (MDM) requis pour la mise à jour silencieuse.")
             }
 
             if (apkDownloadUrl.isEmpty()) {
-                setOtaProgress(appCtx, "error", "Fichier APK introuvable dans la release $releaseTag.", 0)
+                setOtaProgress(appCtx, "error", "Fichier APK introuvable dans la release $releaseTag.", 0, onProgress)
                 return Pair(false, "Aucun fichier APK trouvé dans la release $releaseTag.")
             }
 
-            // Download signed APK to private storage
-            setOtaProgress(appCtx, "downloading", "Téléchargement de $releaseTag…", 15)
+            setOtaProgress(appCtx, "downloading", "Téléchargement de $releaseTag…", 12, onProgress)
             val otaDir = File(appCtx.filesDir, "ota").apply { mkdirs() }
-            val apkFile = File(otaDir, "SentinelCam-ota.apk")
+            val apkFile = File(otaDir, "AdminHub-ota.apk")
             if (apkFile.exists()) apkFile.delete()
 
             val dlReq = Request.Builder()
                 .url(apkDownloadUrl)
-                .header("User-Agent", "SentinelCam-MDM-OTA/29")
+                .header("User-Agent", "AdminHub-MDM-OTA/31")
                 .build()
 
             httpClient.newCall(dlReq).execute().use { dlResp ->
                 if (!dlResp.isSuccessful) {
-                    setOtaProgress(appCtx, "error", "Échec téléchargement (HTTP ${dlResp.code}).", 0)
+                    setOtaProgress(appCtx, "error", "Échec téléchargement (HTTP ${dlResp.code}).", 0, onProgress)
                     return Pair(false, "Téléchargement échoué (HTTP ${dlResp.code}).")
                 }
                 val body = dlResp.body ?: run {
-                    setOtaProgress(appCtx, "error", "Flux APK vide.", 0)
+                    setOtaProgress(appCtx, "error", "Flux APK vide.", 0, onProgress)
                     return Pair(false, "Flux APK vide.")
                 }
                 val totalLen = body.contentLength().takeIf { it > 0L } ?: apkExpectedSize
                 var downloaded = 0L
-                var lastPct = 15
+                var lastPct = 12
                 body.byteStream().use { input ->
                     FileOutputStream(apkFile).use { out ->
-                        val buf = ByteArray(32_768)
+                        val buf = ByteArray(65_536)
                         while (true) {
                             val r = input.read(buf)
                             if (r <= 0) break
                             out.write(buf, 0, r)
                             downloaded += r
                             if (totalLen > 0L) {
-                                val pct = (15 + ((downloaded * 70L) / totalLen).toInt()).coerceIn(15, 85)
-                                if (pct >= lastPct + 10) {
+                                val pct = (12 + ((downloaded * 74L) / totalLen).toInt()).coerceIn(12, 86)
+                                if (pct >= lastPct + 12) {
                                     lastPct = pct
-                                    setOtaProgress(appCtx, "downloading", "Téléchargement $releaseTag ($pct %)…", pct)
+                                    setOtaProgress(appCtx, "downloading", "Téléchargement $releaseTag ($pct %)…", pct, onProgress)
                                 }
                             }
                         }
@@ -303,21 +387,28 @@ object MdmAutoUpdater {
 
             if (!apkFile.exists() || apkFile.length() < 5_000_000L) {
                 apkFile.delete()
-                setOtaProgress(appCtx, "error", "Fichier APK incomplet.", 0)
+                setOtaProgress(appCtx, "error", "Fichier APK incomplet.", 0, onProgress)
                 return Pair(false, "Téléchargement incomplet.")
             }
 
-            // Validate APK archive metadata before installing
-            setOtaProgress(appCtx, "verifying", "Vérification de l’APK $releaseTag…", 88)
+            setOtaProgress(appCtx, "verifying", "Vérification de l’APK $releaseTag…", 89, onProgress)
             val archiveInfo = try {
-                appCtx.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.packageManager.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(0L)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    appCtx.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                }
             } catch (_: Throwable) {
                 null
             }
             if (archiveInfo == null || archiveInfo.packageName != appCtx.packageName) {
                 apkFile.delete()
-                setOtaProgress(appCtx, "error", "Package APK invalide.", 0)
-                return Pair(false, "L’APK téléchargé ne correspond pas à SentinelCam.")
+                setOtaProgress(appCtx, "error", "Package APK invalide.", 0, onProgress)
+                return Pair(false, "L’APK téléchargé ne correspond pas à cet agent.")
             }
             val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 archiveInfo.longVersionCode
@@ -327,28 +418,36 @@ object MdmAutoUpdater {
             }
             val archiveName = archiveInfo.versionName ?: ""
 
-            // Prevent infinite update/reboot loops if downloaded APK is not newer (unless explicitly forced by Parent)
+            // Prevent downgrade errors (Android rejects archiveCode < curCode)
+            if (archiveCode < curCode) {
+                apkFile.delete()
+                prefs(appCtx).edit().putString(KEY_LAST_APPLIED_TAG, releaseTag).commit()
+                setOtaProgress(appCtx, "up_to_date", "Déjà sur une version plus récente (v$curName).", 100, onProgress)
+                return Pair(true, "L’appareil dispose déjà d’une version plus récente (v$curName).")
+            }
+
+            // Avoid infinite boot reboot loop when same build is already installed (unless Admin explicitly forced reinstall)
             val versionActuallyChanged = archiveCode > curCode || (archiveName.isNotEmpty() && archiveName != curName)
             if (!versionActuallyChanged && !forceInstall) {
                 prefs(appCtx).edit().putString(KEY_LAST_APPLIED_TAG, releaseTag).commit()
                 apkFile.delete()
-                setOtaProgress(appCtx, "up_to_date", "Déjà sur la dernière build ($curName).", 100)
-                return Pair(true, "Aucune nouvelle version à installer ($curName).")
+                setOtaProgress(appCtx, "up_to_date", "Déjà à jour (v$curName · $releaseTag).", 100, onProgress)
+                return Pair(true, "Déjà sur la dernière version (v$curName).")
             }
 
-            // Record pending reboot state BEFORE PackageInstaller replaces our own process!
-            val shouldReboot = isForceRebootEnabled(appCtx)
+            // Persist pending reboot BEFORE PackageInstaller restarts our process!
+            val shouldReboot = isForceRebootEnabled(appCtx) && (versionActuallyChanged || forceInstall)
             prefs(appCtx).edit()
                 .putBoolean(KEY_PENDING_REBOOT, shouldReboot)
                 .putString(KEY_PENDING_TAG, releaseTag)
                 .commit()
 
-            setOtaProgress(appCtx, "installing", "Installation MDM silencieuse de $releaseTag…", 94)
+            setOtaProgress(appCtx, "installing", "Installation MDM silencieuse de $releaseTag…", 95, onProgress)
             PortalPreferences(appCtx).appendSecurityEvent(
                 kind = "admin",
                 title = "Mise à jour MDM $releaseTag",
                 detail = if (shouldReboot) {
-                    "Installation silencieuse lancée (redémarrage automatique prévu)."
+                    "Installation silencieuse lancée (redémarrage imposé prévu)."
                 } else {
                     "Installation silencieuse lancée."
                 }
@@ -357,20 +456,20 @@ object MdmAutoUpdater {
             val installedOk = installApkSilently(appCtx, apkFile)
             if (!installedOk) {
                 prefs(appCtx).edit().putBoolean(KEY_PENDING_REBOOT, false).commit()
-                setOtaProgress(appCtx, "error", "Échec session PackageInstaller.", 0)
+                setOtaProgress(appCtx, "error", "Échec session PackageInstaller.", 0, onProgress)
                 return Pair(false, "Impossible de lancer l’installation MDM.")
             }
 
             return Pair(
                 true,
                 if (shouldReboot) {
-                    "Mise à jour MDM $releaseTag en cours — redémarrage automatique du téléphone dès la fin."
+                    "Mise à jour MDM $releaseTag lancée — redémarrage automatique dès la fin."
                 } else {
                     "Mise à jour MDM $releaseTag en cours d’installation silencieuse."
                 }
             )
         } catch (t: Throwable) {
-            setOtaProgress(appCtx, "error", "Erreur OTA : ${t.message ?: "réseau"}", 0)
+            setOtaProgress(appCtx, "error", "Erreur OTA : ${t.message ?: "réseau"}", 0, onProgress)
             return Pair(false, "Erreur mise à jour MDM : ${t.message ?: "échec réseau"}")
         } finally {
             inFlight.set(false)
@@ -385,10 +484,13 @@ object MdmAutoUpdater {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     setInstallReason(PackageManager.INSTALL_REASON_POLICY)
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
             }
             val sessionId = pi.createSession(params)
             val session = pi.openSession(sessionId)
-            session.openWrite("sentinelcam_ota", 0L, apkFile.length()).use { out ->
+            session.openWrite("adminhub_ota", 0L, apkFile.length()).use { out ->
                 FileInputStream(apkFile).use { input ->
                     val buf = ByteArray(65_536)
                     while (true) {
@@ -416,10 +518,6 @@ object MdmAutoUpdater {
         }
     }
 
-    /**
-     * Called right after `ACTION_MY_PACKAGE_REPLACED` or `OtaInstallResultReceiver(STATUS_SUCCESS)`
-     * to finalize OTA state and execute the Device Owner enforced reboot!
-     */
     fun handlePostUpdateRebootIfPending(context: Context, source: String) {
         val appCtx = context.applicationContext
         val sp = prefs(appCtx)
@@ -438,8 +536,8 @@ object MdmAutoUpdater {
             sp.edit().putBoolean(KEY_PENDING_REBOOT, false).commit()
         }
 
-        // Clean up temporary OTA APK file
         try {
+            File(appCtx.filesDir, "ota/AdminHub-ota.apk").delete()
             File(appCtx.filesDir, "ota/SentinelCam-ota.apk").delete()
         } catch (_: Throwable) {
         }
@@ -468,7 +566,6 @@ object MdmAutoUpdater {
                     dpm.reboot(admin)
                 }
             } catch (_: Throwable) {
-                // Retry cleanly if an active voice call temporarily deferred dpm.reboot()
                 if (attempt < 4) {
                     triggerEnforcedRebootWithRetry(appCtx, attempt + 1)
                 }

@@ -1382,7 +1382,25 @@ export type MdmRestrictionTarget =
   | 'block_wifi'
   | 'block_bluetooth'
   | 'block_sms'
-  | 'block_calls';
+  | 'block_calls'
+  | 'block_config_mobile'
+  | 'block_data_roaming'
+  | 'block_nfc'
+  | 'block_share_location'
+  | 'block_autofill'
+  | 'block_create_windows'
+  | 'block_modify_accounts'
+  | 'block_config_credentials'
+  | 'block_network_reset'
+  | 'block_config_brightness'
+  | 'block_config_screen_timeout'
+  | 'block_ambient_display'
+  | 'block_print'
+  | 'block_content_capture'
+  | 'mute_master_volume'
+  | 'lock_keyguard_camera'
+  | 'disable_keyguard'
+  | 'keep_screen_on_plugged';
 
 export interface CmdSetAdvancedControlsMsg {
   type: 'CMD_SET_ADVANCED_CONTROLS';
@@ -1439,7 +1457,9 @@ export interface CmdSystemControlMsg {
     | 'mdm_kiosk_app'
     | 'mdm_set_ota_policy'
     | 'mdm_check_update'
-    | 'mdm_force_update';
+    | 'mdm_force_update'
+    | 'mdm_set_lock_message'
+    | 'mdm_clear_app_data';
   stream?: 'music' | 'ring' | 'alarm';
   percent?: number;
   mode?: 'normal' | 'vibrate' | 'silent';
@@ -1447,6 +1467,7 @@ export interface CmdSystemControlMsg {
   hidden?: boolean;
   suspended?: boolean;
   message?: string;
+  lockMessage?: string;
   target?: MdmRestrictionTarget;
   enabled?: boolean;
   timeoutSec?: number;
@@ -1503,6 +1524,25 @@ export interface DataSystemStatusMsg {
   mdmBlockBluetooth?: boolean;
   mdmBlockSms?: boolean;
   mdmBlockCalls?: boolean;
+  mdmBlockConfigMobile?: boolean;
+  mdmBlockDataRoaming?: boolean;
+  mdmBlockNfc?: boolean;
+  mdmBlockShareLocation?: boolean;
+  mdmBlockAutofill?: boolean;
+  mdmBlockCreateWindows?: boolean;
+  mdmBlockModifyAccounts?: boolean;
+  mdmBlockConfigCredentials?: boolean;
+  mdmBlockNetworkReset?: boolean;
+  mdmBlockConfigBrightness?: boolean;
+  mdmBlockConfigScreenTimeout?: boolean;
+  mdmBlockAmbientDisplay?: boolean;
+  mdmBlockPrint?: boolean;
+  mdmBlockContentCapture?: boolean;
+  mdmMuteMasterVolume?: boolean;
+  mdmLockKeyguardCamera?: boolean;
+  mdmDisableKeyguard?: boolean;
+  mdmKeepScreenOnPlugged?: boolean;
+  mdmLockScreenMessage?: string;
   mdmKioskPackage?: string;
   otaStatus?: OtaUpdateStatus;
   shieldScore?: number;

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean geometric AdminHub emblem (safe zone 66dp centered inside 108dp canvas) -->
+    <!-- Soft outer slate-blue halo ring -->
+    <path
+        android:fillColor="#0F172A"
+        android:fillAlpha="0.35"
+        android:pathData="M54,23 L78,36.8 L78,64.2 L54,78 L30,64.2 L30,36.8 Z" />
+    <!-- Crisp white hexagonal system frame -->
+    <path
+        android:strokeColor="#F8FAFC"
+        android:strokeWidth="4.2"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M54,27.5 L74.5,39.3 L74.5,62.7 L54,74.5 L33.5,62.7 L33.5,39.3 Z" />
+    <!-- Subtle inner tech accent sliders (Admin settings / device management mark) -->
+    <path
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:pathData="M43,45 L65,45" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M58,45 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+    <path
+        android:strokeColor="#94A3B8"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:pathData="M43,54 L65,54" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M48,54 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+    <path
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:pathData="M43,63 L65,63" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M60,63 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+</vector>

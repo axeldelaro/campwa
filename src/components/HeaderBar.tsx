@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Moon, Shield, Sun } from 'lucide-react';
+import { Download, Moon, Sun } from 'lucide-react';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -13,6 +13,23 @@ interface HeaderBarProps {
 }
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
+
+export const AdminHubLogoMark: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M32 6 L54 18.8 L54 45.2 L32 58 L10 45.2 L10 18.8 Z"
+      stroke="currentColor"
+      strokeWidth="4.2"
+      strokeLinejoin="round"
+    />
+    <line x1="21" y1="24" x2="43" y2="24" stroke="#38bdf8" strokeWidth="3.8" strokeLinecap="round" />
+    <circle cx="36" cy="24" r="3.8" fill="currentColor" />
+    <line x1="21" y1="32" x2="43" y2="32" stroke="#94a3b8" strokeWidth="3.8" strokeLinecap="round" />
+    <circle cx="27" cy="32" r="3.8" fill="#38bdf8" />
+    <line x1="21" y1="40" x2="43" y2="40" stroke="#38bdf8" strokeWidth="3.8" strokeLinecap="round" />
+    <circle cx="38" cy="40" r="3.8" fill="currentColor" />
+  </svg>
+);
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   isNativeAndroid,
@@ -60,15 +77,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
         {/* Flat Authoritative Product Wordmark */}
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 dark:bg-blue-600">
-            <Shield className="h-4 w-4 text-white sc-solid-white" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white sc-solid-white dark:bg-slate-800">
+            <AdminHubLogoMark className="h-5 w-5" />
           </div>
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-[15px] font-semibold tracking-tight text-gray-900 dark:text-white">
-              SentinelCam
+              AdminHub
             </span>
             <span className="hidden rounded-md border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[11px] font-medium text-gray-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-300 sm:inline-block">
-              {isNativeAndroid ? 'Appareil géré' : 'Console Parent'}
+              {isNativeAndroid ? 'Appareil géré' : 'Console Admin'}
             </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -115,7 +132,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.08]"
-              title="Télécharger l’application Android SentinelCam"
+              title="Télécharger l’application Android AdminHub"
             >
               <Download className="h-3.5 w-3.5 text-gray-500 dark:text-gray-400" />
               <span>APK Android</span>

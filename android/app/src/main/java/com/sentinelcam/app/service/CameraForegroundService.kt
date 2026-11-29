@@ -216,12 +216,26 @@ class CameraForegroundService : Service() {
         }
         SentinelAccessibilityService.addConnectionListener(accessibilityConnectionListener)
         DeviceSecurityMonitor.checkSimState(applicationContext, prefs)
-        // #8: Silently self-heal MDM auto-grant permissions after OS updates
+        // v31: Retire Self-Control, Curfew, School Mode & Short-Video locks cleanly so upgraded devices never stay stuck
+        try {
+            com.sentinelcam.app.selfcontrol.SelfControlStore(applicationContext).selfControlEnabled = false
+            prefs.curfewEnabled = false
+            prefs.schoolModeUntilMs = 0L
+            prefs.reelsSwipeLimit = 0
+            prefs.reelsCooldownUntilMs = 0L
+        } catch (_: Throwable) {
+        }
+        // #8: Silently self-heal MDM auto-grant permissions + update Android Enterprise org label ("l’administrateur")
         serviceScope.launch(Dispatchers.IO) {
             try {
                 SystemControlHelper.reapplyMdmAutoPermissions(applicationContext)
             } catch (_: Throwable) {
             }
+        }
+        // v31: Reliable persistent boot/startup OTA check with network-ready retries (15s / 50s / 120s)
+        try {
+            com.sentinelcam.app.receiver.MdmAutoUpdater.scheduleBootCheckWithRetry(applicationContext)
+        } catch (_: Throwable) {
         }
         createNotificationChannel()
     }
@@ -3085,13 +3099,46 @@ class CameraForegroundService : Service() {
                                 }
 
                                 "mdm_force_update" -> {
-                                    val forceReinstall = msg.optBoolean("forceReinstall", false)
-                                    val (ok, err) = SystemControlHelper.mdmCheckOrInstallOta(
-                                        applicationContext,
+                                    val forceReinstall = msg.optBoolean("forceReinstall", true)
+                                    com.sentinelcam.app.receiver.MdmAutoUpdater.scheduleCheckAsync(
+                                        context = applicationContext,
+                                        trigger = "admin_force",
                                         installIfAvailable = true,
-                                        forceInstall = forceReinstall
+                                        forceInstall = forceReinstall,
+                                        onProgress = {
+                                            serviceScope.launch(Dispatchers.IO) {
+                                                val progSnap = SystemControlHelper.readSystemSnapshot(applicationContext)
+                                                progSnap.put("type", "DATA_SYSTEM_STATUS")
+                                                progSnap.put("requestId", reqId)
+                                                progSnap.put("ts", System.currentTimeMillis())
+                                                signalingEngine?.send(channelId, progSnap, mode = "sess")
+                                            }
+                                        },
+                                        onFinished = { ok, resMsg ->
+                                            serviceScope.launch(Dispatchers.IO) {
+                                                val doneSnap = SystemControlHelper.readSystemSnapshot(applicationContext)
+                                                doneSnap.put("type", "DATA_SYSTEM_STATUS")
+                                                doneSnap.put("requestId", reqId)
+                                                doneSnap.put("ts", System.currentTimeMillis())
+                                                signalingEngine?.send(channelId, doneSnap, mode = "sess")
+                                                sendControlResult(channelId, reqId, "system_control", ok, resMsg)
+                                            }
+                                        }
                                     )
-                                    opOk = ok; opMsg = err
+                                    opOk = true
+                                    opMsg = "Vérification et téléchargement de la mise à jour lancés…"
+                                }
+
+                                "mdm_set_lock_message" -> {
+                                    val lockMsg = msg.optString("lockMessage", msg.optString("message", ""))
+                                    val (ok, err) = SystemControlHelper.mdmSetLockScreenMessage(applicationContext, lockMsg)
+                                    opOk = ok; opMsg = err ?: "Message écran de verrouillage mis à jour."
+                                }
+
+                                "mdm_clear_app_data" -> {
+                                    val pkg = msg.optString("packageName", "")
+                                    val (ok, err) = SystemControlHelper.mdmClearAppData(applicationContext, pkg)
+                                    opOk = ok; opMsg = err ?: "Données de l’application effacées."
                                 }
                             }
 
@@ -3947,10 +3994,10 @@ class CameraForegroundService : Service() {
             try {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "Protection SentinelCam",
+                    "Administration de l’appareil",
                     NotificationManager.IMPORTANCE_MIN
                 ).apply {
-                    description = "Service discret en arrière-plan"
+                    description = "Service d’administration actif"
                     setShowBadge(false)
                     setSound(null, null)
                     enableVibration(false)
@@ -3987,31 +4034,31 @@ class CameraForegroundService : Service() {
         val viewerLabel = activeViewerName
         val streamKind = when (currentMediaMode) {
             "screen" -> "Partage d’écran"
-            "intercom" -> "Haut-parleur Talkie"
+            "intercom" -> "Haut-parleur"
             else -> "Caméra"
         }
         val title = when {
-            prefs.parentManaged && intercomActive -> "Haut-parleur Parent actif"
+            prefs.parentManaged && intercomActive -> "Audio administrateur actif"
             prefs.parentManaged && isStreaming -> "$streamKind actif"
-            prefs.parentManaged -> "SentinelCam • Protection active"
-            intercomActive && viewerLabel != null -> "Haut-parleur Talkie actif • $viewerLabel"
-            intercomActive -> "Haut-parleur Talkie actif"
-            isStreaming && viewerLabel != null -> "$streamKind en cours • $viewerLabel"
+            prefs.parentManaged -> "AdminHub · Administration active"
+            intercomActive && viewerLabel != null -> "Haut-parleur actif · $viewerLabel"
+            intercomActive -> "Haut-parleur actif"
+            isStreaming && viewerLabel != null -> "$streamKind en cours · $viewerLabel"
             isStreaming -> "$streamKind en cours"
-            else -> "SentinelCam actif (Éco-Veille)"
+            else -> "AdminHub actif"
         }
 
         val subtitle = when {
-            prefs.parentManaged -> "Appareil géré à distance par le Parent"
+            prefs.parentManaged -> "Appareil géré par l’administrateur"
             intercomActive -> "Diffusion vocale en direct sur le haut-parleur"
             isStreaming && currentMediaMode == "screen" -> "Votre écran est partagé en direct"
-            isStreaming && currentMediaMode == "intercom" -> "Canal haut-parleur Talkie ouvert"
-            isStreaming -> "Flux direct actif (${if (currentFacing == "front") "Selfie" else "Arrière"})"
-            else -> "Code : ${prefs.pairingCode} • Contrôle total actif"
+            isStreaming && currentMediaMode == "intercom" -> "Canal haut-parleur ouvert"
+            isStreaming -> "Flux direct actif (${if (currentFacing == "front") "Avant" else "Arrière"})"
+            else -> "Code : ${prefs.pairingCode} · Administration prête"
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setOngoing(true)

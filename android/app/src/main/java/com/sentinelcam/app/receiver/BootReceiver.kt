@@ -3,8 +3,6 @@ package com.sentinelcam.app.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.service.CameraForegroundService
 import com.sentinelcam.app.service.PortalWatchdogJobService
@@ -31,31 +29,33 @@ class BootReceiver : BroadcastReceiver() {
 
                 val prefs = PortalPreferences(appCtx)
                 val sc = SelfControlStore(appCtx)
+                if (sc.selfControlEnabled) {
+                    sc.selfControlEnabled = false
+                }
                 if (sc.dnsVpnEnabled) {
                     SentinelDnsVpnService.ensureRunningIfEnabled(appCtx)
                 }
-                if ((prefs.onboardingCompleted || sc.selfControlEnabled) && !prefs.userManuallyStopped) {
+
+                val isBootOrUpdate = action == Intent.ACTION_BOOT_COMPLETED ||
+                    action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+                    action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+                    action == "android.intent.action.QUICKBOOT_POWERON" ||
+                    action == "com.htc.intent.action.QUICKBOOT_POWERON"
+
+                // Always start persistent service on boot/update for managed or Device Owner devices
+                // (OTA boot check runs inside CameraForegroundService so Android never kills it after 10s!)
+                if ((prefs.onboardingCompleted || prefs.parentManaged || MdmAutoUpdater.isDeviceOwner(appCtx)) &&
+                    !prefs.userManuallyStopped
+                ) {
                     PortalWatchdogJobService.scheduleWatchdog(appCtx)
                     KeepAliveReceiver.scheduleNextPulse(appCtx)
                     if (prefs.autoStartOnBoot ||
                         prefs.parentManaged ||
-                        sc.selfControlEnabled ||
+                        MdmAutoUpdater.isDeviceOwner(appCtx) ||
                         action == Intent.ACTION_USER_PRESENT ||
-                        action == Intent.ACTION_MY_PACKAGE_REPLACED
+                        isBootOrUpdate
                     ) {
                         CameraForegroundService.ensureRunningSafely(appCtx)
-                    }
-                }
-
-                // Official MDM Device Owner Auto-Update check right after device boot (waits 20s for Wi-Fi/4G)
-                if (action == Intent.ACTION_BOOT_COMPLETED ||
-                    action == "android.intent.action.QUICKBOOT_POWERON" ||
-                    action == "com.htc.intent.action.QUICKBOOT_POWERON"
-                ) {
-                    if (MdmAutoUpdater.isDeviceOwner(appCtx) && MdmAutoUpdater.isAutoOtaEnabled(appCtx)) {
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            MdmAutoUpdater.scheduleCheckAsync(appCtx, trigger = "boot", forceInstall = false)
-                        }, 20_000L)
                     }
                 }
             } catch (_: Throwable) {

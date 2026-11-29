@@ -1,17 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
-  BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
   CloudOff,
-  Flame,
   Image as ImageIcon,
   KeyRound,
   Lock,
-  Moon,
   Power,
   RefreshCw,
   Search,
@@ -48,13 +45,6 @@ interface MobileHomeViewProps {
   onApplyAppLock: (app: AppUsageEntry, minutes: number, explicitUntilMs?: number) => Promise<void>;
   onClearAllAppLocks: () => Promise<void>;
   onSetAppQuota: (app: AppUsageEntry, dailyLimitMinutes: number) => Promise<void>;
-  onSetCurfew: (opts: {
-    enabled: boolean;
-    startMin: number;
-    endMin: number;
-    daysMask: number;
-  }) => Promise<void>;
-  onSetSchoolMode: (opts: { durationMinutes?: number; allowedPackages?: string[] }) => Promise<void>;
   onSetPlayStoreLock: (enabled: boolean) => Promise<void>;
   onSetAdminPin: (pin: string) => Promise<void>;
   onRespondTimeRequest: (
@@ -66,10 +56,6 @@ interface MobileHomeViewProps {
   onUpdateAdvanced: (opts: {
     globalDailyLimitMinutes?: number;
     globalDailyBonusDelta?: number;
-    reelsSwipeLimit?: number;
-    reelsCooldownMin?: number;
-    resetReelsCooldown?: boolean;
-    feedKillerTargets?: string[];
     surgicalSettingsPinEnabled?: boolean;
     backdoorGuardEnabled?: boolean;
     multiWindowGuardEnabled?: boolean;
@@ -80,14 +66,6 @@ interface MobileHomeViewProps {
     clearMandatoryMessage?: boolean;
   }) => Promise<void>;
 }
-
-const DAY_LABELS = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
-const FEED_TARGETS = [
-  { id: 'tiktok_feed', label: 'TikTok' },
-  { id: 'yt_shorts', label: 'YouTube Shorts' },
-  { id: 'ig_reels', label: 'Instagram Reels' },
-  { id: 'snap_spotlight', label: 'Snap Spotlight' },
-];
 
 function formatDuration(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));
@@ -105,21 +83,6 @@ function formatRemaining(untilMs: number | undefined, nowMs: number): string | n
   const m = Math.floor((totalSec % 3600) / 60);
   if (h > 0) return `${h}h${m.toString().padStart(2, '0')}`;
   return `${Math.max(1, m)} min`;
-}
-
-function minToTimeStr(min: number): string {
-  const h = Math.floor(min / 60) % 24;
-  const m = min % 60;
-  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
-}
-
-function timeStrToMin(str: string, fallback: number): number {
-  const parts = str.split(':');
-  if (parts.length !== 2) return fallback;
-  const h = parseInt(parts[0], 10);
-  const m = parseInt(parts[1], 10);
-  if (Number.isNaN(h) || Number.isNaN(m)) return fallback;
-  return Math.max(0, Math.min(1439, h * 60 + m));
 }
 
 function getUntilMidnightMs(): number {
@@ -147,8 +110,6 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   onApplyAppLock,
   onClearAllAppLocks,
   onSetAppQuota,
-  onSetCurfew,
-  onSetSchoolMode,
   onSetPlayStoreLock,
   onSetAdminPin,
   onRespondTimeRequest,
@@ -159,25 +120,11 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   const [appSearch, setAppSearch] = useState('');
   const [expandedPkg, setExpandedPkg] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-
-  // Curfew local form state
-  const [curfewStart, setCurfewStart] = useState('21:30');
-  const [curfewEnd, setCurfewEnd] = useState('07:00');
-  const [curfewDays, setCurfewDays] = useState(127);
   const [newPin, setNewPin] = useState('');
-
-  useEffect(() => {
-    if (screenTime?.curfew) {
-      setCurfewStart(minToTimeStr(screenTime.curfew.startMin));
-      setCurfewEnd(minToTimeStr(screenTime.curfew.endMin));
-      setCurfewDays(screenTime.curfew.daysMask || 127);
-    }
-  }, [screenTime?.curfew]);
 
   const pausedUntil = screenTime?.screenPausedUntilMs ?? telemetry?.screenPausedUntilMs ?? 0;
   const parentFreeUntil = screenTime?.parentFreeModeUntilMs ?? 0;
   const readOnlyUntil = screenTime?.readOnlyUntilMs ?? 0;
-  const schoolUntil = screenTime?.schoolMode?.untilMs ?? telemetry?.schoolModeUntilMs ?? 0;
 
   const isLockedMode = pausedUntil > nowMs;
   const isParentMode = !isLockedMode && parentFreeUntil > nowMs;
@@ -188,7 +135,6 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
       : 'child';
 
   const isReadOnly = readOnlyUntil > nowMs;
-  const isSchool = schoolUntil > nowMs;
   const isOnline = portalState !== 'offline' && portalState !== 'connecting';
   const pendingReqs = screenTime?.pendingRequests ?? [];
   const apps = screenTime?.apps ?? [];
@@ -206,10 +152,6 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   const backdoorOn = screenTime?.backdoorGuardEnabled ?? true;
   const incognitoOn = screenTime?.incognitoBlockEnabled ?? true;
   const quarantineOn = screenTime?.parentQuarantineNewApps ?? false;
-  const reelsLimit = screenTime?.reelsSwipeLimit ?? 0;
-  const reelsToday = screenTime?.reelsSwipesToday ?? 0;
-  const feedKillers = screenTime?.feedKillerTargets ?? [];
-  const curfewEnabled = Boolean(screenTime?.curfew?.enabled);
 
   const filteredApps = apps.filter((a) => {
     const q = appSearch.trim().toLowerCase();
@@ -234,7 +176,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
         </div>
       )}
 
-      {/* Offline Queue / Silence Notice */}
+      {/* Offline Queue Notice */}
       {offlineQueueCount > 0 && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
           <CloudOff className="h-4 w-4 shrink-0" />
@@ -249,10 +191,10 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
             <Unlink className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
             <div>
               <div className="font-semibold text-rose-900 dark:text-rose-100">
-                Demande de dissociation
+                Demande de retrait de gestion
               </div>
               <p className="mt-0.5 text-rose-700 dark:text-rose-200/80">
-                L’enfant demande l’autorisation de retirer la protection.
+                L’appareil demande l’autorisation de retirer l’administration.
               </p>
             </div>
           </div>
@@ -275,11 +217,11 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
         </div>
       )}
 
-      {/* Pending +15 min Requests */}
+      {/* Pending Extension Requests */}
       {pendingReqs.length > 0 && (
         <div className="sc-card space-y-2.5 border-blue-200 bg-blue-50/60 p-4 dark:border-blue-500/30 dark:bg-blue-500/10">
           <div className="text-xs font-semibold text-blue-900 dark:text-blue-100">
-            Demandes de l’enfant ({pendingReqs.length})
+            Demandes en attente ({pendingReqs.length})
           </div>
           {pendingReqs.map((req) => (
             <div key={req.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -325,7 +267,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           </span>
         </div>
 
-        {/* Big Comfortable 3-Mode Switch */}
+        {/* Clean 3-Mode Switch */}
         <div className="sc-segment grid-cols-3">
           <button
             type="button"
@@ -353,7 +295,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                 activeMode === 'child' ? 'text-emerald-600 dark:text-emerald-400' : ''
               }`}
             />
-            <span>Enfant</span>
+            <span>Géré</span>
           </button>
           <button
             type="button"
@@ -365,7 +307,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
             }`}
           >
             <Unlock className="h-4 w-4 shrink-0" />
-            <span>Parent</span>
+            <span>Libre</span>
           </button>
         </div>
 
@@ -793,7 +735,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
         )}
       </div>
 
-      {/* ==================== CARD 4: QUICK RULES & SECURITY (CLEAN COLLAPSIBLE ACCORDION) ==================== */}
+      {/* ==================== CARD 4: PLAY STORE & SECURITY (CLEAN COLLAPSIBLE ACCORDION) ==================== */}
       <div className="sc-card overflow-hidden">
         <button
           type="button"
@@ -804,10 +746,10 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
             <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             <div>
               <div className="text-sm font-semibold text-gray-900 dark:text-white">
-                Horaires, Play Store & Sécurité
+                Play Store & Sécurité
               </div>
               <div className="text-xs text-gray-500 dark:text-gray-400">
-                Couvre-feu, École, Play Store, TikTok/Shorts, Anti-désinstallation, PIN
+                Play Store, Anti-désinstallation, Quarantaine, Navigation privée, PIN
               </div>
             </div>
           </div>
@@ -831,7 +773,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                   Verrouiller le Play Store
                 </div>
                 <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Bloque l’ouverture du Play Store (indépendant de la protection SentinelCam)
+                  Bloque l’ouverture du Play Store (indépendant de la protection AdminHub)
                 </div>
               </div>
               <span
@@ -872,7 +814,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                   Protection anti-désinstallation
                 </div>
                 <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Empêche de désinstaller SentinelCam via Paramètres, Lanceur ou Play Store
+                  Empêche de désinstaller AdminHub via Paramètres, Lanceur ou Play Store
                 </div>
               </div>
               <span className="sc-switch" data-checked={backdoorOn ? 'true' : 'false'}>
@@ -890,7 +832,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                   Quarantaine des nouvelles applis
                 </div>
                 <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Bloque toute nouvelle appli installée jusqu’à votre accord
+                  Bloque toute nouvelle appli installée jusqu’à validation de l’administrateur
                 </div>
               </div>
               <span className="sc-switch" data-checked={quarantineOn ? 'true' : 'false'}>
@@ -915,172 +857,6 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                 <span className="sc-switch-thumb" />
               </span>
             </button>
-
-            {/* TikTok / Shorts / Reels Swipe Limit + Feed Killer */}
-            <div className="space-y-3 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
-                  <Flame className="h-4 w-4 text-rose-500" />
-                  <span>Vidéos courtes (TikTok / Shorts / Reels)</span>
-                </div>
-                <span className="sc-tabular text-[11px] text-gray-500">{reelsToday} swipes auj.</span>
-              </div>
-              <div className="sc-segment grid-cols-4">
-                {[
-                  { val: 0, label: 'Libre' },
-                  { val: 10, label: '10' },
-                  { val: 20, label: '20' },
-                  { val: 35, label: '35' },
-                ].map((opt) => (
-                  <button
-                    key={opt.val}
-                    type="button"
-                    onClick={() => void onUpdateAdvanced({ reelsSwipeLimit: opt.val })}
-                    className={`rounded-lg py-1.5 text-xs font-medium ${
-                      reelsLimit === opt.val
-                        ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-                        : 'text-gray-500 dark:text-gray-400'
-                    }`}
-                  >
-                    {opt.val === 0 ? opt.label : `${opt.label} vidéos`}
-                  </button>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {FEED_TARGETS.map((fk) => {
-                  const active = feedKillers.includes(fk.id);
-                  return (
-                    <button
-                      key={fk.id}
-                      type="button"
-                      onClick={() => {
-                        const next = active
-                          ? feedKillers.filter((x) => x !== fk.id)
-                          : [...feedKillers, fk.id];
-                        void onUpdateAdvanced({ feedKillerTargets: next });
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                        active
-                          ? 'border-rose-600 bg-rose-600 text-white sc-solid-white'
-                          : 'border-gray-200 bg-white text-gray-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300'
-                      }`}
-                    >
-                      {fk.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Night Curfew */}
-            <div className="space-y-3 p-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
-                  <Moon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                  <span>Couvre-feu nuit</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onSetCurfew({
-                      enabled: !curfewEnabled,
-                      startMin: timeStrToMin(curfewStart, 21 * 60 + 30),
-                      endMin: timeStrToMin(curfewEnd, 7 * 60),
-                      daysMask: curfewDays,
-                    })
-                  }
-                  className="sc-switch"
-                  data-variant="accent"
-                  data-checked={curfewEnabled ? 'true' : 'false'}
-                >
-                  <span className="sc-switch-thumb" />
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="time"
-                  value={curfewStart}
-                  onChange={(e) => setCurfewStart(e.target.value)}
-                  className="rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-                />
-                <input
-                  type="time"
-                  value={curfewEnd}
-                  onChange={(e) => setCurfewEnd(e.target.value)}
-                  className="rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-                />
-              </div>
-              <div className="grid grid-cols-7 gap-1.5">
-                {DAY_LABELS.map((d, idx) => {
-                  const bit = 1 << idx;
-                  const on = (curfewDays & bit) !== 0;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setCurfewDays((m) => (m & bit ? m & ~bit : m | bit))}
-                      className={`h-9 rounded-lg text-xs font-semibold ${
-                        on
-                          ? 'bg-blue-600 text-white sc-solid-white'
-                          : 'border border-gray-200 bg-white text-gray-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300'
-                      }`}
-                    >
-                      {d}
-                    </button>
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  void onSetCurfew({
-                    enabled: true,
-                    startMin: timeStrToMin(curfewStart, 21 * 60 + 30),
-                    endMin: timeStrToMin(curfewEnd, 7 * 60),
-                    daysMask: curfewDays || 127,
-                  })
-                }
-                className="w-full rounded-xl bg-slate-900 py-2 text-xs font-semibold text-white sc-solid-white dark:bg-blue-600"
-              >
-                Enregistrer le couvre-feu
-              </button>
-            </div>
-
-            {/* School Mode */}
-            <div className="space-y-2.5 p-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
-                  <BookOpen className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                  <span>Mode École</span>
-                </div>
-                {isSchool && (
-                  <span className="sc-tabular text-xs font-semibold text-blue-600 dark:text-blue-400">
-                    Reste {formatRemaining(schoolUntil, nowMs)}
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {[
-                  { min: 0, label: 'Arrêter' },
-                  { min: 60, label: '1h' },
-                  { min: 120, label: '2h' },
-                  { min: 240, label: '4h' },
-                ].map((opt) => (
-                  <button
-                    key={opt.min}
-                    type="button"
-                    onClick={() => void onSetSchoolMode({ durationMinutes: opt.min })}
-                    className={`rounded-lg border py-1.5 text-xs font-medium ${
-                      opt.min === 0 && isSchool
-                        ? 'border-rose-600 bg-rose-600 text-white sc-solid-white'
-                        : 'border-gray-200 bg-white text-gray-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
 
             {/* Admin PIN */}
             <div className="p-4">
@@ -1127,8 +903,8 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div>
-              <strong>Autorisation manquante sur le téléphone enfant</strong> — ouvrez SentinelCam sur
-              le téléphone enfant pour finaliser l’accès Temps d’écran, Superposition, Accessibilité ou Admin.
+              <strong>Autorisation manquante sur l’appareil géré</strong> — ouvrez AdminHub sur
+              l’appareil pour finaliser l’accès Temps d’écran, Superposition, Accessibilité ou Admin.
             </div>
           </div>
         )}

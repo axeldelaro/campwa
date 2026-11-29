@@ -147,6 +147,25 @@ object SystemControlHelper {
             put("mdmBlockBluetooth", mdmState.optBoolean("blockBluetooth", false))
             put("mdmBlockSms", mdmState.optBoolean("blockSms", false))
             put("mdmBlockCalls", mdmState.optBoolean("blockCalls", false))
+            put("mdmBlockConfigMobile", mdmState.optBoolean("blockConfigMobile", false))
+            put("mdmBlockDataRoaming", mdmState.optBoolean("blockDataRoaming", false))
+            put("mdmBlockNfc", mdmState.optBoolean("blockNfc", false))
+            put("mdmBlockShareLocation", mdmState.optBoolean("blockShareLocation", false))
+            put("mdmBlockAutofill", mdmState.optBoolean("blockAutofill", false))
+            put("mdmBlockCreateWindows", mdmState.optBoolean("blockCreateWindows", false))
+            put("mdmBlockModifyAccounts", mdmState.optBoolean("blockModifyAccounts", false))
+            put("mdmBlockConfigCredentials", mdmState.optBoolean("blockConfigCredentials", false))
+            put("mdmBlockNetworkReset", mdmState.optBoolean("blockNetworkReset", false))
+            put("mdmBlockConfigBrightness", mdmState.optBoolean("blockConfigBrightness", false))
+            put("mdmBlockConfigScreenTimeout", mdmState.optBoolean("blockConfigScreenTimeout", false))
+            put("mdmBlockAmbientDisplay", mdmState.optBoolean("blockAmbientDisplay", false))
+            put("mdmBlockPrint", mdmState.optBoolean("blockPrint", false))
+            put("mdmBlockContentCapture", mdmState.optBoolean("blockContentCapture", false))
+            put("mdmMuteMasterVolume", mdmState.optBoolean("muteMasterVolume", false))
+            put("mdmLockKeyguardCamera", mdmState.optBoolean("lockKeyguardCamera", false))
+            put("mdmDisableKeyguard", mdmState.optBoolean("disableKeyguard", false))
+            put("mdmKeepScreenOnPlugged", mdmState.optBoolean("keepScreenOnPlugged", false))
+            put("mdmLockScreenMessage", mdmState.optString("lockScreenMessage", ""))
             put("mdmKioskPackage", mdmState.optString("kioskPackage", ""))
             put("otaStatus", MdmAutoUpdater.readOtaStatusJson(appCtx))
             put("shieldScore", computeShieldScore(appCtx, PortalPreferences(appCtx)))
@@ -336,6 +355,9 @@ object SystemControlHelper {
     private const val KEY_MDM_SUSPEND_MSG = "suspend_message"
     private const val KEY_MDM_STATUS_BAR_DISABLED = "status_bar_disabled"
     private const val KEY_MDM_KIOSK_PKG = "kiosk_pkg"
+    private const val KEY_MDM_KEYGUARD_DISABLED = "keyguard_disabled"
+    private const val KEY_MDM_MASTER_MUTED = "master_muted"
+    private const val KEY_MDM_KEEP_SCREEN_ON = "keep_screen_on_plugged"
     private val PROTECTED_SYSTEM_PACKAGES = setOf(
         "android",
         "com.android.systemui",
@@ -383,7 +405,7 @@ object SystemControlHelper {
     ): Pair<Boolean, String?> {
         val appCtx = context.applicationContext
         if (packageName.isBlank() || packageName == appCtx.packageName) {
-            return Pair(false, "Impossible de suspendre SentinelCam.")
+            return Pair(false, "Impossible de suspendre AdminHub.")
         }
         if (PROTECTED_SYSTEM_PACKAGES.contains(packageName)) {
             return Pair(false, "Application système critique non suspendable.")
@@ -458,12 +480,34 @@ object SystemControlHelper {
         var blockBluetooth = false
         var blockSms = false
         var blockCalls = false
+        var blockConfigMobile = false
+        var blockDataRoaming = false
+        var blockNfc = false
+        var blockShareLocation = false
+        var blockAutofill = false
+        var blockCreateWindows = false
+        var blockModifyAccounts = false
+        var blockConfigCredentials = false
+        var blockNetworkReset = false
+        var blockConfigBrightness = false
+        var blockConfigScreenTimeout = false
+        var blockAmbientDisplay = false
+        var blockPrint = false
+        var blockContentCapture = false
+        var muteMasterVolume = false
+        var lockKeyguardCamera = false
+        var disableKeyguard = false
+        var keepScreenOnPlugged = false
+        var lockScreenMessage = ""
         var kioskPackage = ""
         var maxLockSec = 0
 
         if (dpm != null && isDo) {
             val sp = appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
             disableStatusBar = sp.getBoolean(KEY_MDM_STATUS_BAR_DISABLED, false)
+            disableKeyguard = sp.getBoolean(KEY_MDM_KEYGUARD_DISABLED, false)
+            muteMasterVolume = sp.getBoolean(KEY_MDM_MASTER_MUTED, false)
+            keepScreenOnPlugged = sp.getBoolean(KEY_MDM_KEEP_SCREEN_ON, false)
             kioskPackage = sp.getString(KEY_MDM_KIOSK_PKG, "").orEmpty()
             try {
                 val r = dpm.getUserRestrictions(admin)
@@ -488,10 +532,37 @@ object SystemControlHelper {
                 blockBluetooth = r.getBoolean(UserManager.DISALLOW_BLUETOOTH, false)
                 blockSms = r.getBoolean(UserManager.DISALLOW_SMS, false)
                 blockCalls = r.getBoolean(UserManager.DISALLOW_OUTGOING_CALLS, false)
+                blockConfigMobile = r.getBoolean(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false)
+                blockDataRoaming = r.getBoolean(UserManager.DISALLOW_DATA_ROAMING, false)
+                blockNfc = r.getBoolean(UserManager.DISALLOW_OUTGOING_BEAM, false)
+                blockShareLocation = r.getBoolean(UserManager.DISALLOW_SHARE_LOCATION, false)
+                blockAutofill = r.getBoolean("no_autofill", false)
+                blockCreateWindows = r.getBoolean(UserManager.DISALLOW_CREATE_WINDOWS, false)
+                blockModifyAccounts = r.getBoolean(UserManager.DISALLOW_MODIFY_ACCOUNTS, false)
+                blockConfigCredentials = r.getBoolean(UserManager.DISALLOW_CONFIG_CREDENTIALS, false)
+                blockNetworkReset = r.getBoolean("no_network_reset", false)
+                blockConfigBrightness = r.getBoolean("no_config_brightness", false)
+                blockConfigScreenTimeout = r.getBoolean("no_config_screen_timeout", false)
+                blockAmbientDisplay = r.getBoolean("no_ambient_display", false)
+                blockPrint = r.getBoolean("no_printing", false)
+                blockContentCapture = r.getBoolean("no_content_capture", false)
             } catch (_: Throwable) {
             }
             try { blockScreenshots = dpm.getScreenCaptureDisabled(admin) } catch (_: Throwable) {}
             try { disableCamera = dpm.getCameraDisabled(admin) } catch (_: Throwable) {}
+            try {
+                val kf = dpm.getKeyguardDisabledFeatures(admin)
+                lockKeyguardCamera = (kf and DevicePolicyManager.KEYGUARD_DISABLE_SECURE_CAMERA) != 0
+            } catch (_: Throwable) {}
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    lockScreenMessage = dpm.getDeviceOwnerLockScreenInfo()?.toString().orEmpty()
+                }
+            } catch (_: Throwable) {}
+            try {
+                val stayOn = Settings.Global.getInt(appCtx.contentResolver, Settings.Global.STAY_ON_WHILE_PLUGGED_IN, 0)
+                keepScreenOnPlugged = stayOn > 0
+            } catch (_: Throwable) {}
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     alwaysOnVpn = dpm.getAlwaysOnVpnPackage(admin) == appCtx.packageName
@@ -531,6 +602,25 @@ object SystemControlHelper {
             put("blockBluetooth", blockBluetooth)
             put("blockSms", blockSms)
             put("blockCalls", blockCalls)
+            put("blockConfigMobile", blockConfigMobile)
+            put("blockDataRoaming", blockDataRoaming)
+            put("blockNfc", blockNfc)
+            put("blockShareLocation", blockShareLocation)
+            put("blockAutofill", blockAutofill)
+            put("blockCreateWindows", blockCreateWindows)
+            put("blockModifyAccounts", blockModifyAccounts)
+            put("blockConfigCredentials", blockConfigCredentials)
+            put("blockNetworkReset", blockNetworkReset)
+            put("blockConfigBrightness", blockConfigBrightness)
+            put("blockConfigScreenTimeout", blockConfigScreenTimeout)
+            put("blockAmbientDisplay", blockAmbientDisplay)
+            put("blockPrint", blockPrint)
+            put("blockContentCapture", blockContentCapture)
+            put("muteMasterVolume", muteMasterVolume)
+            put("lockKeyguardCamera", lockKeyguardCamera)
+            put("disableKeyguard", disableKeyguard)
+            put("keepScreenOnPlugged", keepScreenOnPlugged)
+            put("lockScreenMessage", lockScreenMessage)
             put("kioskPackage", kioskPackage)
             put("maxScreenTimeoutSec", maxLockSec)
         }
@@ -543,7 +633,7 @@ object SystemControlHelper {
     fun setMdmAppHidden(context: Context, packageName: String, hidden: Boolean): Pair<Boolean, String?> {
         val appCtx = context.applicationContext
         if (packageName.isBlank() || packageName == appCtx.packageName) {
-            return Pair(false, "Impossible de masquer SentinelCam (l'application de supervision reste toujours visible).")
+            return Pair(false, "Impossible de masquer AdminHub (l’application d’administration reste toujours visible).")
         }
         if (PROTECTED_SYSTEM_PACKAGES.contains(packageName)) {
             return Pair(false, "Application système critique non masquable.")
@@ -589,7 +679,49 @@ object SystemControlHelper {
                 }
                 "camera" -> {
                     dpm.setCameraDisabled(admin, enabled)
-                    return Pair(true, "Coupure caméra système ${if (enabled) "activée" else "désactivée"}.")
+                    val actual = try { dpm.getCameraDisabled(admin) } catch (_: Throwable) { enabled }
+                    return if (actual == enabled) {
+                        Pair(true, "Caméra système ${if (enabled) "désactivée" else "réactivée"} (MDM).")
+                    } else {
+                        Pair(false, "Android n’a pas appliqué le verrouillage caméra (vérifiez la version AdminHub sur l’appareil).")
+                    }
+                }
+                "mute_master_volume" -> {
+                    dpm.setMasterVolumeMuted(admin, enabled)
+                    appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putBoolean(KEY_MDM_MASTER_MUTED, enabled).apply()
+                    return Pair(true, "Coupure son global (muet forcé) ${if (enabled) "activée" else "désactivée"}.")
+                }
+                "lock_keyguard_camera" -> {
+                    val flags = if (enabled) {
+                        DevicePolicyManager.KEYGUARD_DISABLE_SECURE_CAMERA or
+                            DevicePolicyManager.KEYGUARD_DISABLE_TRUST_AGENTS or
+                            DevicePolicyManager.KEYGUARD_DISABLE_UNREDACTED_NOTIFICATIONS
+                    } else {
+                        DevicePolicyManager.KEYGUARD_DISABLE_FEATURES_NONE
+                    }
+                    dpm.setKeyguardDisabledFeatures(admin, flags)
+                    return Pair(true, "Verrouillage caméra & notifications écran verrouillé ${if (enabled) "activé" else "désactivé"}.")
+                }
+                "disable_keyguard" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val ok = dpm.setKeyguardDisabled(admin, enabled)
+                        appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit().putBoolean(KEY_MDM_KEYGUARD_DISABLED, enabled && ok).apply()
+                        return Pair(ok, if (ok) "Écran de verrouillage ${if (enabled) "désactivé" else "réactivé"}." else "Action refusée (un code PIN/schéma est actif sur l’appareil).")
+                    }
+                    return Pair(false, "Nécessite Android 6.0+.")
+                }
+                "keep_screen_on_plugged" -> {
+                    @Suppress("DEPRECATION")
+                    dpm.setGlobalSetting(
+                        admin,
+                        Settings.Global.STAY_ON_WHILE_PLUGGED_IN,
+                        if (enabled) "7" else "0"
+                    )
+                    appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putBoolean(KEY_MDM_KEEP_SCREEN_ON, enabled).apply()
+                    return Pair(true, "Maintien écran allumé en charge ${if (enabled) "activé" else "désactivé"}.")
                 }
                 "usb_debug" -> {
                     if (enabled) {
@@ -712,6 +844,20 @@ object SystemControlHelper {
                 "block_bluetooth" -> UserManager.DISALLOW_BLUETOOTH to "Désactivation Bluetooth"
                 "block_sms" -> UserManager.DISALLOW_SMS to "Blocage SMS"
                 "block_calls" -> UserManager.DISALLOW_OUTGOING_CALLS to "Blocage appels sortants"
+                "block_config_mobile" -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS to "Verrouillage réseaux mobiles (APN/SIM)"
+                "block_data_roaming" -> UserManager.DISALLOW_DATA_ROAMING to "Blocage itinérance données (roaming)"
+                "block_nfc" -> UserManager.DISALLOW_OUTGOING_BEAM to "Blocage partage NFC"
+                "block_share_location" -> UserManager.DISALLOW_SHARE_LOCATION to "Blocage partage position tiers"
+                "block_autofill" -> "no_autofill" to "Désactivation saisie automatique"
+                "block_create_windows" -> UserManager.DISALLOW_CREATE_WINDOWS to "Blocage fenêtres flottantes / superpositions"
+                "block_modify_accounts" -> UserManager.DISALLOW_MODIFY_ACCOUNTS to "Verrouillage ajout/suppression comptes"
+                "block_config_credentials" -> UserManager.DISALLOW_CONFIG_CREDENTIALS to "Verrouillage certificats & identifiants"
+                "block_network_reset" -> "no_network_reset" to "Blocage réinitialisation réseau"
+                "block_config_brightness" -> "no_config_brightness" to "Verrouillage réglage luminosité"
+                "block_config_screen_timeout" -> "no_config_screen_timeout" to "Verrouillage délai mise en veille"
+                "block_ambient_display" -> "no_ambient_display" to "Désactivation écran Always-On / ambiant"
+                "block_print" -> "no_printing" to "Blocage impression"
+                "block_content_capture" -> "no_content_capture" to "Blocage capture intelligente contenu"
                 else -> return Pair(false, "Restriction inconnue.")
             }
             if (enabled) {
@@ -839,6 +985,55 @@ object SystemControlHelper {
         return Pair(ok, msg)
     }
 
+    /** v31: Set custom Device Owner lock-screen disclosure banner (e.g. "Appareil géré par l’administrateur"). */
+    fun mdmSetLockScreenMessage(context: Context, rawMessage: String): Pair<Boolean, String?> {
+        val appCtx = context.applicationContext
+        val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            ?: return Pair(false, "Gestionnaire MDM indisponible.")
+        val admin = SentinelDeviceAdminReceiver.getComponentName(appCtx)
+        if (!dpm.isDeviceOwnerApp(appCtx.packageName)) {
+            return Pair(false, "Mode Appareil Géré (MDM) requis.")
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return Pair(false, "Nécessite Android 7.0+.")
+        }
+        return try {
+            val clean = rawMessage.trim().take(160)
+            dpm.setDeviceOwnerLockScreenInfo(admin, clean.ifEmpty { null })
+            Pair(
+                true,
+                if (clean.isEmpty()) "Message écran de verrouillage retiré."
+                else "Message écran de verrouillage mis à jour."
+            )
+        } catch (t: Throwable) {
+            Pair(false, "Modification refusée : ${t.message}")
+        }
+    }
+
+    /** v31: Clear a third-party app's local storage/data cleanly via official Android Enterprise API (API 28+). */
+    fun mdmClearAppData(context: Context, packageName: String): Pair<Boolean, String?> {
+        val appCtx = context.applicationContext
+        val pkg = packageName.trim()
+        if (pkg.isBlank() || pkg == appCtx.packageName || PROTECTED_SYSTEM_PACKAGES.contains(pkg)) {
+            return Pair(false, "Application protégée non éligible.")
+        }
+        val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            ?: return Pair(false, "Gestionnaire MDM indisponible.")
+        val admin = SentinelDeviceAdminReceiver.getComponentName(appCtx)
+        if (!dpm.isDeviceOwnerApp(appCtx.packageName)) {
+            return Pair(false, "Mode Appareil Géré (MDM) requis.")
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return Pair(false, "Nécessite Android 9.0+.")
+        }
+        return try {
+            dpm.clearApplicationUserData(admin, pkg, { it.run() }) { _, _ -> }
+            Pair(true, "Effacement des données de l’application déclenché.")
+        } catch (t: Throwable) {
+            Pair(false, "Effacement impossible : ${t.message}")
+        }
+    }
+
     fun mdmLockNow(context: Context): Pair<Boolean, String?> {
         val appCtx = context.applicationContext
         val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
@@ -943,13 +1138,34 @@ object SystemControlHelper {
             UserManager.DISALLOW_CONFIG_WIFI,
             UserManager.DISALLOW_BLUETOOTH,
             UserManager.DISALLOW_SMS,
-            UserManager.DISALLOW_OUTGOING_CALLS
+            UserManager.DISALLOW_OUTGOING_CALLS,
+            UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+            UserManager.DISALLOW_DATA_ROAMING,
+            UserManager.DISALLOW_OUTGOING_BEAM,
+            UserManager.DISALLOW_SHARE_LOCATION,
+            "no_autofill",
+            UserManager.DISALLOW_CREATE_WINDOWS,
+            UserManager.DISALLOW_CONFIG_CREDENTIALS,
+            "no_network_reset",
+            "no_config_brightness",
+            "no_config_screen_timeout",
+            "no_ambient_display",
+            "no_printing",
+            "no_content_capture"
         )
         for (key in allRestrictions) {
             try { dpm.clearUserRestriction(admin, key) } catch (_: Throwable) {}
         }
         try { dpm.setScreenCaptureDisabled(admin, false) } catch (_: Throwable) {}
         try { dpm.setCameraDisabled(admin, false) } catch (_: Throwable) {}
+        try { dpm.setMasterVolumeMuted(admin, false) } catch (_: Throwable) {}
+        try { dpm.setKeyguardDisabledFeatures(admin, DevicePolicyManager.KEYGUARD_DISABLE_FEATURES_NONE) } catch (_: Throwable) {}
+        try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) dpm.setKeyguardDisabled(admin, false) } catch (_: Throwable) {}
+        try {
+            @Suppress("DEPRECATION")
+            dpm.setGlobalSetting(admin, Settings.Global.STAY_ON_WHILE_PLUGGED_IN, "0")
+        } catch (_: Throwable) {}
+        try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dpm.setDeviceOwnerLockScreenInfo(admin, null) } catch (_: Throwable) {}
         try { dpm.setMaximumTimeToLock(admin, 0L) } catch (_: Throwable) {}
         try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) dpm.setStatusBarDisabled(admin, false) } catch (_: Throwable) {}
         try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dpm.setAlwaysOnVpnPackage(admin, null, false) } catch (_: Throwable) {}
@@ -957,6 +1173,9 @@ object SystemControlHelper {
         try {
             appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_MDM_STATUS_BAR_DISABLED, false)
+                .putBoolean(KEY_MDM_KEYGUARD_DISABLED, false)
+                .putBoolean(KEY_MDM_MASTER_MUTED, false)
+                .putBoolean(KEY_MDM_KEEP_SCREEN_ON, false)
                 .putString(KEY_MDM_KIOSK_PKG, "")
                 .apply()
         } catch (_: Throwable) {}
@@ -969,6 +1188,19 @@ object SystemControlHelper {
         val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
         val admin = SentinelDeviceAdminReceiver.getComponentName(appCtx)
         if (!dpm.isDeviceOwnerApp(appCtx.packageName)) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            // v31: Update Android Enterprise organization name & lock-screen notice on ALREADY-enrolled devices too!
+            try { dpm.setOrganizationName(admin, "l’administrateur") } catch (_: Throwable) {}
+            try {
+                val curLockMsg = dpm.getDeviceOwnerLockScreenInfo()?.toString().orEmpty().trim()
+                if (curLockMsg.isEmpty() ||
+                    curLockMsg.contains("SentinelCam", ignoreCase = true) ||
+                    curLockMsg.contains("Parental", ignoreCase = true)
+                ) {
+                    dpm.setDeviceOwnerLockScreenInfo(admin, "Appareil géré par l’administrateur")
+                }
+            } catch (_: Throwable) {}
+        }
         try { dpm.setPermissionPolicy(admin, DevicePolicyManager.PERMISSION_POLICY_AUTO_GRANT) } catch (_: Throwable) {}
         try { dpm.setUninstallBlocked(admin, appCtx.packageName, true) } catch (_: Throwable) {}
 

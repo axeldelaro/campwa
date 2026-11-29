@@ -126,7 +126,7 @@ export const App: React.FC = () => {
             <div className="sc-card p-5 text-center">
               <BellRing className="mx-auto h-7 w-7 text-blue-600" />
               <h2 className="mt-3 text-base font-semibold text-gray-900 dark:text-white">
-                Ouvrir SentinelCam
+                Ouvrir AdminHub
               </h2>
               <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 Code <span className="font-mono font-semibold text-gray-900 dark:text-white">{inviteCode}</span>

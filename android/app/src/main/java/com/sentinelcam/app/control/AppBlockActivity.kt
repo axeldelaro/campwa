@@ -321,10 +321,10 @@ class AppBlockActivity : AppCompatActivity() {
             }
 
             MODE_MANDATORY_MSG -> {
-                badgeView.text = "MESSAGE DU PARENT"
+                badgeView.text = "MESSAGE DE L’ADMINISTRATEUR"
                 badgeView.setTextColor(Color.parseColor("#0284C7"))
                 titleView.text = "Message important à lire"
-                subtitleView.text = prefs.mandatoryMessageText.ifBlank { "Votre parent vous a envoyé un message important." }
+                subtitleView.text = prefs.mandatoryMessageText.ifBlank { "L’administrateur vous a envoyé un message important." }
                 subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.text = "J’ai lu et compris ✓"
                 callOwnerBtn.visibility = View.VISIBLE
@@ -336,11 +336,11 @@ class AppBlockActivity : AppCompatActivity() {
                 badgeView.text = "CATÉGORIE BLOQUÉE"
                 badgeView.setTextColor(Color.parseColor("#7C3AED"))
                 titleView.text = "$label bloquée"
-                subtitleView.text = "Cette catégorie d’applications est désactivée par le Parent."
+                subtitleView.text = "Cette catégorie d’applications est restreinte par l’administrateur."
                 subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.VISIBLE
-                requestMoreBtn.text = "Demander l’accès au parent"
+                requestMoreBtn.text = "Demander l’accès à l’administrateur"
                 requestMoreBtn.isEnabled = true
                 homeBtn.visibility = View.VISIBLE
             }
@@ -349,11 +349,11 @@ class AppBlockActivity : AppCompatActivity() {
                 badgeView.text = "PLAFOND QUOTIDIEN"
                 badgeView.setTextColor(Color.parseColor("#EA580C"))
                 titleView.text = "Temps d’écran du jour épuisé"
-                subtitleView.text = "La limite quotidienne globale fixée par le Parent est atteinte jusqu’à minuit."
+                subtitleView.text = "La limite quotidienne définie par l’administrateur est atteinte jusqu’à minuit."
                 subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.VISIBLE
-                requestMoreBtn.text = "Demander +15 min au parent"
+                requestMoreBtn.text = "Demander +15 min à l’administrateur"
                 requestMoreBtn.isEnabled = true
                 homeBtn.visibility = View.VISIBLE
             }
@@ -389,23 +389,23 @@ class AppBlockActivity : AppCompatActivity() {
             }
 
             MODE_CURFEW -> {
-                badgeView.text = "MODE NUIT"
+                badgeView.text = "RESTRICTION HORAIRE"
                 badgeView.setTextColor(Color.parseColor("#818CF8"))
-                titleView.text = "Couvre-feu actif"
+                titleView.text = "Appareil verrouillé"
                 subtitleView.text = "L’appareil sera de nouveau disponible à la fin de la plage horaire."
                 subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.VISIBLE
-                requestMoreBtn.text = "Demander +15 min au parent"
+                requestMoreBtn.text = "Demander +15 min à l’administrateur"
                 requestMoreBtn.isEnabled = true
                 homeBtn.visibility = View.VISIBLE
             }
 
             MODE_SCHOOL -> {
-                badgeView.text = "MODE ÉCOLE"
+                badgeView.text = "ACCÈS RESTREINT"
                 badgeView.setTextColor(Color.parseColor("#38BDF8"))
                 titleView.text = "$label en pause"
-                subtitleView.text = "Seules les applications scolaires autorisées sont accessibles."
+                subtitleView.text = "Seules les applications autorisées par l’administrateur sont accessibles."
                 subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.VISIBLE
@@ -418,36 +418,36 @@ class AppBlockActivity : AppCompatActivity() {
                 badgeView.text = "QUOTA ATTEINT"
                 badgeView.setTextColor(Color.parseColor("#FB923C"))
                 titleView.text = "Temps épuisé sur $label"
-                subtitleView.text = "La limite quotidienne est atteinte jusqu’à minuit."
+                subtitleView.text = "La limite quotidienne définie par l’administrateur est atteinte jusqu’à minuit."
                 subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.VISIBLE
-                requestMoreBtn.text = "Demander +15 min au parent"
+                requestMoreBtn.text = "Demander +15 min à l’administrateur"
                 requestMoreBtn.isEnabled = true
                 homeBtn.visibility = View.VISIBLE
             }
 
             MODE_REELS -> {
-                badgeView.text = "PAUSE REELS / SHORTS"
+                badgeView.text = "PAUSE"
                 badgeView.setTextColor(Color.parseColor("#D97706"))
-                titleView.text = "Pause vidéos courtes"
-                subtitleView.text = "Tu as atteint la limite de ${prefs.reelsSwipeLimit} vidéos d’affilée. Petite pause avant de reprendre."
+                titleView.text = "Accès en pause"
+                subtitleView.text = "Limite temporaire atteinte."
                 subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.VISIBLE
-                requestMoreBtn.text = "Demander +15 min au parent"
+                requestMoreBtn.text = "Demander +15 min à l’administrateur"
                 requestMoreBtn.isEnabled = true
                 homeBtn.visibility = View.VISIBLE
             }
 
             MODE_PAUSE -> {
-                badgeView.text = "EN PAUSE"
+                badgeView.text = "APPAREIL VERROUILLÉ"
                 badgeView.setTextColor(Color.parseColor("#34D399"))
-                titleView.text = "Appareil en pause"
+                titleView.text = "Appareil verrouillé par l’administrateur"
                 subtitleView.visibility = View.GONE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.VISIBLE
-                requestMoreBtn.text = "Demander +15 min au parent"
+                requestMoreBtn.text = "Demander +15 min à l’administrateur"
                 requestMoreBtn.isEnabled = true
                 homeBtn.visibility = View.VISIBLE
             }
@@ -456,10 +456,11 @@ class AppBlockActivity : AppCompatActivity() {
                 badgeView.text = "VERROUILLÉ"
                 badgeView.setTextColor(Color.parseColor("#34D399"))
                 titleView.text = "$label verrouillée"
-                subtitleView.visibility = View.GONE
+                subtitleView.text = "Application restreinte par l’administrateur."
+                subtitleView.visibility = View.VISIBLE
                 callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.VISIBLE
-                requestMoreBtn.text = "Demander +15 min au parent"
+                requestMoreBtn.text = "Demander +15 min à l’administrateur"
                 requestMoreBtn.isEnabled = true
                 homeBtn.visibility = View.VISIBLE
             }
@@ -542,8 +543,8 @@ class AppBlockActivity : AppCompatActivity() {
                     prefs.acknowledgeMandatoryMessage()
                     prefs.appendSecurityEvent(
                         kind = "admin",
-                        title = "Message Parent lu et validé",
-                        detail = "L’enfant a confirmé la lecture : « ${prefs.mandatoryMessageText.take(90)} »"
+                        title = "Message administrateur lu et validé",
+                        detail = "Lecture confirmée : « ${prefs.mandatoryMessageText.take(90)} »"
                     )
                     CameraForegroundService.notifySecurityEventExternal()
                     finish()
@@ -588,7 +589,7 @@ class AppBlockActivity : AppCompatActivity() {
         )
 
         requestMoreBtn = Button(this).apply {
-            text = "Demander +15 min au parent"
+            text = "Demander +15 min à l’administrateur"
             isAllCaps = false
             textSize = 13f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -617,7 +618,7 @@ class AppBlockActivity : AppCompatActivity() {
                     15
                 )
                 isEnabled = false
-                text = "Demande envoyée au parent ✓"
+                text = "Demande envoyée à l’administrateur ✓"
             }
         }
         card.addView(

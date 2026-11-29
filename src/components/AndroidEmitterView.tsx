@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BatteryCharging,
-  BellRing,
   BookUser,
   Camera,
   CheckCircle2,
   Clock,
+  Globe,
   Image as ImageIcon,
   LayoutDashboard,
   Lock,
@@ -18,21 +18,14 @@ import {
   Smartphone,
   Sparkles,
   Sun,
-  Trash2,
   Wifi,
 } from 'lucide-react';
-import { normalizeFamilyKey, normalizePairingCode } from '../crypto/cryptoEngine';
+import { normalizePairingCode } from '../crypto/cryptoEngine';
 import { SentinelNative } from '../native/sentinelPlugin';
-import { ParentalHomeTab, ParentalRulesTab } from './ControlPanelTab';
-import { SelfControlHub } from './SelfControlHub';
-import { SystemCommandCard } from './SystemCommandCard';
+import { AdminHubLogoMark } from './HeaderBar';
 import type {
-  AppGroupQuotaItem,
   AppUsageEntry,
   DataScreenTimeMsg,
-  DeviceTelemetry,
-  HourlyTimelineApp,
-  HourlyTimelineSlot,
   NativePortalState,
 } from '../types/sentinel';
 
@@ -51,72 +44,35 @@ function sanitizeScreenTime(raw: DataScreenTimeMsg | null | undefined): DataScre
   return {
     ...raw,
     apps: toArray<AppUsageEntry>(raw.apps),
-    groupQuotas: toArray<AppGroupQuotaItem>(raw.groupQuotas).map((g) => ({
-      ...g,
-      packages: toArray<string>(g?.packages),
-    })),
     weeklyHistory: toArray(raw.weeklyHistory),
-    hourlyTimeline: toArray<HourlyTimelineSlot>(raw.hourlyTimeline).map((s) => ({
-      ...s,
-      topApps: toArray<HourlyTimelineApp>(s?.topApps),
-    })),
     pendingRequests: toArray(raw.pendingRequests),
-    geofences: toArray(raw.geofences),
     securityEvents: toArray(raw.securityEvents),
-    systemStatus: raw.systemStatus
-      ? {
-          ...raw.systemStatus,
-          installedApps: toArray(raw.systemStatus.installedApps),
-        }
-      : undefined,
-    drivingReport: raw.drivingReport
-      ? {
-          ...raw.drivingReport,
-          events: toArray(raw.drivingReport.events),
-        }
-      : undefined,
   };
 }
 
-class ChildSectionBoundary extends React.Component<
-  { children: React.ReactNode },
-  { hasError: boolean }
-> {
-  constructor(props: { children: React.ReactNode }) {
-    super(props);
-    this.state = { hasError: false };
-  }
+function formatDuration(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h > 0) return `${h}h ${m.toString().padStart(2, '0')}m`;
+  if (m > 0) return `${m} min`;
+  return s > 0 ? '< 1 min' : '0 min';
+}
 
-  static getDerivedStateFromError(): { hasError: boolean } {
-    return { hasError: true };
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="rounded-2xl border border-amber-500/30 bg-zinc-900/80 p-4 text-center text-xs text-zinc-300">
-          <p>Affichage temporairement indisponible pour cette section.</p>
-          <button
-            type="button"
-            onClick={() => this.setState({ hasError: false })}
-            className="mt-2 rounded-xl bg-white px-3 py-1.5 font-semibold text-zinc-950"
-          >
-            Réessayer
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
+function formatRemaining(untilMs: number | undefined, nowMs: number): string | null {
+  if (!untilMs || untilMs <= nowMs) return null;
+  const totalSec = Math.floor((untilMs - nowMs) / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  if (h > 0) return `${h}h${m.toString().padStart(2, '0')}`;
+  return `${Math.max(1, m)} min`;
 }
 
 /**
- * Pure, Tamper-Proof Child Device App (v17):
- * - Device Admin (anti-uninstall & screen lock) is requested right at installation
- *   and locked ON by default upon pairing.
- * - ZERO feature toggles accessible on the child device.
- * - Child CANNOT unlink locally: unpairing strictly requires explicit Parent approval
- *   from the Parent Website (CMD_UNPAIR_DECISION).
+ * AdminHub — Transparent Managed Android Device App (v31):
+ * - Clearly discloses device management referencing ONLY "l’administrateur".
+ * - Self-control, curfew, school mode, and short-video UIs completely removed.
+ * - Unlinking strictly requires explicit approval from the administrator (or emergency PIN).
  */
 export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNativeAndroid }) => {
   const [portal, setPortal] = useState<NativePortalState | null>(null);
@@ -126,27 +82,22 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   const [pairCode, setPairCode] = useState('');
   const [pairMessage, setPairMessage] = useState<string | null>(null);
   const [confirmUnpairAsk, setConfirmUnpairAsk] = useState(false);
-  const [localAppMode, setLocalAppMode] = useState<'child' | 'self'>('child');
 
-  // Child Read-Only Mirror Dashboard State (reuses Parent tabs; any edit sends request to Parent)
-  const [childTab, setChildTab] = useState<'home' | 'rules' | 'device'>('home');
+  // Managed Device Clean 2-Tab State
+  const [activeTab, setActiveTab] = useState<'status' | 'device'>('status');
   const [localScreenTime, setLocalScreenTime] = useState<DataScreenTimeMsg | null>(null);
   const [localLoading, setLocalLoading] = useState(false);
-  const [childFeedback, setChildFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const lastLocalFetchMsRef = useRef<number>(0);
 
-  // Parent Phone Native Notifications Subscriber State (for unassociated Parent phone)
-  const [parentPushInput, setParentPushInput] = useState('');
-  const [parentPushFeedback, setParentPushFeedback] = useState<string | null>(null);
-
-  // Local Emergency Exit / Cheat Code (7-tap Shield icon -> removes MDM Device Owner & unpairs offline)
+  // Emergency Local Exit (7-tap AdminHub icon -> removes MDM Device Owner & unpairs offline with admin PIN)
   const [cheatModalOpen, setCheatModalOpen] = useState(false);
   const [cheatCodeInput, setCheatCodeInput] = useState('');
   const [cheatError, setCheatError] = useState<string | null>(null);
   const cheatTapCountRef = useRef(0);
   const cheatLastTapMsRef = useRef(0);
 
-  const handleSecretShieldTap = () => {
+  const handleSecretIconTap = () => {
     const now = Date.now();
     if (now - cheatLastTapMsRef.current > 2200) {
       cheatTapCountRef.current = 0;
@@ -161,7 +112,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     }
   };
 
-  const handleSubmitCheatExit = async (e: React.FormEvent) => {
+  const handleSubmitEmergencyExit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = cheatCodeInput.trim();
     if (!clean) return;
@@ -172,7 +123,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       setPortal(next);
       setCheatModalOpen(false);
       setCheatCodeInput('');
-      setPairMessage('Mode MDM et supervision retirés. Vous pouvez désinstaller l’application librement.');
+      setPairMessage('Gestion administrateur et mode MDM retirés. L’application peut être désinstallée.');
     } catch (err) {
       setCheatError(err instanceof Error ? err.message : 'Code invalide.');
     } finally {
@@ -200,7 +151,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     if (isNativeAndroid && portal?.parentManaged) {
       void refreshLocalDashboard(true);
     }
-  }, [isNativeAndroid, portal?.parentManaged, childTab]);
+  }, [isNativeAndroid, portal?.parentManaged, activeTab]);
 
   useEffect(() => {
     const t = window.setInterval(() => {
@@ -217,9 +168,6 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       try {
         const initial = await SentinelNative.getPortalState();
         setPortal(initial);
-        if (!initial.parentManaged && (initial.selfControlEnabled || initial.pactSealed)) {
-          setLocalAppMode('self');
-        }
         if (initial.parentManaged) {
           void refreshLocalDashboard(true);
         }
@@ -238,15 +186,16 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
 
     const handleVisibility = () => {
       if (!document.hidden) {
-        void SentinelNative.getPortalState().then((latest) => {
-          setPortal(latest);
-          if (latest.parentManaged) void refreshLocalDashboard(true);
-        }).catch(() => {});
+        void SentinelNative.getPortalState()
+          .then((latest) => {
+            setPortal(latest);
+            if (latest.parentManaged) void refreshLocalDashboard(true);
+          })
+          .catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
-    // Eco WebView poll: only while app is visible on screen (0% background WebView drain!)
     const poll = window.setInterval(async () => {
       if (document.hidden) return;
       try {
@@ -267,20 +216,24 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!isNativeAndroid) {
     return (
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col justify-center px-4 py-10 text-center">
-        <div className="rounded-2xl border border-white/[0.08] bg-zinc-900/70 p-6">
-          <Smartphone className="mx-auto h-8 w-8 text-emerald-400" />
-          <h1 className="mt-3 text-base font-semibold text-white">Application Android requise</h1>
-          <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Installez l’APK SentinelCam sur le téléphone à protéger, puis associez-le avec le code
-            généré dans votre Espace Parent.
+        <div className="sc-card p-6">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900 text-white sc-solid-white">
+            <AdminHubLogoMark className="h-7 w-7" />
+          </div>
+          <h1 className="mt-3 text-base font-semibold text-gray-900 dark:text-white">
+            Application Android requise
+          </h1>
+          <p className="mt-1.5 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+            Installez l’APK AdminHub sur l’appareil Android à administrer, puis associez-le avec le
+            code généré depuis votre console administrateur.
           </p>
           <a
-            href="https://github.com/axeldelaro/campwa/releases/latest"
+            href="https://github.com/axeldelaro/campwa/releases/latest/download/SentinelCam.apk"
             target="_blank"
             rel="noopener noreferrer"
-            className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200"
+            className="mt-5 inline-flex w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white hover:bg-slate-800 dark:bg-blue-600"
           >
-            Télécharger l’application Android
+            Télécharger l’APK Android
           </a>
         </div>
       </div>
@@ -290,7 +243,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!portal) {
     return (
       <div className="flex min-h-[70vh] items-center justify-center">
-        <RefreshCw className="h-6 w-6 animate-spin text-zinc-400" />
+        <RefreshCw className="h-6 w-6 animate-spin text-gray-400" />
       </div>
     );
   }
@@ -317,7 +270,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     e.preventDefault();
     const clean = normalizePairingCode(pairCode);
     if (clean.length !== 6) {
-      setPairMessage('Saisissez les 6 caractères affichés sur le site Parent.');
+      setPairMessage('Saisissez les 6 caractères affichés sur la console administrateur.');
       return;
     }
     if (!portal.deviceAdminActive) {
@@ -325,7 +278,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       await handleRequestDeviceAdmin();
       return;
     }
-    setPairMessage('Association avec l’Espace Parent en cours…');
+    setPairMessage('Association avec la console administrateur en cours…');
     setBusy(true);
     try {
       const next = await SentinelNative.pairWithParentCode({ code: clean });
@@ -338,51 +291,38 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     }
   };
 
-  const handleRequestParentUnpair = async () => {
+  const handleRequestAdminUnpair = async () => {
     setConfirmUnpairAsk(false);
     await runAction(() => SentinelNative.requestParentUnpair());
+    setFeedback({ ok: true, text: 'Demande de retrait envoyée à l’administrateur.' });
   };
 
   const p = portal.permissions;
-  const hasAutonomousScreenProtection = Boolean(p.accessibilityService);
-  const aiNeedsScreenCapture = Boolean((portal.aiBlurFaces || portal.aiBlurNsfw) && !portal.aiShieldRunning);
-  const timelineNeedsScreenCapture = Boolean(portal.timelineCaptureEnabled && !portal.timelineRunning);
+  const hasAccessibility = Boolean(p.accessibilityService);
   const needsDeviceAdmin = !portal.deviceAdminActive;
 
   const missingOsSteps: Array<{
     key: string;
     label: string;
-    highlight?: boolean;
+    essential?: boolean;
     icon: React.FC<{ className?: string }>;
     action: () => Promise<void>;
   }> = [];
 
-  if (!hasAutonomousScreenProtection) {
+  if (!hasAccessibility) {
     missingOsSteps.push({
-      key: 'a11y-autonomous',
-      label: 'Protection écran autonome (Flou IA & Captures sans popup)',
-      highlight: true,
+      key: 'accessibility',
+      label: 'Service d’accessibilité AdminHub',
+      essential: true,
       icon: Sparkles,
       action: () => runAction(() => SentinelNative.requestAccessibilityPermission()),
-    });
-  } else if (aiNeedsScreenCapture || timelineNeedsScreenCapture) {
-    missingOsSteps.push({
-      key: 'ai-screen',
-      label:
-        aiNeedsScreenCapture && timelineNeedsScreenCapture
-          ? 'Autoriser capture écran (Filtre IA & Captures auto)'
-          : timelineNeedsScreenCapture
-            ? 'Autoriser capture écran (Captures auto)'
-            : 'Capture écran pour le Filtre IA',
-      highlight: true,
-      icon: Sparkles,
-      action: () => runAction(() => SentinelNative.requestScreenSharePermission()),
     });
   }
   if (!p.usageAccess) {
     missingOsSteps.push({
       key: 'usage',
-      label: 'Temps d’écran & blocage d’applis',
+      label: 'Accès aux données d’utilisation',
+      essential: true,
       icon: Lock,
       action: () => runAction(() => SentinelNative.requestUsageAccessPermission()),
     });
@@ -390,7 +330,8 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!p.overlay) {
     missingOsSteps.push({
       key: 'overlay',
-      label: 'Écran de blocage & Filtre IA',
+      label: 'Superposition sur les autres applis',
+      essential: true,
       icon: ShieldCheck,
       action: () => runAction(() => SentinelNative.requestOverlayPermission()),
     });
@@ -398,9 +339,19 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!p.batteryOptimizationIgnored) {
     missingOsSteps.push({
       key: 'battery',
-      label: 'Arrière-plan illimité',
+      label: 'Exécution en arrière-plan illimitée',
+      essential: true,
       icon: BatteryCharging,
       action: () => runAction(async () => { await SentinelNative.requestBatteryExemption(); }),
+    });
+  }
+  if (p.vpnConsent === false) {
+    missingOsSteps.push({
+      key: 'vpn-dns',
+      label: 'Filtre DNS réseau local',
+      essential: true,
+      icon: Globe,
+      action: () => runAction(async () => { await SentinelNative.requestVpnPermission(); }),
     });
   }
   if (!p.location) {
@@ -421,7 +372,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!p.gallery) {
     missingOsSteps.push({
       key: 'gallery',
-      label: 'Galerie photos',
+      label: 'Accès médias & photos',
       icon: ImageIcon,
       action: () => runAction(() => SentinelNative.requestGalleryPermission()),
     });
@@ -429,7 +380,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!p.storageManage) {
     missingOsSteps.push({
       key: 'storage-manage',
-      label: 'Gestion photos (quarantaine & suppression)',
+      label: 'Gestion des fichiers médias',
       icon: Lock,
       action: () => runAction(() => SentinelNative.requestStorageManagePermission()),
     });
@@ -449,7 +400,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!p.contacts) {
     missingOsSteps.push({
       key: 'contacts',
-      label: 'Contacts',
+      label: 'Répertoire Contacts',
       icon: BookUser,
       action: () => runAction(() => SentinelNative.requestContactsPermission()),
     });
@@ -457,15 +408,15 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!p.sms || !p.readSms) {
     missingOsSteps.push({
       key: 'sms',
-      label: 'Messages SMS (lecture & réponse)',
+      label: 'Messages SMS',
       icon: MessageSquare,
       action: () => runAction(() => SentinelNative.requestSmsPermission()),
     });
   }
-  if (!p.sms || !p.readSms || !hasAutonomousScreenProtection) {
+  if (!p.sms || !p.readSms || !hasAccessibility) {
     missingOsSteps.push({
       key: 'restricted-settings',
-      label: 'Paramètres appli (si grisé sur Android 13+ : ⋮ → Paramètres restreints)',
+      label: 'Paramètres restreints Android 13+ (⋮ → Autoriser)',
       icon: ShieldAlert,
       action: () => runAction(() => SentinelNative.openAppPermissionsSettings()),
     });
@@ -478,22 +429,6 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       action: () => runAction(() => SentinelNative.requestCallLogPermission()),
     });
   }
-  if (!p.callScreening) {
-    missingOsSteps.push({
-      key: 'call-screening',
-      label: 'Filtre d’appels bloqués',
-      icon: ShieldAlert,
-      action: () => runAction(() => SentinelNative.requestCallScreeningRole()),
-    });
-  }
-  if (!p.notificationListener) {
-    missingOsSteps.push({
-      key: 'notif-listener',
-      label: 'Messages réseaux sociaux (accès notifications)',
-      icon: MessageSquare,
-      action: () => runAction(() => SentinelNative.requestNotificationListenerPermission()),
-    });
-  }
   if (!p.writeSettings) {
     missingOsSteps.push({
       key: 'write-settings',
@@ -502,109 +437,113 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       action: () => runAction(() => SentinelNative.requestWriteSettingsPermission()),
     });
   }
-  if (p.vpnConsent === false) {
-    missingOsSteps.push({
-      key: 'vpn-dns',
-      label: 'Pare-feu DNS / VPN local (Anti-Porno, SafeSearch, Web)',
-      highlight: true,
-      icon: ShieldCheck,
-      action: () =>
-        runAction(async () => {
-          await SentinelNative.requestVpnPermission();
-        }),
-    });
-  }
 
-  /* ==================== MODE A0: SELF-CONTROL ANTI-ADDICTION (PACTE GEO-VAULT) ==================== */
-  if (!portal.parentManaged && (localAppMode === 'self' || portal.pactSealed)) {
-    return (
-      <SelfControlHub
-        portal={portal}
-        onPortalRefresh={async () => {
-          try {
-            setPortal(await SentinelNative.getPortalState());
-          } catch {
-            // ignore
-          }
-        }}
-        onSwitchToChildMode={
-          portal.pactSealed ? undefined : () => setLocalAppMode('child')
-        }
-      />
-    );
-  }
+  const renderEmergencyModal = () =>
+    cheatModalOpen ? (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4 backdrop-blur-sm">
+        <form
+          onSubmit={(e) => void handleSubmitEmergencyExit(e)}
+          className="w-full max-w-sm space-y-3 rounded-2xl border border-rose-500/30 bg-white p-5 shadow-2xl dark:bg-slate-900"
+        >
+          <div className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+            <Lock className="h-4 w-4 text-rose-500" />
+            <span>Retrait administrateur hors-ligne</span>
+          </div>
+          <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+            Saisissez le code PIN administrateur pour lever immédiatement le mode MDM, restaurer les
+            applications et autoriser la désinstallation d’AdminHub.
+          </p>
+          <input
+            type="password"
+            autoFocus
+            maxLength={16}
+            value={cheatCodeInput}
+            onChange={(e) => setCheatCodeInput(e.target.value)}
+            placeholder="Code administrateur…"
+            className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 font-mono text-sm tracking-widest text-gray-900 placeholder-gray-400 focus:border-rose-500 focus:outline-none dark:border-white/15 dark:bg-slate-950 dark:text-white"
+          />
+          {cheatError && (
+            <div className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700 dark:bg-rose-500/15 dark:text-rose-200">
+              {cheatError}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setCheatModalOpen(false)}
+              className="flex-1 rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-medium text-gray-700 dark:border-white/10 dark:bg-slate-800 dark:text-gray-200"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={busy || cheatCodeInput.trim().length < 4}
+              className="flex-1 rounded-xl bg-rose-600 py-2.5 text-xs font-semibold text-white sc-solid-white hover:bg-rose-500 disabled:opacity-40"
+            >
+              Tout retirer
+            </button>
+          </div>
+        </form>
+      </div>
+    ) : null;
 
-  /* ==================== MODE A: INSTALLATION & ASSOCIATION ==================== */
+  /* ==================== MODE A: DEVICE ENROLLMENT & SETUP ==================== */
   if (!portal.parentManaged) {
-    const essentialKeys = new Set(['usage', 'overlay', 'accessibility', 'battery', 'vpn-dns']);
-    const essentialMissing = missingOsSteps.filter((s) => essentialKeys.has(s.key));
-    const optionalMissing = missingOsSteps.filter((s) => !essentialKeys.has(s.key));
-    const totalChecks = 1 + essentialKeys.size;
+    const essentialMissing = missingOsSteps.filter((s) => s.essential);
+    const optionalMissing = missingOsSteps.filter((s) => !s.essential);
+    const totalChecks = 6;
     const completedChecks =
-      (portal.deviceAdminActive ? 1 : 0) + Math.max(0, essentialKeys.size - essentialMissing.length);
+      (portal.deviceAdminActive ? 1 : 0) + Math.max(0, 5 - essentialMissing.length);
     const readinessPct = Math.round((completedChecks / totalChecks) * 100);
 
     return (
       <div className="mx-auto max-w-md space-y-4 px-4 py-5">
-        {/* Clean Mode Switcher: Parental Control vs Anti-Addiction Self-Control */}
-        <div className="sc-card p-3.5">
-          <div className="sc-segment grid-cols-2">
-            <button
-              type="button"
-              onClick={() => setLocalAppMode('child')}
-              className="rounded-lg bg-white py-2 text-xs font-semibold text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white"
-            >
-              Contrôle Parental
-            </button>
-            <button
-              type="button"
-              onClick={() => setLocalAppMode('self')}
-              className="rounded-lg py-2 text-xs font-medium text-gray-600 transition hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
-            >
-              Auto-Contrôle (Pacte)
-            </button>
-          </div>
-          <p className="mt-2.5 px-0.5 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
-            Configurez cet appareil pour un enfant, ou basculez en{' '}
-            <button
-              type="button"
-              onClick={() => setLocalAppMode('self')}
-              className="font-semibold text-blue-600 underline dark:text-blue-400"
-            >
-              Auto-Contrôle scellé par lieu GPS
-            </button>
-            .
-          </p>
-        </div>
-
-        {/* Setup Readiness Progress Strip */}
+        {/* Clean AdminHub Header Card */}
         <div className="sc-card p-4">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-gray-900 dark:text-white">
-              Préparation de l’appareil
-            </span>
-            <span className="sc-tabular font-mono text-[11px] font-medium text-gray-500 dark:text-gray-400">
-              {completedChecks}/{totalChecks} prêtes ({readinessPct}%)
-            </span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleSecretIconTap}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-900 text-white sc-solid-white shadow-sm active:scale-95 dark:bg-slate-800"
+            >
+              <AdminHubLogoMark className="h-6 w-6" />
+            </button>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-gray-900 dark:text-white">
+                AdminHub · Configuration
+              </div>
+              <div className="text-xs text-gray-500 dark:text-gray-400">
+                Préparation de l’appareil pour la gestion administrateur
+              </div>
+            </div>
           </div>
-          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                readinessPct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
-              }`}
-              style={{ width: `${Math.max(8, readinessPct)}%` }}
-            />
+
+          <div className="mt-3.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-gray-600 dark:text-gray-300">
+                Autorisations système
+              </span>
+              <span className="sc-tabular font-mono text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+                {completedChecks}/{totalChecks} ({readinessPct}%)
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  readinessPct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                }`}
+                style={{ width: `${Math.max(8, readinessPct)}%` }}
+              />
+            </div>
           </div>
         </div>
 
-        {/* Step 1: Mandatory Android Device Admin at Install */}
+        {/* Step 1: Android Device Admin */}
         <div className="sc-card p-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handleSecretShieldTap}
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg active:scale-95 ${
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                   portal.deviceAdminActive
                     ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400'
                     : 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400'
@@ -615,15 +554,15 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 ) : (
                   <ShieldAlert className="h-5 w-5" />
                 )}
-              </button>
+              </div>
               <div>
                 <div className="text-xs font-semibold text-gray-900 dark:text-white">
                   1. Administrateur d’appareil Android
                 </div>
                 <div className="text-[11px] text-gray-500 dark:text-gray-400">
                   {portal.deviceAdminActive
-                    ? 'Verrouillage anti-désinstallation actif'
-                    : 'Requis pour protéger SentinelCam'}
+                    ? 'Protection administrateur active'
+                    : 'Requis pour administrer l’appareil'}
                 </div>
               </div>
             </div>
@@ -632,7 +571,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 type="button"
                 disabled={busy}
                 onClick={() => void handleRequestDeviceAdmin()}
-                className="shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white sc-solid-white hover:bg-slate-800 disabled:opacity-40 dark:bg-blue-600 dark:hover:bg-blue-700"
+                className="shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white sc-solid-white hover:bg-slate-800 disabled:opacity-40 dark:bg-blue-600"
               >
                 Activer
               </button>
@@ -640,16 +579,16 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           </div>
         </div>
 
-        {/* Step 2: Bind to Parent Website */}
-        <div className="sc-card p-4 sm:p-5">
+        {/* Step 2: Bind to Administrator Console */}
+        <div className="sc-card p-4">
           <div className="text-xs font-semibold text-gray-900 dark:text-white">
-            2. Associer à la console Parent
+            2. Associer à l’administrateur
           </div>
           <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-            Saisissez le code à 6 caractères affiché sur votre Espace Parent.
+            Saisissez le code à 6 caractères affiché sur la console administrateur.
           </p>
 
-          <form onSubmit={(e) => void handlePair(e)} className="mt-3.5 space-y-2.5">
+          <form onSubmit={(e) => void handlePair(e)} className="mt-3 space-y-2.5">
             <input
               type="text"
               inputMode="text"
@@ -680,18 +619,18 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           {(pairMessage || portal.pairStatus === 'timeout') && (
             <div className="mt-3 text-center text-xs text-blue-600 dark:text-blue-400">
               {portal.pairStatus === 'timeout'
-                ? 'Temps écoulé — vérifiez le code affiché sur le site Parent.'
+                ? 'Temps écoulé — vérifiez le code sur la console administrateur.'
                 : pairMessage}
             </div>
           )}
         </div>
 
-        {/* Step 3: Essential Permissions (Clean Grouped List) */}
+        {/* Step 3: Essential Permissions */}
         {essentialMissing.length > 0 && (
           <div className="sc-card overflow-hidden">
             <div className="border-b border-gray-100 px-4 py-3 dark:border-white/[0.06]">
               <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                3. Protections essentielles ({essentialMissing.length})
+                3. Autorisations essentielles ({essentialMissing.length})
               </div>
             </div>
             <div className="divide-y divide-gray-100 dark:divide-white/[0.06]">
@@ -719,12 +658,12 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           </div>
         )}
 
-        {/* Optional Supervision Permissions (Collapsible Details) */}
+        {/* Optional Permissions */}
         {optionalMissing.length > 0 && (
           <details className="sc-card overflow-hidden">
             <summary className="cursor-pointer list-none px-4 py-3 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-white/[0.02]">
               <div className="flex items-center justify-between">
-                <span>Fonctions optionnelles ({optionalMissing.length} à activer)</span>
+                <span>Fonctions optionnelles ({optionalMissing.length})</span>
                 <span className="text-[11px] text-gray-400">Afficher</span>
               </div>
             </summary>
@@ -753,323 +692,105 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           </details>
         )}
 
-        {/* Brand-Smart Manufacturer Anti-Sleep Assistant */}
-        <div className="rounded-2xl border border-white/[0.07] bg-zinc-900/60 p-4">
+        {/* Battery Optimization Assistant */}
+        <div className="sc-card p-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-white">
-                Assistant anti-veille ({portal.deviceManufacturer || 'Android'})
+              <div className="text-xs font-semibold text-gray-900 dark:text-white">
+                Optimisation batterie ({portal.deviceManufacturer || 'Android'})
               </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+              <p className="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
                 {portal.manufacturerTip ||
-                  'Réglez la batterie sur « Non restreinte » pour empêcher la coupure en arrière-plan.'}
+                  'Réglez la batterie sur « Non restreinte » pour maintenir le service actif.'}
               </p>
             </div>
             <button
               type="button"
               disabled={busy}
               onClick={() => void runAction(() => SentinelNative.openManufacturerBatterySettings())}
-              className="shrink-0 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-[11px] font-medium text-emerald-300 hover:border-white/25"
+              className="shrink-0 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
             >
               Régler
             </button>
           </div>
         </div>
 
-        {/* Parent Phone Mode: Receive Native Push Alerts on Parent's Smartphone Without Going to the Website */}
-        <div className="space-y-3 rounded-2xl border border-sky-500/25 bg-zinc-900/75 p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BellRing className="h-4 w-4 text-sky-400" />
-              <div>
-                <div className="text-xs font-semibold text-white">
-                  Téléphone Parent : Notifications sans ouvrir le site
-                </div>
-                <div className="text-[11px] text-zinc-400">
-                  {(portal.parentSubscribedTopicsCount ?? 0) > 0
-                    ? `${portal.parentSubscribedTopicsCount} canal(aux) actif(s) en arrière-plan`
-                    : 'Recevez ici les demandes (+15 min) et alertes de votre enfant 24h/24'}
-                </div>
-              </div>
-            </div>
-            {(portal.parentSubscribedTopicsCount ?? 0) > 0 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  await runAction(() => SentinelNative.configureParentPhoneNotifications({ clear: true }));
-                  setParentPushFeedback('Notifications Parent désactivées sur ce téléphone.');
-                }}
-                className="rounded-lg border border-white/10 bg-zinc-950 p-1.5 text-zinc-400 hover:text-rose-300"
-                title="Désactiver"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={parentPushInput}
-              onChange={(e) => setParentPushInput(e.target.value.toUpperCase())}
-              maxLength={14}
-              placeholder="Code enfant (6 car.) ou Clé famille (12 car.)"
-              className="min-w-0 flex-1 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs uppercase text-white placeholder-zinc-500 focus:border-sky-400 focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                const clean6 = normalizePairingCode(parentPushInput);
-                const clean12 = normalizeFamilyKey(parentPushInput);
-                if (clean12.length === 12) {
-                  await runAction(() =>
-                    SentinelNative.configureParentPhoneNotifications({ familyKey: clean12, test: true })
-                  );
-                  setParentPushInput('');
-                  setParentPushFeedback('Notifications Famille activées (test envoyé) !');
-                } else if (clean6.length === 6) {
-                  await runAction(() =>
-                    SentinelNative.configureParentPhoneNotifications({ childCode: clean6, test: true })
-                  );
-                  setParentPushInput('');
-                  setParentPushFeedback(`Notifications activées pour l’appareil ${clean6} (test envoyé) !`);
-                } else if ((portal.parentSubscribedTopicsCount ?? 0) > 0) {
-                  await runAction(() => SentinelNative.configureParentPhoneNotifications({ test: true }));
-                  setParentPushFeedback('Notification de test envoyée !');
-                } else {
-                  setParentPushFeedback('Saisissez le code à 6 caractères de l’enfant.');
-                }
-              }}
-              className="shrink-0 rounded-xl bg-sky-400 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-sky-300 disabled:opacity-40"
-            >
-              Activer & Tester
-            </button>
-          </div>
-
-          {parentPushFeedback && (
-            <div className="text-[11px] text-sky-300">{parentPushFeedback}</div>
-          )}
-        </div>
-
-        {cheatModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4 backdrop-blur-sm">
-            <form
-              onSubmit={(e) => void handleSubmitCheatExit(e)}
-              className="w-full max-w-sm space-y-3 rounded-2xl border border-rose-500/40 bg-zinc-900 p-5 shadow-2xl"
-            >
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Lock className="h-4 w-4 text-rose-400" />
-                <span>Retrait d’urgence (MDM & Supervision)</span>
-              </div>
-              <p className="text-xs leading-relaxed text-zinc-400">
-                Saisissez le code de sortie d’urgence pour retirer immédiatement le mode MDM et rendre
-                SentinelCam désinstallable hors-ligne.
-              </p>
-              <input
-                type="password"
-                autoFocus
-                maxLength={16}
-                value={cheatCodeInput}
-                onChange={(e) => setCheatCodeInput(e.target.value)}
-                placeholder="Code de sortie…"
-                className="w-full rounded-xl border border-white/15 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm tracking-widest text-white placeholder-zinc-500 focus:border-rose-400 focus:outline-none"
-              />
-              {cheatError && (
-                <div className="rounded-lg bg-rose-500/15 px-3 py-1.5 text-xs text-rose-200">
-                  {cheatError}
-                </div>
-              )}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCheatModalOpen(false)}
-                  className="flex-1 rounded-xl border border-white/10 bg-zinc-950 py-2.5 text-xs font-medium text-zinc-300"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy || cheatCodeInput.trim().length < 4}
-                  className="flex-1 rounded-xl bg-rose-500 py-2.5 text-xs font-semibold text-white hover:bg-rose-400 disabled:opacity-40"
-                >
-                  Tout retirer
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
+        {renderEmergencyModal()}
       </div>
     );
   }
 
-  /* ==================== MODE B: PARENT-MANAGED PROTECTED DEVICE (READ-ONLY MIRROR) ==================== */
-  const sendChangeRequest = async (targetKey: string, label: string, requestedMinutes = 15) => {
+  /* ==================== MODE B: TRANSPARENT ADMINISTRATOR-MANAGED DEVICE ==================== */
+  const st = localScreenTime;
+  const pausedUntil = st?.screenPausedUntilMs ?? portal.screenPausedUntilMs ?? 0;
+  const freeUntil = st?.parentFreeModeUntilMs ?? 0;
+  const isLocked = pausedUntil > nowMs;
+  const isFree = !isLocked && freeUntil > nowMs;
+
+  const dailyLimit = st?.globalDailyLimitMinutes ?? 0;
+  const dailyEffective = st?.globalDailyEffectiveMinutes ?? dailyLimit;
+  const usedMin = Math.floor((st?.totalScreenTimeSec ?? 0) / 60);
+  const dailyPct = dailyEffective > 0 ? Math.min(100, Math.round((usedMin / dailyEffective) * 100)) : 0;
+  const restrictedApps = (st?.apps ?? []).filter(
+    (a) => a.blockedUntilMs > nowMs || a.quotaExceeded || (a.dailyLimitMinutes ?? 0) > 0
+  );
+
+  const sendAdminTimeRequest = async (pkg: string, appName: string) => {
     try {
       const next = await SentinelNative.submitChildChangeRequest({
-        targetKey,
-        label,
-        requestedMinutes,
+        targetKey: pkg,
+        label: appName,
+        requestedMinutes: 15,
       });
       setPortal(next);
-      setChildFeedback({
-        ok: true,
-        text: `Modification verrouillée — demande envoyée au Parent : ${label}`,
-      });
-      void refreshLocalDashboard();
+      setFeedback({ ok: true, text: `Demande envoyée à l’administrateur pour ${appName}.` });
+      void refreshLocalDashboard(true);
     } catch {
-      setChildFeedback({ ok: false, text: 'Impossible d’envoyer la demande au Parent.' });
+      setFeedback({ ok: false, text: 'Impossible d’envoyer la demande à l’administrateur.' });
     }
   };
 
-  const mirrorTelemetry: DeviceTelemetry = {
-    deviceId: portal.deviceId,
-    deviceName: portal.deviceName,
-    portalState: portal.portalState === 'stopped' ? 'standby' : portal.portalState,
-    paired: portal.paired,
-    pairedTokenId: portal.pairedTokenId,
-    lockoutRemainingMs: portal.lockoutRemainingMs,
-    failedAttempts: portal.failedAttempts,
-    batteryLevel: portal.batteryLevel,
-    isCharging: portal.isCharging,
-    networkType: portal.mqttConnected ? 'Connecté' : 'Hors ligne',
-    cameraFacing: portal.cameraFacing,
-    mediaMode: portal.mediaMode,
-    micEnabled: portal.micEnabled,
-    uptimeSec: 0,
-    allowLocation: portal.globalShares.allowLocation,
-    allowGallery: portal.globalShares.allowGallery,
-    allowContacts: portal.globalShares.allowContacts,
-    allowSmsRelay: portal.globalShares.allowSmsRelay,
-    allowIntercom: portal.globalShares.allowIntercom,
-    allowDeviceInfo: portal.globalShares.allowDeviceInfo,
-    activeAppLocksCount: portal.activeAppLocksCount,
-    screenPausedUntilMs: portal.screenPausedUntilMs,
-    adminProtectionEnabled: portal.adminProtectionEnabled,
-    hasAdminPin: portal.hasAdminPin,
-    deviceAdminActive: portal.deviceAdminActive,
-    lostModeEnabled: portal.lostModeEnabled,
-    curfewEnabled: portal.curfewEnabled,
-    schoolModeUntilMs: portal.schoolModeUntilMs,
-    blockSettingsAndStore: portal.blockSettingsAndStore,
-    securityAlertsCount: portal.securityAlertsCount,
-    aiBlurFaces: portal.aiBlurFaces,
-    aiBlurNsfw: portal.aiBlurNsfw,
-    aiNsfwStrict: portal.aiNsfwStrict,
-    aiShieldRunning: portal.aiShieldRunning,
-    aiShieldAutonomous: portal.aiShieldAutonomous,
-    timelineCaptureEnabled: portal.timelineCaptureEnabled,
-    timelineRunning: portal.timelineRunning,
-    parentManaged: portal.parentManaged,
-    unpairRequestPending: portal.unpairRequestPending,
-    unpairRequestedAt: portal.unpairRequestedAt,
-    permissionsHealth: {
-      camera: p.camera,
-      microphone: p.microphone,
-      location: p.location,
-      backgroundLocation: Boolean(p.backgroundLocation),
-      contacts: p.contacts,
-      readSms: Boolean(p.readSms),
-      sendSms: Boolean(p.sms),
-      callLog: p.callLog,
-      callScreening: p.callScreening,
-      notificationListener: p.notificationListener,
-      writeSettings: p.writeSettings,
-      gallery: Boolean(p.gallery),
-      storageManage: Boolean(p.storageManage),
-      usageAccess: Boolean(p.usageAccess),
-      overlay: Boolean(p.overlay),
-      accessibilityService: p.accessibilityService,
-      batteryUnrestricted: p.batteryOptimizationIgnored,
-      deviceAdmin: Boolean(portal.deviceAdminActive),
-      manufacturer: portal.deviceManufacturer,
-    },
-    updatedAt: nowMs,
-  };
-
-  // Instant non-null fallback ScreenTime report from portal state (NO hook after early return!)
-  const effectiveScreenTime: DataScreenTimeMsg = localScreenTime ?? {
-    type: 'DATA_SCREEN_TIME',
-    requestId: 'instant-fallback',
-    hasUsageAccess: Boolean(p?.usageAccess),
-    hasOverlayPermission: Boolean(p?.overlay),
-    deviceAdminActive: Boolean(portal.deviceAdminActive),
-    totalScreenTimeSec: 0,
-    screenPausedUntilMs: portal.screenPausedUntilMs ?? 0,
-    apps: [],
-    groupQuotas: [],
-    weeklyHistory: [],
-    curfew: {
-      enabled: Boolean(portal.curfewEnabled),
-      startMin: 21 * 60 + 30,
-      endMin: 7 * 60,
-      daysMask: 127,
-      activeNow: false,
-      endTs: 0,
-    },
-    schoolMode: {
-      active: (portal.schoolModeUntilMs ?? 0) > nowMs,
-      untilMs: portal.schoolModeUntilMs ?? 0,
-      allowedPackages: [],
-    },
-    blockSettingsAndStore: Boolean(portal.blockSettingsAndStore),
-    lostMode: {
-      enabled: Boolean(portal.lostModeEnabled),
-      message: 'Téléphone perdu. Merci de contacter le Parent.',
-      phoneNumber: '',
-    },
-    pendingRequests: [],
-    geofences: [],
-    securityEvents: [],
-    ts: nowMs,
-  };
-
   return (
-    <div className="mx-auto max-w-2xl space-y-4 px-3.5 pb-12 pt-4">
-      {/* Kidslox-Style Clean Child Device Protection Hero (7-tap Shield icon -> Emergency Local Exit) */}
-      <div className="kl-card overflow-hidden">
-        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+    <div className="mx-auto max-w-md space-y-4 px-4 pb-12 pt-4">
+      {/* Transparent Administrator Management Hero Card (7-tap emblem -> offline PIN exit) */}
+      <div className="sc-card overflow-hidden">
+        <div className="flex items-center justify-between gap-3 p-4">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
-              onClick={handleSecretShieldTap}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-white kl-solid-white shadow-sm active:scale-95 ${
-                (effectiveScreenTime.screenPausedUntilMs ?? 0) > nowMs || effectiveScreenTime.lostMode?.enabled
-                  ? 'bg-gradient-to-br from-rose-500 to-red-600'
-                  : (effectiveScreenTime.parentFreeModeUntilMs ?? 0) > nowMs
-                    ? 'bg-gradient-to-br from-blue-500 to-indigo-600'
-                    : 'bg-gradient-to-br from-emerald-500 to-teal-600'
-              }`}
+              onClick={handleSecretIconTap}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-900 text-white sc-solid-white shadow-sm active:scale-95 dark:bg-slate-800"
             >
-              <ShieldCheck className="h-5 w-5" />
+              <AdminHubLogoMark className="h-6 w-6" />
             </button>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
-                <h1 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                <h1 className="truncate text-sm font-bold text-gray-900 dark:text-white">
                   {portal.deviceName}
                 </h1>
-                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30">
-                  {(effectiveScreenTime.screenPausedUntilMs ?? 0) > nowMs
-                    ? 'Verrouillé'
-                    : (effectiveScreenTime.parentFreeModeUntilMs ?? 0) > nowMs
-                      ? 'Mode Parent'
-                      : 'Mode Enfant'}
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                    isLocked
+                      ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                      : isFree
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
+                        : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  }`}
+                >
+                  {isLocked ? 'Verrouillé' : isFree ? 'Accès libre' : 'Géré'}
                 </span>
               </div>
-              <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-zinc-400">
-                Protégé par le Parent · Blindage {effectiveScreenTime.shieldScore ?? 85}/100
-                {(effectiveScreenTime.reelsSwipeLimit ?? 0) > 0
-                  ? ` · Vidéos courtes ${effectiveScreenTime.reelsSwipesSession ?? 0}/${effectiveScreenTime.reelsSwipeLimit}`
-                  : ''}
+              <p className="mt-0.5 truncate text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                Appareil géré par l’administrateur
               </p>
             </div>
           </div>
+
           <span
             className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[10px] font-semibold ${
               portal.mqttConnected
-                ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300'
-                : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300'
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
             }`}
           >
             <Wifi className="h-3 w-3" />
@@ -1077,315 +798,253 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           </span>
         </div>
 
-        {/* #26 OEM Battery Anti-Kill Assistant Banner when battery restriction is still active */}
+        {/* Clear Transparent Management Notice (Strictly Administrator-Only Wording) */}
+        <div className="border-t border-gray-100 bg-slate-50/80 px-4 py-3 text-[11px] leading-relaxed text-gray-600 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-gray-300">
+          Cet appareil est administré à distance par <strong>l’administrateur</strong>. Les règles
+          système, les restrictions d’applications, le filtrage réseau et les accès sont gérés depuis
+          la console administrateur.
+        </div>
+
         {!p.batteryOptimizationIgnored && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/80 bg-amber-50/80 px-4 py-2.5 text-xs dark:border-amber-500/25 dark:bg-amber-500/10">
-            <div className="min-w-0 flex-1">
-              <div className="font-bold text-amber-900 dark:text-amber-200">
-                Assistant Batterie {portal.deviceManufacturer || 'Android'} (#26)
-              </div>
-              <div className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
-                {portal.manufacturerTip || 'Désactivez la restriction batterie pour éviter la coupure en arrière-plan.'}
-              </div>
-            </div>
+          <div className="flex items-center justify-between gap-2 border-t border-amber-200/80 bg-amber-50/80 px-4 py-2.5 text-xs dark:border-amber-500/25 dark:bg-amber-500/10">
+            <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
+              Optimisation batterie {portal.deviceManufacturer || 'Android'} active
+            </span>
             <button
               type="button"
               disabled={busy}
               onClick={() => void runAction(() => SentinelNative.openManufacturerBatterySettings())}
-              className="shrink-0 rounded-xl bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-white kl-solid-white shadow-sm hover:bg-amber-600"
+              className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-white sc-solid-white"
             >
-              Configurer {portal.deviceManufacturer || 'Batterie'}
+              Configurer
             </button>
           </div>
         )}
       </div>
 
-      {/* Emergency Local MDM Exit Modal (Cheat Code or Parent Admin PIN) */}
-      {cheatModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4 backdrop-blur-sm">
-          <form
-            onSubmit={(e) => void handleSubmitCheatExit(e)}
-            className="w-full max-w-sm space-y-3 rounded-2xl border border-rose-500/40 bg-zinc-900 p-5 shadow-2xl"
-          >
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
-              <Lock className="h-4 w-4 text-rose-400" />
-              <span>Retrait d’urgence (MDM & Supervision)</span>
-            </div>
-            <p className="text-xs leading-relaxed text-zinc-400">
-              Saisissez le code de sortie d’urgence (ou le code PIN administrateur) pour lever
-              immédiatement le mode MDM, réafficher toutes les applis et rendre SentinelCam
-              désinstallable hors-ligne.
-            </p>
-            <input
-              type="password"
-              autoFocus
-              maxLength={16}
-              value={cheatCodeInput}
-              onChange={(e) => setCheatCodeInput(e.target.value)}
-              placeholder="Code de sortie…"
-              className="w-full rounded-xl border border-white/15 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm tracking-widest text-white placeholder-zinc-500 focus:border-rose-400 focus:outline-none"
-            />
-            {cheatError && (
-              <div className="rounded-lg bg-rose-500/15 px-3 py-1.5 text-xs text-rose-200">
-                {cheatError}
-              </div>
-            )}
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setCheatModalOpen(false)}
-                className="flex-1 rounded-xl border border-white/10 bg-zinc-950 py-2.5 text-xs font-medium text-zinc-300"
-              >
-                Annuler
-              </button>
-              <button
-                type="submit"
-                disabled={busy || cheatCodeInput.trim().length < 4}
-                className="flex-1 rounded-xl bg-rose-500 py-2.5 text-xs font-semibold text-white hover:bg-rose-400 disabled:opacity-40"
-              >
-                Tout retirer
-              </button>
-            </div>
-          </form>
+      {feedback && (
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+            feedback.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
+              : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'
+          }`}
+        >
+          {feedback.text}
         </div>
       )}
 
-      {/* 1-Tap Prompt if Usage Access is not yet enabled (so app durations & stats load immediately) */}
-      {!p.usageAccess && (
+      {/* Clean 2-Tab Navigation */}
+      <div className="sc-segment grid-cols-2">
         <button
           type="button"
-          disabled={busy}
-          onClick={() => void runAction(() => SentinelNative.requestUsageAccessPermission())}
-          className="flex w-full items-center justify-between gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/12 px-4 py-3 text-left text-xs text-amber-100"
-        >
-          <span className="inline-flex items-center gap-2 font-medium">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
-            <span>Activez « Temps d’écran » pour charger les durées et applications</span>
-          </span>
-          <span className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 font-semibold text-zinc-950">
-            Activer
-          </span>
-        </button>
-      )}
-
-      {/* 3-Tab Child Navigation (Accueil / Règles & Système / Appareil) */}
-      <div className="sc-segment grid-cols-3">
-        <button
-          type="button"
-          onClick={() => setChildTab('home')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
-            childTab === 'home'
+          onClick={() => setActiveTab('status')}
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
+            activeTab === 'status'
               ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-              : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+              : 'text-gray-600 dark:text-gray-300'
           }`}
         >
           <LayoutDashboard className="h-3.5 w-3.5" />
-          Accueil
+          <span>Statut</span>
         </button>
         <button
           type="button"
-          onClick={() => setChildTab('rules')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
-            childTab === 'rules'
+          onClick={() => setActiveTab('device')}
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
+            activeTab === 'device'
               ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-              : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
-          }`}
-        >
-          <ShieldCheck className="h-3.5 w-3.5" />
-          Règles & Système
-        </button>
-        <button
-          type="button"
-          onClick={() => setChildTab('device')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
-            childTab === 'device'
-              ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-              : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+              : 'text-gray-600 dark:text-gray-300'
           }`}
         >
           <Smartphone className="h-3.5 w-3.5" />
-          Appareil
+          <span>Appareil</span>
           {(missingOsSteps.length > 0 || needsDeviceAdmin) && (
-            <span className="sc-tabular rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold text-white sc-solid-white">
+            <span className="sc-tabular rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white sc-solid-white">
               {missingOsSteps.length + (needsDeviceAdmin ? 1 : 0)}
             </span>
           )}
         </button>
       </div>
 
-      {/* TAB 1: EXACT PARENT ACCUEIL (READ-ONLY -> EVERY EDIT SENDS REQUEST TO PARENT) */}
-      {childTab === 'home' && (
-        <ChildSectionBoundary>
-          <ParentalHomeTab
-          screenTime={effectiveScreenTime}
-          screenTimeLoading={localLoading && !localScreenTime}
-          telemetry={mirrorTelemetry}
-          nowMs={nowMs}
-          feedback={childFeedback}
-          onDismissFeedback={() => setChildFeedback(null)}
-          onRefresh={() => refreshLocalDashboard(true)}
-          onLockScreenNow={() => sendChangeRequest('change:lock', 'Verrouillage écran')}
-          onSetScreenPause={(mins) =>
-            sendChangeRequest(
-              'change:pause',
-              mins === 0 ? 'Arrêter la pause écran' : `Modifier la pause écran (${mins} min)`
-            )
-          }
-          onApplyAppLock={(app: AppUsageEntry, mins: number) =>
-            sendChangeRequest(
-              `change:app:${app.packageName}`,
-              mins === 0 ? `Débloquer ${app.appName}` : `Modifier le blocage de ${app.appName}`
-            )
-          }
-          onClearAllAppLocks={() => sendChangeRequest('__global__', 'Débloquer toutes les applications')}
-          onSetAppQuota={(app: AppUsageEntry, limit: number) =>
-            sendChangeRequest(
-              `change:app:${app.packageName}`,
-              limit === 0
-                ? `Retirer le quota de ${app.appName}`
-                : `Modifier le quota de ${app.appName} (${limit} min/j)`
-            )
-          }
-          onSaveAppGroupQuota={(opts) =>
-            sendChangeRequest(
-              opts.id ? `change:group:${opts.id}` : 'change:group:new',
-              opts.delete
-                ? 'Supprimer un quota de groupe'
-                : `Modifier le groupe « ${opts.name || 'Apps'} »`
-            )
-          }
-          onJumpToCapturesHour={() =>
-            setChildFeedback({
-              ok: true,
-              text: 'Les captures automatiques sont consultables uniquement depuis l’Espace Parent.',
-            })
-          }
-          onSetSchoolMode={(opts) =>
-            sendChangeRequest(
-              'change:school',
-              opts.durationMinutes === 0 ? 'Désactiver le Mode École' : 'Modifier le Mode École'
-            )
-          }
-          onRespondTimeRequest={async () => {
-            setChildFeedback({
-              ok: false,
-              text: 'Seul le Parent peut accepter ou refuser une demande en attente.',
-            });
-          }}
-          onRespondUnpair={async (approve) => {
-            if (approve) await handleRequestParentUnpair();
-            else setChildFeedback({ ok: false, text: 'Seul le Parent peut décider de la dissociation.' });
-          }}
-          onFlashText={() => sendChangeRequest('change:flash', 'Message plein écran')}
-          onFlashImage={() => sendChangeRequest('change:flash', 'Image plein écran')}
-        />
-        </ChildSectionBoundary>
-      )}
-
-      {/* TAB 2: EXACT PARENT RÈGLES + ZONES + CONDUITE + SYSTÈME (READ-ONLY -> EVERY EDIT SENDS REQUEST TO PARENT) */}
-      {childTab === 'rules' && (
-        <ChildSectionBoundary>
-        <div className="space-y-3.5">
-          <ParentalRulesTab
-            screenTime={effectiveScreenTime}
-            screenTimeLoading={localLoading && !localScreenTime}
-            telemetry={mirrorTelemetry}
-            nowMs={nowMs}
-            feedback={childFeedback}
-            onDismissFeedback={() => setChildFeedback(null)}
-            onRefresh={() => refreshLocalDashboard(true)}
-            onSetCurfew={(opts) =>
-              sendChangeRequest(
-                'change:curfew',
-                opts.enabled ? 'Modifier les horaires du Couvre-feu' : 'Désactiver le Couvre-feu'
-              )
-            }
-            onSetSchoolMode={(opts) =>
-              sendChangeRequest(
-                'change:school',
-                opts.durationMinutes === 0 ? 'Désactiver le Mode École' : 'Modifier la liste blanche École'
-              )
-            }
-            onSetAntiBypass={(enabled) =>
-              sendChangeRequest(
-                'change:anti_bypass',
-                enabled ? 'Verrouiller Paramètres & Play Store' : 'Débloquer Paramètres & Play Store'
-              )
-            }
-            onSetLostMode={(opts) =>
-              sendChangeRequest(
-                'change:lost_mode',
-                opts.enabled ? 'Modifier le Mode Perdu' : 'Désactiver le Mode Perdu'
-              )
-            }
-            onClearSecurityEvents={() =>
-              sendChangeRequest('change:journal', 'Effacer le journal de sécurité')
-            }
-            onSetAdminPin={() =>
-              sendChangeRequest('change:pin', 'Modifier le code administrateur')
-            }
-            onSetAiShield={() =>
-              sendChangeRequest('change:ai_shield', 'Modifier le Filtre d’écran IA')
-            }
-            onSetRemotePolicy={() =>
-              sendChangeRequest('change:policy', 'Modifier les autorisations à distance')
-            }
-            onRespondUnpair={async () => {
-              await handleRequestParentUnpair();
-              setChildFeedback({
-                ok: true,
-                text: 'Demande de dissociation envoyée au Parent.',
-              });
-            }}
-          />
-
-          <SystemCommandCard
-            data={effectiveScreenTime.systemStatus ?? null}
-            loading={localLoading && !effectiveScreenTime.systemStatus}
-            onRefresh={() => refreshLocalDashboard(true)}
-            onSetVolume={(stream, pct) =>
-              sendChangeRequest('change:system', `Modifier le volume (${stream} → ${pct}%)`)
-            }
-            onSetRinger={(mode) =>
-              sendChangeRequest('change:system', `Passer la sonnerie en mode ${mode}`)
-            }
-            onSetBrightness={(pct) =>
-              sendChangeRequest('change:system', `Modifier la luminosité (${pct}%)`)
-            }
-            onLaunchApp={(pkg) =>
-              sendChangeRequest(`change:app:${pkg}`, `Autoriser l’ouverture de ${pkg}`)
-            }
-            onUninstallApp={(pkg) =>
-              sendChangeRequest(`change:app:${pkg}`, `Désinstaller l’application ${pkg}`)
-            }
-          />
-        </div>
-        </ChildSectionBoundary>
-      )}
-
-      {/* TAB 3: APPAREIL (PERMISSIONS, ANTI-VEILLE & DISSOCIATION) */}
-      {childTab === 'device' && (
+      {/* TAB 1: STATUT (SCREEN TIME, POLICIES & RESTRICTED APPS) */}
+      {activeTab === 'status' && (
         <div className="space-y-4">
-          {/* Missing OS Permissions (One-Tap Grants Only — Never Any Off Switch) */}
-          {(missingOsSteps.length > 0 || needsDeviceAdmin) ? (
-            <div className="rounded-2xl border border-amber-500/25 bg-zinc-900/75 p-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
-                <ShieldAlert className="h-4 w-4 text-amber-400" />
+          {/* Screen Time Card */}
+          <div className="sc-card space-y-3.5 p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  Temps d’utilisation aujourd’hui
+                </div>
+                <div className="sc-tabular mt-1 text-3xl font-bold tracking-tight text-gray-900 dark:text-white">
+                  {formatDuration(st?.totalScreenTimeSec ?? 0)}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={localLoading}
+                onClick={() => void refreshLocalDashboard(true)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 dark:border-white/10 dark:bg-white/[0.04]"
+                aria-label="Actualiser"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${localLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            {dailyLimit > 0 && (
+              <div className="space-y-1">
+                <div className="sc-tabular flex justify-between text-[11px] text-gray-500 dark:text-gray-400">
+                  <span>
+                    Limite administrateur : {usedMin} / {dailyEffective} min
+                  </span>
+                  <span>{dailyPct}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
+                  <div
+                    className={`h-full rounded-full ${
+                      dailyPct >= 100 ? 'bg-rose-600' : dailyPct >= 80 ? 'bg-amber-500' : 'bg-blue-600'
+                    }`}
+                    style={{ width: `${Math.max(4, dailyPct)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {st?.weeklyHistory && st.weeklyHistory.length > 0 && (
+              <div className="grid grid-cols-7 items-end gap-1.5 border-t border-gray-100 pt-3 dark:border-white/[0.06]">
+                {(() => {
+                  const maxSec = Math.max(1800, ...st.weeklyHistory.map((d) => d.totalSeconds));
+                  return st.weeklyHistory.map((day) => {
+                    const pct = Math.max(8, Math.round((day.totalSeconds / maxSec) * 100));
+                    return (
+                      <div key={day.dateKey} className="flex flex-col items-center gap-1">
+                        <span className="sc-tabular text-[10px] text-gray-500">
+                          {day.totalSeconds >= 3600
+                            ? `${(day.totalSeconds / 3600).toFixed(1)}h`
+                            : `${Math.round(day.totalSeconds / 60)}m`}
+                        </span>
+                        <div className="flex h-12 w-full items-end rounded-md bg-gray-100 p-0.5 dark:bg-white/[0.05]">
+                          <div
+                            className={`w-full rounded ${
+                              day.isToday ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600'
+                            }`}
+                            style={{ height: `${pct}%` }}
+                          />
+                        </div>
+                        <span
+                          className={`text-[10px] ${
+                            day.isToday ? 'font-semibold text-gray-900 dark:text-white' : 'text-gray-500'
+                          }`}
+                        >
+                          {day.dayLabel}
+                        </span>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            )}
+          </div>
+
+          {/* Active Policies Summary */}
+          <div className="sc-card p-4">
+            <div className="mb-2.5 text-xs font-semibold text-gray-900 dark:text-white">
+              Règles actives de l’administrateur
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Administration active
+              </span>
+              {st?.systemStatus?.mdmDeviceOwner && (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
+                  <Lock className="h-3.5 w-3.5" />
+                  MDM système
+                </span>
+              )}
+              {st?.dnsVpnEnabled && (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 font-medium text-slate-700 dark:bg-white/[0.07] dark:text-slate-200">
+                  <Globe className="h-3.5 w-3.5" />
+                  Filtre DNS actif
+                </span>
+              )}
+              {st?.blockSettingsAndStore && (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                  Play Store verrouillé
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Restricted Apps List */}
+          {restrictedApps.length > 0 && (
+            <div className="sc-card overflow-hidden">
+              <div className="border-b border-gray-100 px-4 py-3 text-xs font-semibold text-gray-900 dark:border-white/[0.06] dark:text-white">
+                Applications restreintes ({restrictedApps.length})
+              </div>
+              <div className="divide-y divide-gray-100 dark:divide-white/[0.06]">
+                {restrictedApps.map((app) => {
+                  const isBlocked = app.blockedUntilMs > nowMs || Boolean(app.quotaExceeded);
+                  return (
+                    <div
+                      key={app.packageName}
+                      className="flex items-center justify-between gap-2 px-4 py-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-gray-900 dark:text-white">
+                          {app.appName}
+                        </div>
+                        <div className="sc-tabular text-[11px] text-gray-500 dark:text-gray-400">
+                          {app.blockedUntilMs > nowMs
+                            ? `Verrouillée (${formatRemaining(app.blockedUntilMs, nowMs) || 'actif'})`
+                            : app.quotaExceeded
+                              ? 'Quota quotidien atteint'
+                              : `Limite ${app.dailyLimitMinutes} min/j`}
+                        </div>
+                      </div>
+                      {isBlocked && (
+                        <button
+                          type="button"
+                          onClick={() => void sendAdminTimeRequest(app.packageName, app.appName)}
+                          className="shrink-0 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-200"
+                        >
+                          Demander +15m
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: APPAREIL (PERMISSIONS, BATTERY & ADMIN UNPAIR REQUEST) */}
+      {activeTab === 'device' && (
+        <div className="space-y-4">
+          {missingOsSteps.length > 0 || needsDeviceAdmin ? (
+            <div className="sc-card overflow-hidden">
+              <div className="flex items-center gap-2 border-b border-gray-100 px-4 py-3 text-xs font-semibold text-gray-900 dark:border-white/[0.06] dark:text-white">
+                <ShieldAlert className="h-4 w-4 text-amber-500" />
                 <span>Autorisations à finaliser</span>
               </div>
-              <div className="mt-2.5 space-y-1.5">
+              <div className="divide-y divide-gray-100 dark:divide-white/[0.06]">
                 {needsDeviceAdmin && (
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRequestDeviceAdmin()}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-left text-xs text-amber-100"
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs text-gray-800 dark:text-gray-200"
                   >
                     <span className="inline-flex items-center gap-2">
-                      <Lock className="h-3.5 w-3.5 text-amber-300" />
-                      <span>Activer les droits administrateur</span>
+                      <Lock className="h-3.5 w-3.5 text-amber-500" />
+                      <span className="font-medium">Activer les droits administrateur</span>
                     </span>
-                    <span className="shrink-0 font-semibold">Activer</span>
+                    <span className="shrink-0 font-semibold text-blue-600 dark:text-blue-400">
+                      Activer
+                    </span>
                   </button>
                 )}
                 {missingOsSteps.map((step) => {
@@ -1396,38 +1055,36 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                       type="button"
                       disabled={busy}
                       onClick={() => void step.action()}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs transition ${
-                        step.highlight
-                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-                          : 'border-white/[0.07] bg-zinc-950 text-zinc-200 hover:border-white/20'
-                      }`}
+                      className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs text-gray-800 transition hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/[0.03]"
                     >
                       <span className="inline-flex items-center gap-2">
-                        <Icon className="h-3.5 w-3.5 opacity-80" />
+                        <Icon className="h-3.5 w-3.5 text-gray-400" />
                         <span>{step.label}</span>
                       </span>
-                      <span className="shrink-0 font-semibold text-emerald-400">Autoriser</span>
+                      <span className="shrink-0 font-semibold text-blue-600 dark:text-blue-400">
+                        Autoriser
+                      </span>
                     </button>
                   );
                 })}
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.07] px-4 py-3 text-xs text-emerald-300">
+            <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <span>Toutes les autorisations système sont actives.</span>
             </div>
           )}
 
-          {/* Brand-Smart Manufacturer Anti-Sleep Assistant */}
-          <div className="rounded-2xl border border-white/[0.07] bg-zinc-900/55 p-4">
+          {/* Battery Assistant */}
+          <div className="sc-card p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <BatteryCharging className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Assistant anti-veille ({portal.deviceManufacturer || 'Android'})</span>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900 dark:text-white">
+                  <BatteryCharging className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Optimisation batterie ({portal.deviceManufacturer || 'Android'})</span>
                 </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                <p className="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
                   {portal.manufacturerTip ||
                     'Réglez la batterie sur « Non restreinte » pour empêcher la coupure en arrière-plan.'}
                 </p>
@@ -1436,64 +1093,62 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 type="button"
                 disabled={busy}
                 onClick={() => void runAction(() => SentinelNative.openManufacturerBatterySettings())}
-                className="shrink-0 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-[11px] font-medium text-emerald-300 hover:border-white/25"
+                className="shrink-0 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
               >
                 Ouvrir
               </button>
             </div>
           </div>
 
-          {/* Parent-Authorized Unpair Request ONLY */}
-          <div className="rounded-2xl border border-white/[0.07] bg-zinc-900/50 p-4">
+          {/* Administrator-Authorized Unpair Request */}
+          <div className="sc-card p-4">
             {portal.unpairRequestPending ? (
-              <div className="flex items-start gap-2.5 text-xs text-amber-200">
-                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <div className="flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
                 <div>
-                  <div className="font-medium">Demande envoyée au Parent</div>
-                  <p className="mt-0.5 text-[11px] text-zinc-400">
-                    La dissociation de cet appareil attend l’autorisation du Parent depuis le site Web.
+                  <div className="font-semibold">Demande en attente de validation</div>
+                  <p className="mt-0.5 text-[11px] opacity-85">
+                    L’administrateur doit approuver le retrait de la gestion depuis sa console.
                   </p>
                 </div>
               </div>
             ) : confirmUnpairAsk ? (
-              <div className="space-y-2.5 text-xs">
-                <p className="text-zinc-300">
-                  Envoyer une demande au Parent pour délier cet appareil ? Le Parent devra l’autoriser
-                  depuis son espace.
+              <div className="space-y-2.5">
+                <p className="text-xs text-gray-700 dark:text-gray-300">
+                  Envoyer une demande à l’administrateur pour retirer la gestion de cet appareil ?
                 </p>
-                <div className="flex items-center gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleRequestParentUnpair()}
-                    className="flex-1 rounded-xl bg-white py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200"
+                    onClick={() => void handleRequestAdminUnpair()}
+                    className="rounded-xl bg-rose-600 py-2 text-xs font-semibold text-white sc-solid-white"
                   >
-                    Envoyer la demande
+                    Envoyer
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmUnpairAsk(false)}
-                    className="rounded-xl border border-white/10 px-3 py-2 text-xs text-zinc-400 hover:text-white"
+                    className="rounded-xl border border-gray-200 bg-white py-2 text-xs font-medium text-gray-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
                   >
                     Annuler
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-zinc-500">Dissocier l’appareil</span>
-                <button
-                  type="button"
-                  onClick={() => setConfirmUnpairAsk(true)}
-                  className="rounded-lg border border-white/10 bg-zinc-950 px-3 py-1.5 text-[11px] font-medium text-zinc-300 hover:text-white"
-                >
-                  Demander au parent
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmUnpairAsk(true)}
+                className="w-full rounded-xl border border-gray-200 bg-gray-50 py-2.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300"
+              >
+                Demander le retrait de la gestion à l’administrateur
+              </button>
             )}
           </div>
         </div>
       )}
+
+      {renderEmergencyModal()}
     </div>
   );
 };

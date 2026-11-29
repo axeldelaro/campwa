@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Battery,
   BatteryCharging,
+  BookUser,
   Camera,
   CameraOff,
   Download,
@@ -61,6 +62,7 @@ import type {
   SmsThreadItem,
   SnapshotItem,
 } from '../types/sentinel';
+import { ContactsTab } from './ContactsTab';
 import { DnsFirewallCard } from './DnsFirewallCard';
 import { GalleryTab } from './GalleryTab';
 import { MobileHomeView } from './MobileHomeView';
@@ -107,6 +109,12 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   // Clean 5-Tab Mobile-First Navigation
   const [viewerTab, setViewerTab] = useState<ViewerTab>('home');
   const [mdmSubTab, setMdmSubTab] = useState<'mdm' | 'dns'>('mdm');
+  const [commsSubTab, setCommsSubTab] = useState<'sms' | 'contacts'>('sms');
+  const [smsComposeTarget, setSmsComposeTarget] = useState<{
+    phone: string;
+    name: string;
+    nonce: number;
+  } | null>(null);
   const [mediaSubTab, setMediaSubTab] = useState<'photos' | 'camera'>('photos');
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -146,6 +154,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [smsSendFeedback, setSmsSendFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [contacts, setContacts] = useState<SharedContactItem[]>([]);
   const [contactsLoading, setContactsLoading] = useState(false);
+  const [contactsError, setContactsError] = useState<string | null>(null);
 
   // Photo Gallery + Quarantine Vault
   const [galleryItems, setGalleryItems] = useState<GalleryPhotoItem[]>([]);
@@ -284,7 +293,12 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       onStatsUpdate: () => {},
       onContactsData: (data) => {
         setContactsLoading(false);
-        if (!data.error) setContacts(data.contacts || []);
+        if (data.error) {
+          setContactsError(data.error);
+        } else {
+          setContactsError(null);
+          setContacts(data.contacts || []);
+        }
       },
       onSmsThreadsData: (data) => {
         setSmsThreadsLoading(false);
@@ -471,12 +485,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setPushSentFeedback(null);
     setViewerTab('home');
     setMdmSubTab('mdm');
+    setCommsSubTab('sms');
+    setSmsComposeTarget(null);
     setMediaSubTab('photos');
     setSmsThreads([]);
     setActiveSmsThread(null);
     setSmsMessages([]);
     setSystemStatus(null);
     setContacts([]);
+    setContactsError(null);
     setGalleryItems([]);
     setQuarantineItems([]);
     setGalleryCanManageFiles(true);
@@ -845,8 +862,14 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       if (!screenTime && !screenTimeLoading) void handleFetchScreenTime();
     } else if (tab === 'location' && !locationData && canViewLocation && !locationLoading) {
       void handlePingLocation();
-    } else if (tab === 'sms' && smsThreads.length === 0 && !smsThreadsLoading) {
-      void handleFetchSmsThreads();
+    } else if (tab === 'sms') {
+      if (commsSubTab === 'sms' && smsThreads.length === 0 && !smsThreadsLoading) {
+        void handleFetchSmsThreads();
+      } else if (commsSubTab === 'contacts' && contacts.length === 0 && !contactsLoading) {
+        setContactsLoading(true);
+        void controllerRef.current?.requestContacts('');
+        window.setTimeout(() => setContactsLoading(false), 8000);
+      }
     } else if (tab === 'media' && mediaSubTab === 'photos' && galleryItems.length === 0 && !galleryLoading) {
       void handleFetchGallery(0, '');
     }
@@ -884,7 +907,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     },
     {
       id: 'sms',
-      label: 'SMS',
+      label: 'Comms',
       Icon: MessageSquare,
     },
     {
@@ -900,8 +923,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       void handleFetchSystemStatus();
       void handleFetchScreenTime();
     } else if (viewerTab === 'location') void handlePingLocation();
-    else if (viewerTab === 'sms') void handleFetchSmsThreads();
-    else if (viewerTab === 'media' && mediaSubTab === 'photos') void handleFetchGallery(0, galleryAlbum);
+    else if (viewerTab === 'sms') {
+      if (commsSubTab === 'contacts') {
+        setContactsLoading(true);
+        void controllerRef.current?.requestContacts('');
+        window.setTimeout(() => setContactsLoading(false), 8000);
+      } else {
+        void handleFetchSmsThreads();
+      }
+    } else if (viewerTab === 'media' && mediaSubTab === 'photos') void handleFetchGallery(0, galleryAlbum);
   };
 
   return (
@@ -914,7 +944,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               type="button"
               onClick={handleDisconnect}
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-gray-600 transition hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-white/[0.07]"
-              title={account ? 'Retour à mes enfants' : 'Changer d’appareil'}
+              title={account ? 'Retour aux appareils gérés' : 'Changer d’appareil'}
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
@@ -1068,14 +1098,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   dailyLimitMinutes,
                 });
               }}
-              onSetCurfew={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteCurfew(opts);
-              }}
-              onSetSchoolMode={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteSchoolMode(opts);
-              }}
               onSetPlayStoreLock={async (enabled) => {
                 setControlFeedback(null);
                 await controllerRef.current?.setRemoteAntiBypass(enabled);
@@ -1170,6 +1192,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   onMdmForceStopApp={async (packageName) => {
                     await controllerRef.current?.sendSystemControl({ action: 'mdm_force_stop_app', packageName });
                   }}
+                  onMdmClearAppData={async (packageName) => {
+                    await controllerRef.current?.sendSystemControl({ action: 'mdm_clear_app_data', packageName });
+                  }}
                   onMdmSetKioskApp={async (packageName) => {
                     await controllerRef.current?.sendSystemControl({ action: 'mdm_kiosk_app', packageName });
                   }}
@@ -1183,7 +1208,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   onMdmCheckUpdate={async () => {
                     await controllerRef.current?.sendSystemControl({ action: 'mdm_check_update' });
                   }}
-                  onMdmForceUpdate={async (forceReinstall = false) => {
+                  onMdmForceUpdate={async (forceReinstall = true) => {
                     await controllerRef.current?.sendSystemControl({
                       action: 'mdm_force_update',
                       forceReinstall,
@@ -1200,6 +1225,12 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                     await controllerRef.current?.sendSystemControl({
                       action: 'mdm_set_screen_timeout',
                       timeoutSec,
+                    });
+                  }}
+                  onMdmSetLockMessage={async (lockMessage) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_set_lock_message',
+                      lockMessage,
                     });
                   }}
                   onMdmLockNow={async () => {
@@ -1245,31 +1276,90 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             />
           )}
 
-          {/* TAB 4: SMS DIRECT (ZERO SOUS-ONGLET) */}
+          {/* TAB 4: COMMS (SMS + CONTACTS) */}
           {viewerTab === 'sms' && (
-            <SmsMessagesTab
-              threads={smsThreads}
-              threadsLoading={smsThreadsLoading}
-              threadsError={smsThreadsError}
-              activeThread={activeSmsThread}
-              messages={smsMessages}
-              messagesLoading={smsMessagesLoading}
-              messagesError={smsMessagesError}
-              sending={smsSending}
-              sendFeedback={smsSendFeedback}
-              contacts={contacts}
-              contactsLoading={contactsLoading}
-              canSendSms={canUseSmsRelay}
-              onRefreshThreads={handleFetchSmsThreads}
-              onOpenThread={handleOpenSmsThread}
-              onCloseThread={() => setActiveSmsThread(null)}
-              onReply={handleReplySms}
-              onLoadContacts={async (q = '') => {
-                setContactsLoading(true);
-                await controllerRef.current?.requestContacts(q);
-                window.setTimeout(() => setContactsLoading(false), 8000);
-              }}
-            />
+            <div className="space-y-4">
+              <div className="sc-segment grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCommsSubTab('sms');
+                    if (smsThreads.length === 0 && !smsThreadsLoading) void handleFetchSmsThreads();
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
+                    commsSubTab === 'sms'
+                      ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                      : 'text-gray-600 dark:text-gray-300'
+                  }`}
+                >
+                  <MessageSquare className="h-4 w-4" />
+                  <span>Messages SMS</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCommsSubTab('contacts');
+                    if (contacts.length === 0 && !contactsLoading) {
+                      setContactsLoading(true);
+                      void controllerRef.current?.requestContacts('');
+                      window.setTimeout(() => setContactsLoading(false), 8000);
+                    }
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
+                    commsSubTab === 'contacts'
+                      ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                      : 'text-gray-600 dark:text-gray-300'
+                  }`}
+                >
+                  <BookUser className="h-4 w-4" />
+                  <span>Contacts{contacts.length > 0 ? ` (${contacts.length})` : ''}</span>
+                </button>
+              </div>
+
+              {commsSubTab === 'sms' ? (
+                <SmsMessagesTab
+                  threads={smsThreads}
+                  threadsLoading={smsThreadsLoading}
+                  threadsError={smsThreadsError}
+                  activeThread={activeSmsThread}
+                  messages={smsMessages}
+                  messagesLoading={smsMessagesLoading}
+                  messagesError={smsMessagesError}
+                  sending={smsSending}
+                  sendFeedback={smsSendFeedback}
+                  contacts={contacts}
+                  contactsLoading={contactsLoading}
+                  canSendSms={canUseSmsRelay}
+                  composeTarget={smsComposeTarget}
+                  onRefreshThreads={handleFetchSmsThreads}
+                  onOpenThread={handleOpenSmsThread}
+                  onCloseThread={() => setActiveSmsThread(null)}
+                  onReply={handleReplySms}
+                  onLoadContacts={async (q = '') => {
+                    setContactsLoading(true);
+                    await controllerRef.current?.requestContacts(q);
+                    window.setTimeout(() => setContactsLoading(false), 8000);
+                  }}
+                />
+              ) : (
+                <ContactsTab
+                  contacts={contacts}
+                  loading={contactsLoading}
+                  error={contactsError}
+                  canSendSms={canUseSmsRelay}
+                  onRefresh={async (q = '') => {
+                    setContactsLoading(true);
+                    setContactsError(null);
+                    await controllerRef.current?.requestContacts(q);
+                    window.setTimeout(() => setContactsLoading(false), 8000);
+                  }}
+                  onSendSmsToContact={(phone, name) => {
+                    setSmsComposeTarget({ phone, name, nonce: Date.now() });
+                    setCommsSubTab('sms');
+                  }}
+                />
+              )}
+            </div>
           )}
 
           {/* TAB 5: MÉDIAS (PHOTOS + CAMÉRA EN DIRECT) */}

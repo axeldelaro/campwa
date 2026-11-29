@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Clock,
   DownloadCloud,
+  Eraser,
   ExternalLink,
   Eye,
   EyeOff,
   Lock,
+  MessageSquareText,
   PauseCircle,
   Pin,
   PinOff,
@@ -43,12 +46,14 @@ interface SystemCommandCardProps {
     message?: string
   ) => Promise<void>;
   onMdmForceStopApp?: (packageName: string) => Promise<void>;
+  onMdmClearAppData?: (packageName: string) => Promise<void>;
   onMdmSetKioskApp?: (packageName: string) => Promise<void>;
   onMdmSetOtaPolicy?: (autoOtaEnabled: boolean, forceRebootOnUpdate: boolean) => Promise<void>;
   onMdmCheckUpdate?: () => Promise<void>;
   onMdmForceUpdate?: (forceReinstall?: boolean) => Promise<void>;
   onMdmSetRestriction?: (target: MdmRestrictionTarget, enabled: boolean) => Promise<void>;
   onMdmSetScreenTimeout?: (timeoutSec: number) => Promise<void>;
+  onMdmSetLockMessage?: (lockMessage: string) => Promise<void>;
   onMdmLockNow?: () => Promise<void>;
   onMdmReboot?: () => Promise<void>;
   onMdmHardenAll?: () => Promise<void>;
@@ -63,6 +68,8 @@ const TIMEOUT_OPTIONS: Array<{ sec: number; label: string }> = [
   { sec: 300, label: '5m' },
 ];
 
+const LATEST_APK_URL = 'https://github.com/axeldelaro/campwa/releases/latest/download/SentinelCam.apk';
+
 export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
   data,
   loading,
@@ -75,12 +82,14 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
   onMdmSetAppHidden,
   onMdmSetAppSuspended,
   onMdmForceStopApp,
+  onMdmClearAppData,
   onMdmSetKioskApp,
   onMdmSetOtaPolicy,
   onMdmCheckUpdate,
   onMdmForceUpdate,
   onMdmSetRestriction,
   onMdmSetScreenTimeout,
+  onMdmSetLockMessage,
   onMdmLockNow,
   onMdmReboot,
   onMdmHardenAll,
@@ -91,6 +100,7 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
   const [appFilter, setAppFilter] = useState('');
   const [onlyFilter, setOnlyFilter] = useState<'all' | 'suspended' | 'hidden' | 'sideloaded'>('all');
   const [suspendMsg, setSuspendMsg] = useState('');
+  const [lockMsgInput, setLockMsgInput] = useState('Appareil géré par l’administrateur');
   const [confirmReboot, setConfirmReboot] = useState(false);
   const [otaBusy, setOtaBusy] = useState(false);
 
@@ -99,6 +109,12 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
       setSuspendMsg(data.mdmSuspendMessage);
     }
   }, [data?.mdmSuspendMessage]);
+
+  useEffect(() => {
+    if (data?.mdmLockScreenMessage !== undefined) {
+      setLockMsgInput(data.mdmLockScreenMessage || 'Appareil géré par l’administrateur');
+    }
+  }, [data?.mdmLockScreenMessage]);
 
   useEffect(() => {
     if (!data && !loading) {
@@ -118,6 +134,7 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
   const apps = data.installedApps ?? [];
   const isMdm = Boolean(data.mdmDeviceOwner);
   const ota = data.otaStatus;
+  const isLegacyApkWithoutOta = !ota;
   const kioskPkg = data.mdmKioskPackage || '';
   const otaInProgress =
     ota && ['checking', 'downloading', 'verifying', 'installing'].includes(ota.otaState);
@@ -153,6 +170,9 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
         { key: 'factory_reset', label: 'Bloquer réinitialisation usine', active: Boolean(data.mdmBlockFactoryReset) },
         { key: 'usb_debug', label: 'Bloquer USB / ADB / transfert PC', active: Boolean(data.mdmBlockUsbDebug) },
         { key: 'date_time', label: 'Verrouiller date & heure réseau', active: Boolean(data.mdmLockDateTime) },
+        { key: 'block_modify_accounts', label: 'Verrouiller ajout/suppression de comptes', active: Boolean(data.mdmBlockModifyAccounts) },
+        { key: 'block_config_credentials', label: 'Verrouiller certificats & identifiants', active: Boolean(data.mdmBlockConfigCredentials) },
+        { key: 'block_network_reset', label: 'Bloquer réinitialisation réseau', active: Boolean(data.mdmBlockNetworkReset) },
       ],
     },
     {
@@ -164,26 +184,49 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
         { key: 'airplane_mode', label: 'Bloquer Mode Avion', active: Boolean(data.mdmBlockAirplaneMode) },
         { key: 'block_wifi', label: 'Verrouiller réglages Wi-Fi', active: Boolean(data.mdmBlockWifi) },
         { key: 'tethering', label: 'Bloquer partage de connexion', active: Boolean(data.mdmBlockTethering) },
+        { key: 'block_config_mobile', label: 'Verrouiller réseaux mobiles (SIM / APN)', active: Boolean(data.mdmBlockConfigMobile) },
+        { key: 'block_data_roaming', label: 'Bloquer itinérance données (roaming)', active: Boolean(data.mdmBlockDataRoaming) },
         { key: 'block_bluetooth', label: 'Désactiver Bluetooth', active: Boolean(data.mdmBlockBluetooth) },
+        { key: 'block_nfc', label: 'Bloquer partage NFC', active: Boolean(data.mdmBlockNfc) },
         { key: 'block_sms', label: 'Bloquer SMS', active: Boolean(data.mdmBlockSms) },
         { key: 'block_calls', label: 'Bloquer appels sortants', active: Boolean(data.mdmBlockCalls) },
       ],
     },
     {
       id: 'hw',
-      title: 'Matériel & Système',
+      title: 'Matériel, Caméra, Audio & Écran',
       items: [
+        { key: 'camera', label: 'Désactiver caméra système (MDM)', active: Boolean(data.mdmDisableCamera) },
         { key: 'status_bar', label: 'Désactiver barre d’état & tuiles', active: Boolean(data.mdmDisableStatusBar) },
         { key: 'screenshots', label: 'Bloquer captures d’écran', active: Boolean(data.mdmBlockScreenshots) },
-        { key: 'camera', label: 'Couper caméra système', active: Boolean(data.mdmDisableCamera) },
         { key: 'mute_mic', label: 'Couper micro système', active: Boolean(data.mdmMuteMic) },
+        { key: 'mute_master_volume', label: 'Muet global forcé (tout audio coupé)', active: Boolean(data.mdmMuteMasterVolume) },
         { key: 'block_volume', label: 'Verrouiller boutons volume', active: Boolean(data.mdmBlockVolume) },
-        { key: 'location', label: 'Verrouiller localisation GPS', active: Boolean(data.mdmLockLocation) },
+        { key: 'lock_keyguard_camera', label: 'Bloquer caméra & notifs écran verrouillé', active: Boolean(data.mdmLockKeyguardCamera) },
+        { key: 'disable_keyguard', label: 'Désactiver écran de verrouillage (si sans PIN)', active: Boolean(data.mdmDisableKeyguard) },
+        { key: 'keep_screen_on_plugged', label: 'Garder écran allumé en charge', active: Boolean(data.mdmKeepScreenOnPlugged) },
+        { key: 'block_config_brightness', label: 'Verrouiller réglage luminosité', active: Boolean(data.mdmBlockConfigBrightness) },
+        { key: 'block_config_screen_timeout', label: 'Verrouiller délai mise en veille', active: Boolean(data.mdmBlockConfigScreenTimeout) },
+        { key: 'block_ambient_display', label: 'Désactiver écran Always-On / ambiant', active: Boolean(data.mdmBlockAmbientDisplay) },
         { key: 'wallpaper', label: 'Verrouiller fond d’écran', active: Boolean(data.mdmLockWallpaper) },
         { key: 'usb_media', label: 'Bloquer USB OTG / SD & Partage BT', active: Boolean(data.mdmBlockUsbMedia) },
       ],
     },
+    {
+      id: 'priv',
+      title: 'Confidentialité & Système',
+      items: [
+        { key: 'location', label: 'Verrouiller réglages GPS / Localisation', active: Boolean(data.mdmLockLocation) },
+        { key: 'block_share_location', label: 'Bloquer partage position aux applis tierces', active: Boolean(data.mdmBlockShareLocation) },
+        { key: 'block_autofill', label: 'Désactiver saisie automatique (Autofill)', active: Boolean(data.mdmBlockAutofill) },
+        { key: 'block_create_windows', label: 'Bloquer fenêtres flottantes & bulles', active: Boolean(data.mdmBlockCreateWindows) },
+        { key: 'block_print', label: 'Bloquer impression', active: Boolean(data.mdmBlockPrint) },
+        { key: 'block_content_capture', label: 'Bloquer capture intelligente contenu', active: Boolean(data.mdmBlockContentCapture) },
+      ],
+    },
   ];
+
+  const totalPolicies = mdmGroups.reduce((acc, g) => acc + g.items.length, 0);
 
   return (
     <div className="space-y-3.5">
@@ -222,7 +265,7 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
 
         {!isMdm && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
-            Enrôlez l’appareil par <strong>QR Appareil Géré</strong> pour activer les 25 politiques MDM, le mode Kiosque et les mises à jour auto.
+            Enrôlez l’appareil par <strong>QR Appareil Géré</strong> pour activer les {totalPolicies} politiques MDM, le mode Kiosque et les mises à jour auto.
           </div>
         )}
 
@@ -301,10 +344,14 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
               </div>
               <div>
                 <div className="text-sm font-semibold text-gray-900 dark:text-white">
-                  Mises à jour MDM
+                  Mises à jour à distance (MDM)
                 </div>
                 <div className="sc-tabular mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
-                  <span>v{ota?.installedVersionName || '30.0.0'}</span>
+                  <span>
+                    {isLegacyApkWithoutOta
+                      ? 'Ancienne version (< v29)'
+                      : `v${ota.installedVersionName} (code ${ota.installedVersionCode})`}
+                  </span>
                   {ota?.latestReleaseTag && (
                     <span
                       className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
@@ -321,12 +368,37 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
             </div>
           </div>
 
+          {isLegacyApkWithoutOta && (
+            <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <strong>Ancienne version détectée sur l’appareil</strong> : cette version ne contient
+                  pas encore le moteur de mise à jour silencieuse OTA. Installez l’APK AdminHub v31 une
+                  seule fois sur l’appareil, puis toutes les futures mises à jour se feront à distance
+                  et automatiquement au redémarrage.
+                </div>
+              </div>
+              <a
+                href={LATEST_APK_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white sc-solid-white hover:bg-amber-700"
+              >
+                <DownloadCloud className="h-3.5 w-3.5" />
+                Télécharger l’APK v31
+              </a>
+            </div>
+          )}
+
           {ota?.otaMessage && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-gray-600 dark:text-gray-300">
-                <span>{ota.otaMessage}</span>
+              <div className="flex items-center justify-between gap-2 text-xs text-gray-600 dark:text-gray-300">
+                <span className="leading-snug">{ota.otaMessage}</span>
                 {otaInProgress && (
-                  <span className="sc-tabular font-mono font-semibold">{ota.otaProgressPct}%</span>
+                  <span className="sc-tabular shrink-0 font-mono font-semibold">
+                    {ota.otaProgressPct}%
+                  </span>
                 )}
               </div>
               {otaInProgress && (
@@ -365,7 +437,7 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
                 onClick={async () => {
                   setOtaBusy(true);
                   try {
-                    await onMdmForceUpdate(false);
+                    await onMdmForceUpdate(true);
                   } finally {
                     setOtaBusy(false);
                   }
@@ -392,10 +464,10 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
           >
             <div>
               <div className="text-xs font-medium text-gray-900 dark:text-white">
-                Mise à jour auto au démarrage
+                Mise à jour auto au redémarrage
               </div>
               <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                Installe silencieusement chaque nouvelle version
+                Vérifie et installe silencieusement chaque nouvelle version dès le boot
               </div>
             </div>
             <span
@@ -437,7 +509,7 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
         </div>
       </div>
 
-      {/* ==================== CARD 3: 25 MDM RESTRICTIONS IN 3 CLEAN ACCORDIONS ==================== */}
+      {/* ==================== CARD 3: 43 OFFICIAL MDM RESTRICTIONS IN 4 CLEAN ACCORDIONS ==================== */}
       <div className="space-y-2.5">
         {mdmGroups.map((group) => {
           const isOpen = openSection === group.id;
@@ -515,6 +587,37 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {group.id === 'priv' && isMdm && onMdmSetLockMessage && (
+                    <div className="space-y-2 p-4">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-300">
+                        <MessageSquareText className="h-3.5 w-3.5 text-gray-400" />
+                        <span>Mention sur l’écran de verrouillage (MDM)</span>
+                      </div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void onMdmSetLockMessage(lockMsgInput);
+                        }}
+                        className="flex gap-2"
+                      >
+                        <input
+                          type="text"
+                          maxLength={140}
+                          value={lockMsgInput}
+                          onChange={(e) => setLockMsgInput(e.target.value)}
+                          placeholder="Appareil géré par l’administrateur"
+                          className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                        />
+                        <button
+                          type="submit"
+                          className="shrink-0 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white sc-solid-white dark:bg-blue-600"
+                        >
+                          Appliquer
+                        </button>
+                      </form>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -536,7 +639,7 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
                 Applications MDM ({apps.length})
               </div>
               <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                Suspendre, masquer, Kiosque, forcer arrêt, désinstaller
+                Suspendre, masquer, Kiosque, fermer, effacer données, supprimer
               </div>
             </div>
           </div>
@@ -703,6 +806,16 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
                           Fermer
                         </button>
                       )}
+                      {isMdm && onMdmClearAppData && !app.isSystem && !app.mdmHidden && (
+                        <button
+                          type="button"
+                          onClick={() => void onMdmClearAppData(app.packageName)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-medium text-gray-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                        >
+                          <Eraser className="h-3 w-3 text-slate-500" />
+                          Effacer données
+                        </button>
+                      )}
                       {app.hasLauncher && !app.mdmHidden && (
                         <button
                           type="button"
@@ -799,20 +912,14 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
                   type="range"
                   min={0}
                   max={100}
-                  step={5}
-                  defaultValue={v.value}
-                  onMouseUp={(e) =>
-                    void onSetVolume(v.key, parseInt((e.target as HTMLInputElement).value, 10))
-                  }
-                  onTouchEnd={(e) =>
-                    void onSetVolume(v.key, parseInt((e.target as HTMLInputElement).value, 10))
-                  }
-                  className="w-full accent-blue-600"
+                  value={v.value}
+                  onChange={(e) => void onSetVolume(v.key, Number(e.target.value))}
+                  className="h-1.5 w-full accent-blue-600"
                 />
               </div>
             ))}
 
-            <div className="space-y-1">
+            <div className="space-y-1 border-t border-gray-100 pt-3 dark:border-white/[0.06]">
               <div className="flex justify-between text-xs">
                 <span className="inline-flex items-center gap-1.5 text-gray-700 dark:text-gray-300">
                   <Sun className="h-3.5 w-3.5 text-amber-500" />
@@ -822,17 +929,11 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
               </div>
               <input
                 type="range"
-                min={10}
+                min={5}
                 max={100}
-                step={5}
-                defaultValue={data.brightnessPct}
-                onMouseUp={(e) =>
-                  void onSetBrightness(parseInt((e.target as HTMLInputElement).value, 10))
-                }
-                onTouchEnd={(e) =>
-                  void onSetBrightness(parseInt((e.target as HTMLInputElement).value, 10))
-                }
-                className="w-full accent-amber-500"
+                value={data.brightnessPct}
+                onChange={(e) => void onSetBrightness(Number(e.target.value))}
+                className="h-1.5 w-full accent-amber-500"
               />
             </div>
           </div>

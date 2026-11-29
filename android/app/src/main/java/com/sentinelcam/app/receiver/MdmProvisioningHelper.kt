@@ -48,7 +48,8 @@ object MdmProvisioningHelper {
         if (dpm != null && isDeviceOwner) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    dpm.setOrganizationName(admin, "Contrôle Parental SentinelCam")
+                    dpm.setOrganizationName(admin, "l’administrateur")
+                    dpm.setDeviceOwnerLockScreenInfo(admin, "Appareil géré par l’administrateur")
                 }
             } catch (_: Throwable) {
             }
@@ -150,9 +151,9 @@ object MdmProvisioningHelper {
                     "admin",
                     "Enrôlement Appareil Géré (MDM) terminé$labelInfo",
                     if (isDeviceOwner) {
-                        "Appareil enrôlé officiellement en mode Appareil entièrement géré (Device Owner) et associé au compte Parent."
+                        "Appareil enrôlé officiellement en mode Appareil entièrement géré (MDM) par l’administrateur."
                     } else {
-                        "Appareil pré-configuré par QR code et associé au compte Parent."
+                        "Appareil pré-configuré par QR code et associé au compte administrateur."
                     }
                 )
             } catch (_: Throwable) {

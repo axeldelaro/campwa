@@ -67,7 +67,7 @@ class SentinelDeviceAdminReceiver : DeviceAdminReceiver() {
                 prefs.appendSecurityEvent(
                     kind = "intruder",
                     title = "Tentative de désactivation Administrateur",
-                    detail = "Écran verrouillé automatiquement pour empêcher la désinstallation de SentinelCam."
+                    detail = "Écran verrouillé automatiquement pour protéger AdminHub."
                 )
                 CameraForegroundService.reportAdminPinIntrusion(context, 1, "Droits administrateur")
                 try {
@@ -83,7 +83,7 @@ class SentinelDeviceAdminReceiver : DeviceAdminReceiver() {
             }
         } catch (_: Throwable) {
         }
-        return "La désactivation de la protection administrateur est réservée au Parent (code administrateur requis)."
+        return "La désactivation de la protection administrateur est réservée à l’administrateur (code administrateur requis)."
     }
 
     override fun onDisabled(context: Context, intent: Intent) {

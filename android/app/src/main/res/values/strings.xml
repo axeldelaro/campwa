@@ -1,9 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">SentinelCam</string>
-    <string name="title_activity_main">SentinelCam</string>
+    <string name="app_name">AdminHub</string>
+    <string name="title_activity_main">AdminHub</string>
     <string name="package_name">com.sentinelcam.app</string>
     <string name="custom_url_scheme">com.sentinelcam.app</string>
-    <string name="device_admin_description">Protège le service en arrière-plan contre l’arrêt ou la désinstallation sans code administrateur (type contrôle parental).</string>
-    <string name="accessibility_service_description">Active automatiquement en arrière-plan le flou de protection IA et les captures de sécurité sans demande répétée à l’enfant. Se désactive automatiquement si l’appareil est délié.</string>
+    <string name="device_admin_description">Protège cet appareil géré par l’administrateur contre l’arrêt ou la désinstallation sans code administrateur.</string>
+    <string name="accessibility_service_description">Applique les règles d’administration et de sécurité définies par l’administrateur. Se désactive automatiquement lorsque l’appareil n’est plus géré.</string>
 </resources>

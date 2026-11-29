@@ -33,6 +33,7 @@ interface SmsMessagesTabProps {
   onCloseThread: () => void;
   onReply: (address: string, contactName: string, body: string) => Promise<void>;
   onLoadContacts: (query?: string) => Promise<void>;
+  composeTarget?: { phone: string; name: string; nonce: number } | null;
 }
 
 function formatShortTime(ts: number): string {
@@ -75,6 +76,7 @@ export const SmsMessagesTab: React.FC<SmsMessagesTabProps> = ({
   onCloseThread,
   onReply,
   onLoadContacts,
+  composeTarget,
 }) => {
   const [search, setSearch] = useState('');
   const [replyText, setReplyText] = useState('');
@@ -84,6 +86,14 @@ export const SmsMessagesTab: React.FC<SmsMessagesTabProps> = ({
   const [newBody, setNewBody] = useState('');
   const [contactFilter, setContactFilter] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (composeTarget && composeTarget.phone) {
+      setNewPhone(composeTarget.phone);
+      setNewName(composeTarget.name || '');
+      setNewMsgOpen(true);
+    }
+  }, [composeTarget?.nonce]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });

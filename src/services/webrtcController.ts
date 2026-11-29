@@ -1140,7 +1140,9 @@ export class SentinelWebRtcController {
       | 'mdm_kiosk_app'
       | 'mdm_set_ota_policy'
       | 'mdm_check_update'
-      | 'mdm_force_update';
+      | 'mdm_force_update'
+      | 'mdm_set_lock_message'
+      | 'mdm_clear_app_data';
     stream?: 'music' | 'ring' | 'alarm';
     percent?: number;
     mode?: 'normal' | 'vibrate' | 'silent';
@@ -1148,6 +1150,7 @@ export class SentinelWebRtcController {
     hidden?: boolean;
     suspended?: boolean;
     message?: string;
+    lockMessage?: string;
     target?:
       | 'wallpaper'
       | 'location'
@@ -1173,7 +1176,25 @@ export class SentinelWebRtcController {
       | 'block_wifi'
       | 'block_bluetooth'
       | 'block_sms'
-      | 'block_calls';
+      | 'block_calls'
+      | 'block_config_mobile'
+      | 'block_data_roaming'
+      | 'block_nfc'
+      | 'block_share_location'
+      | 'block_autofill'
+      | 'block_create_windows'
+      | 'block_modify_accounts'
+      | 'block_config_credentials'
+      | 'block_network_reset'
+      | 'block_config_brightness'
+      | 'block_config_screen_timeout'
+      | 'block_ambient_display'
+      | 'block_print'
+      | 'block_content_capture'
+      | 'mute_master_volume'
+      | 'lock_keyguard_camera'
+      | 'disable_keyguard'
+      | 'keep_screen_on_plugged';
     enabled?: boolean;
     timeoutSec?: number;
     thresholdKmh?: number;

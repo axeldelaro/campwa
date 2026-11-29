@@ -139,7 +139,7 @@ export const SimpleLocationView: React.FC<SimpleLocationViewProps> = ({
 
         {!canViewLocation && (
           <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
-            La permission Localisation doit être accordée sur le téléphone enfant.
+            La permission Localisation doit être accordée sur l’appareil géré.
           </div>
         )}
 
