@@ -1,14 +1,14 @@
 {
-  "name": "SentinelCam — Centre de Contrôle E2EE",
-  "short_name": "SentinelCam",
-  "description": "Poste de contrôle WebRTC à la demande et portail Android sécurisé de bout en bout.",
+  "name": "AdminHub — Console Administrateur",
+  "short_name": "AdminHub",
+  "description": "Gestion et administration d’appareils mobiles.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#05080f",
-  "theme_color": "#05080f",
-  "categories": ["security", "utilities"],
+  "background_color": "#0f172a",
+  "theme_color": "#1e293b",
+  "categories": ["utilities"],
   "icons": [
     {
       "src": "./icon.svg",
