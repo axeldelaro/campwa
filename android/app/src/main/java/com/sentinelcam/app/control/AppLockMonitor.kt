@@ -164,7 +164,8 @@ class AppLockMonitor(
                 scStore.getWeeklySchedules().isNotEmpty()
             )
 
-        if (!lostEnabled && !mandatoryPending && !antiBypass && pausedUntil == 0L && !curfewConfigured &&
+        if (!lostEnabled && !mandatoryPending && !antiBypass && !(!a11yActive && prefs.surgicalSettingsPinEnabled) &&
+            pausedUntil == 0L && !curfewConfigured &&
             schoolUntil == 0L && reelsCooldownUntil == 0L && globalCapMin == 0 && blockedCats.isEmpty() &&
             rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !drivingActive && !scHasAnyWork
         ) {
@@ -226,20 +227,28 @@ class AppLockMonitor(
         val surgicalSettingsHandledByA11y = a11yActive && prefs.surgicalSettingsPinEnabled
 
         for (fgPkg in candidates) {
-            // 1. Anti-Bypass: Play Store / App Markets are ALWAYS blocked when antiBypass is ON!
-            // Android Settings is deferred to Surgical Settings PIN when Accessibility is active.
+            // 1. Clean Separation:
+            //    - Play Store / App Markets are ONLY blocked when the Parent explicitly turned ON `blockSettingsAndStore`!
+            //    - Android Settings is guarded surgically by Accessibility when active, or by AppLockMonitor fallback if Accessibility is off.
             val pkgLower = fgPkg.lowercase(Locale.US)
             val isAppStore = pkgLower == "com.android.vending" ||
                 pkgLower.contains("galaxyapps") ||
                 pkgLower.contains("appmarket") ||
                 pkgLower.contains("xiaomi.market") ||
                 pkgLower.contains("heytap.market")
-            if (antiBypass &&
-                prefs.settingsUnlockUntilMs <= now &&
+            val shouldBlockPlayStore = isAppStore && antiBypass && prefs.settingsUnlockUntilMs <= now
+            val shouldBlockSettingsFallback = !isAppStore &&
                 ScreenTimeHelper.isSettingsOrStorePackage(fgPkg) &&
-                (isAppStore || !surgicalSettingsHandledByA11y)
-            ) {
-                logBlockedOnce(fgPkg, "bypass", "Accès bloqué (Anti-contournement)", fgPkg)
+                !surgicalSettingsHandledByA11y &&
+                (antiBypass || prefs.surgicalSettingsPinEnabled) &&
+                prefs.settingsUnlockUntilMs <= now
+            if (shouldBlockPlayStore || shouldBlockSettingsFallback) {
+                logBlockedOnce(
+                    fgPkg,
+                    "bypass",
+                    if (isAppStore) "Play Store verrouillé par le Parent" else "Paramètres protégés",
+                    fgPkg
+                )
                 launchShield(
                     mode = AppBlockActivity.MODE_BYPASS,
                     pkg = fgPkg,
@@ -609,6 +618,7 @@ class AppLockMonitor(
         val hasWork = prefs.lostModeEnabled ||
             prefs.isMandatoryMessagePending() ||
             prefs.blockSettingsAndStore ||
+            prefs.surgicalSettingsPinEnabled ||
             prefs.screenPausedUntilMs > now ||
             prefs.curfewEnabled ||
             prefs.schoolModeUntilMs > now ||

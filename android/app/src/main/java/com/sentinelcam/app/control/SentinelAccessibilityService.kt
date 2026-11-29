@@ -451,7 +451,7 @@ class SentinelAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (hitsSentinelClick || ((prefs.blockSettingsAndStore || selfControlLocked) && hitsDestructiveClick)) {
+        if (hitsSentinelClick || ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && hitsDestructiveClick)) {
             val label = if (hitsSentinelClick) "SentinelCam (Paramètres)" else "Réglage système protégé"
             if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, label, now)
             else ejectAndRequirePin(prefs, pkg, label, now)
@@ -477,12 +477,23 @@ class SentinelAccessibilityService : AccessibilityService() {
                 try {
                     val wPkg = root.packageName?.toString()?.trim().orEmpty()
                     val lower = wPkg.lowercase(Locale.US)
-                    if (isSettingsOrInstaller(lower) || isAppStorePkg(lower)) {
+                    if (isAppStorePkg(lower)) {
+                        // Play Store multi-window guard: ONLY protect SentinelCam's own Uninstall button!
+                        // Never interfere with other apps in Play Store when Play Store is unlocked by Parent.
+                        val txt = collectCompactTextFromRoot(root, maxNodes = 36)
+                        val targetsSentinel = txt.contains("sentinelcam") || txt.contains("com.sentinelcam")
+                        val hasDestructive = SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }
+                        if (targetsSentinel && hasDestructive) {
+                            if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, wPkg, "Play Store (SentinelCam)", now)
+                            else ejectAndRequirePin(prefs, wPkg, "Protection Play Store (SentinelCam)", now)
+                            return
+                        }
+                    } else if (isSettingsOrInstaller(lower)) {
                         val txt = collectCompactTextFromRoot(root, maxNodes = 36)
                         val targetsSentinel = txt.contains("sentinelcam") || txt.contains("com.sentinelcam")
                         val hitsCritical = CRITICAL_ACTION_BODY_TERMS.any { txt.contains(it) } ||
                             SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }
-                        if (targetsSentinel || ((prefs.blockSettingsAndStore || selfControlLocked) && hitsCritical)) {
+                        if (targetsSentinel || ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && hitsCritical)) {
                             if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, wPkg, "Fenêtre protégée ($wPkg)", now)
                             else ejectAndRequirePin(prefs, wPkg, "Protection multi-fenêtre", now)
                             return
@@ -583,7 +594,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                                 (selfControlLocked && SELF_CONTROL_HEADER_TERMS.any { headerText.contains(it) })
                             )
                         val hitsDangerousAction = CRITICAL_ACTION_BODY_TERMS.any { screenText.contains(it) }
-                        val shouldShieldGeneric = prefs.blockSettingsAndStore || selfControlLocked
+                        val shouldShieldGeneric = prefs.surgicalSettingsPinEnabled || selfControlLocked
 
                         if (shouldShieldGeneric && (hitsClass || hitsHeader || hitsDangerousAction)) {
                             val label = "Réglage système protégé"

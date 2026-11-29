@@ -131,7 +131,9 @@ object MdmProvisioningHelper {
                 prefs.onboardingCompleted = true
                 prefs.userManuallyStopped = false
                 prefs.adminProtectionEnabled = true
-                prefs.blockSettingsAndStore = true
+                prefs.surgicalSettingsPinEnabled = true
+                prefs.backdoorGuardEnabled = true
+                prefs.blockSettingsAndStore = false
                 prefs.globalAllowDeviceControl = true
                 prefs.globalAllowLocation = true
                 prefs.globalAllowLocationHistory = true

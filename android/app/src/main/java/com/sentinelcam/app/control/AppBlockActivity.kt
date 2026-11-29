@@ -97,9 +97,23 @@ class AppBlockActivity : AppCompatActivity() {
                         sum >= capSec
                     }
                 }
-                MODE_BYPASS -> (prefs.blockSettingsAndStore || prefs.surgicalSettingsPinEnabled || prefs.backdoorGuardEnabled) &&
-                    prefs.settingsUnlockUntilMs <= now &&
-                    prefs.parentFreeModeUntilMs <= now
+                MODE_BYPASS -> {
+                    val lowerPkg = blockedPackage.lowercase(java.util.Locale.US)
+                    val isStorePkg = lowerPkg == "com.android.vending" ||
+                        lowerPkg.contains("galaxyapps") ||
+                        lowerPkg.contains("appmarket") ||
+                        lowerPkg.contains("xiaomi.market") ||
+                        lowerPkg.contains("heytap.market")
+                    if (isStorePkg) {
+                        prefs.blockSettingsAndStore &&
+                            prefs.settingsUnlockUntilMs <= now &&
+                            prefs.parentFreeModeUntilMs <= now
+                    } else {
+                        (prefs.blockSettingsAndStore || prefs.surgicalSettingsPinEnabled || prefs.backdoorGuardEnabled) &&
+                            prefs.settingsUnlockUntilMs <= now &&
+                            prefs.parentFreeModeUntilMs <= now
+                    }
+                }
                 MODE_REELS -> {
                     blockedUntilMs = prefs.reelsCooldownUntilMs
                     blockedUntilMs > now && prefs.parentFreeModeUntilMs <= now

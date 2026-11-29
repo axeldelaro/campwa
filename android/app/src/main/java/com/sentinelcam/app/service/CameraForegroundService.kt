@@ -1306,7 +1306,9 @@ class CameraForegroundService : Service() {
                     prefs.onboardingCompleted = true
                     prefs.userManuallyStopped = false
                     prefs.adminProtectionEnabled = true
-                    prefs.blockSettingsAndStore = true
+                    prefs.surgicalSettingsPinEnabled = true
+                    prefs.backdoorGuardEnabled = true
+                    prefs.blockSettingsAndStore = false
                     prefs.globalAllowDeviceControl = true
                     prefs.globalAllowLocation = true
                     prefs.globalAllowLocationHistory = true
@@ -1850,6 +1852,16 @@ class CameraForegroundService : Service() {
                             prefs.appendLog("security", "Application verrouillée : $appName ($durationMin min)")
                         } else {
                             prefs.removeAppLockRule(pkg)
+                            val lowerPkg = pkg.lowercase(java.util.Locale.US)
+                            if (lowerPkg == "com.android.vending" ||
+                                lowerPkg.contains("galaxyapps") ||
+                                lowerPkg.contains("appmarket") ||
+                                lowerPkg.contains("xiaomi.market") ||
+                                lowerPkg.contains("heytap.market")
+                            ) {
+                                // Never keep Play Store locked via Anti-Bypass when Parent explicitly unlocks it!
+                                prefs.blockSettingsAndStore = false
+                            }
                             prefs.appendLog("security", "Application débloquée : $appName")
                         }
                         appLockMonitor?.refreshSchedule()

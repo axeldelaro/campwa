@@ -675,7 +675,7 @@ class SmartLocationTracker(
 
         val now = System.currentTimeMillis()
         val cached = store.getLatestPoint()
-        if (cached != null && (now - cached.timestamp) < 45_000L && cached.accuracyMeters <= 40f) {
+        if (cached != null && (now - cached.timestamp) < 5_000L && cached.accuracyMeters <= 35f) {
             onComplete(cached, null)
             return
         }

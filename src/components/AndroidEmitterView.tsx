@@ -23,8 +23,7 @@ import {
 } from 'lucide-react';
 import { normalizeFamilyKey, normalizePairingCode } from '../crypto/cryptoEngine';
 import { SentinelNative } from '../native/sentinelPlugin';
-import { GeofenceZonesCard, ParentalHomeTab, ParentalRulesTab } from './ControlPanelTab';
-import { DrivingScoreCard } from './DrivingScoreCard';
+import { ParentalHomeTab, ParentalRulesTab } from './ControlPanelTab';
 import { SelfControlHub } from './SelfControlHub';
 import { SystemCommandCard } from './SystemCommandCard';
 import type {
@@ -1339,33 +1338,6 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
               });
             }}
           />
-
-          <GeofenceZonesCard
-            screenTime={effectiveScreenTime}
-            locationData={null}
-            onSaveGeofence={(opts) =>
-              sendChangeRequest(
-                'change:geofence',
-                opts.delete ? 'Supprimer une zone de sécurité' : `Modifier la zone « ${opts.name || 'GPS'} »`
-              )
-            }
-            onRequestLocation={async () => {
-              void refreshLocalDashboard(true);
-            }}
-          />
-
-          {effectiveScreenTime.drivingReport && (
-            <DrivingScoreCard
-              data={effectiveScreenTime.drivingReport}
-              loading={localLoading}
-              days={7}
-              onChangeDays={async () => {
-                await refreshLocalDashboard(true);
-              }}
-              onRefresh={() => refreshLocalDashboard(true)}
-              onFocusEvent={() => {}}
-            />
-          )}
 
           <SystemCommandCard
             data={effectiveScreenTime.systemStatus ?? null}
