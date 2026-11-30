@@ -26,6 +26,7 @@ import {
   Video,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { normalizePairingCode } from '../crypto/cryptoEngine';
 import { removePairedDevice } from '../services/deviceVault';
@@ -243,7 +244,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         if (t.accessRole) {
           setAccessGrant((prev) => ({
             role: t.accessRole ?? prev?.role ?? 'owner',
-            name: t.accessName ?? prev?.name ?? 'Parent',
+            name: t.accessName ?? prev?.name ?? 'Administrateur',
             expiresAt: t.accessExpiresAt !== undefined ? t.accessExpiresAt : (prev?.expiresAt ?? null),
             allowAudio: t.allowAudio ?? prev?.allowAudio ?? true,
             allowSwitchCamera: t.allowSwitchCamera ?? prev?.allowSwitchCamera ?? true,
@@ -378,9 +379,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             lock_screen: 'Écran éteint.',
             clear_locks: 'Toutes les applis ont été débloquées.',
             set_admin_pin: 'Code PIN mis à jour.',
-            curfew: 'Couvre-feu enregistré.',
             app_quota: 'Quota enregistré.',
-            school_mode: 'Mode École mis à jour.',
             anti_bypass: 'Réglage Play Store mis à jour.',
             time_request: 'Réponse envoyée.',
             flash_screen: res.error || 'Affiché sur l’écran.',
@@ -1034,7 +1033,28 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         </aside>
 
         {/* Active Screen */}
-        <div className="min-w-0">
+        <div className="min-w-0 space-y-4">
+          {/* Global Command Feedback Toast (visible on Contrôle, MDM & DNS, Position, Comms, Médias!) */}
+          {controlFeedback && (
+            <div
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs shadow-sm ${
+                controlFeedback.ok
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
+                  : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'
+              }`}
+            >
+              <span>{controlFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setControlFeedback(null)}
+                className="shrink-0 opacity-70 hover:opacity-100"
+                aria-label="Fermer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* TAB 1: CONTRÔLE */}
           {viewerTab === 'home' && (
             <MobileHomeView
@@ -1044,7 +1064,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               screenTimeLoading={screenTimeLoading}
               nowMs={nowMs}
               offlineQueueCount={offlineQueueCount}
-              feedback={controlFeedback}
+              feedback={null}
               onDismissFeedback={() => setControlFeedback(null)}
               onRefresh={handleFetchScreenTime}
               onSelectMode={async (mode) => {

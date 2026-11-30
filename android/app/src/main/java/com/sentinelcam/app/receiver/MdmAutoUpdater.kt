@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.UserManager
 import com.sentinelcam.app.service.CameraForegroundService
 import com.sentinelcam.app.storage.PortalPreferences
 import okhttp3.OkHttpClient
@@ -44,6 +45,8 @@ object MdmAutoUpdater {
     private const val KEY_OTA_STATE = "ota_state"
     private const val KEY_OTA_MESSAGE = "ota_message"
     private const val KEY_OTA_PROGRESS = "ota_progress_pct"
+    private const val KEY_OTA_RESTORE_INSTALL_APPS = "ota_restore_disallow_install_apps"
+    private const val KEY_OTA_RESTORE_UNKNOWN_SRC = "ota_restore_disallow_unknown_src"
 
     const val ACTION_OTA_INSTALL_RESULT = "com.sentinelcam.app.action.MDM_OTA_INSTALL_RESULT"
     private const val RELEASES_API_URL = "https://api.github.com/repos/axeldelaro/campwa/releases/latest"
@@ -51,6 +54,7 @@ object MdmAutoUpdater {
 
     private val inFlight = AtomicBoolean(false)
     private val bootCheckScheduled = AtomicBoolean(false)
+    private val bootCheckSucceededThisBoot = AtomicBoolean(false)
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -105,7 +109,7 @@ object MdmAutoUpdater {
     fun getInstalledVersionInfo(context: Context): Pair<String, Long> {
         return try {
             val pi = context.applicationContext.packageManager.getPackageInfo(context.applicationContext.packageName, 0)
-            val vName = pi.versionName ?: "31.0.0"
+            val vName = pi.versionName ?: "32.0.0"
             val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pi.longVersionCode
             } else {
@@ -114,7 +118,7 @@ object MdmAutoUpdater {
             }
             Pair(vName, vCode)
         } catch (_: Throwable) {
-            Pair("31.0.0", 35L)
+            Pair("32.0.0", 36L)
         }
     }
 
@@ -195,6 +199,7 @@ object MdmAutoUpdater {
     fun scheduleBootCheckWithRetry(context: Context) {
         val appCtx = context.applicationContext
         if (!isDeviceOwner(appCtx) || !isAutoOtaEnabled(appCtx)) return
+        if (bootCheckSucceededThisBoot.get()) return
         if (!bootCheckScheduled.compareAndSet(false, true)) return
 
         val handler = Handler(Looper.getMainLooper())
@@ -215,7 +220,10 @@ object MdmAutoUpdater {
                         installIfAvailable = true,
                         forceInstall = false
                     )
-                    if (!ok && tryNum < 3) {
+                    if (ok) {
+                        bootCheckSucceededThisBoot.set(true)
+                        bootCheckScheduled.set(false)
+                    } else if (tryNum < 3) {
                         attempt(tryNum + 1, 60_000L)
                     } else {
                         bootCheckScheduled.set(false)
@@ -227,6 +235,14 @@ object MdmAutoUpdater {
             }, delayMs)
         }
         attempt(1, 15_000L)
+    }
+
+    /** Called on ACTION_BOOT_COMPLETED / ACTION_USER_PRESENT if Direct Boot ran before Wi-Fi was ready. */
+    fun nudgeBootCheckIfPending(context: Context) {
+        val appCtx = context.applicationContext
+        if (bootCheckSucceededThisBoot.get()) return
+        if (!isDeviceOwner(appCtx) || !isAutoOtaEnabled(appCtx)) return
+        scheduleBootCheckWithRetry(appCtx)
     }
 
     fun scheduleCheckAsync(
@@ -282,7 +298,7 @@ object MdmAutoUpdater {
             setOtaProgress(appCtx, "checking", "Vérification de la dernière version…", 5, onProgress)
             val req = Request.Builder()
                 .url(RELEASES_API_URL)
-                .header("User-Agent", "AdminHub-MDM-OTA/31")
+                .header("User-Agent", "AdminHub-MDM-OTA/32")
                 .header("Accept", "application/vnd.github+json")
                 .build()
 
@@ -349,7 +365,7 @@ object MdmAutoUpdater {
 
             val dlReq = Request.Builder()
                 .url(apkDownloadUrl)
-                .header("User-Agent", "AdminHub-MDM-OTA/31")
+                .header("User-Agent", "AdminHub-MDM-OTA/32")
                 .build()
 
             httpClient.newCall(dlReq).execute().use { dlResp ->
@@ -453,8 +469,10 @@ object MdmAutoUpdater {
                 }
             )
 
+            temporarilyClearInstallBlocksForSelfUpdate(appCtx)
             val installedOk = installApkSilently(appCtx, apkFile)
             if (!installedOk) {
+                restoreInstallBlocksAfterSelfUpdate(appCtx)
                 prefs(appCtx).edit().putBoolean(KEY_PENDING_REBOOT, false).commit()
                 setOtaProgress(appCtx, "error", "Échec session PackageInstaller.", 0, onProgress)
                 return Pair(false, "Impossible de lancer l’installation MDM.")
@@ -518,8 +536,61 @@ object MdmAutoUpdater {
         }
     }
 
+    /**
+     * Temporarily clears DISALLOW_INSTALL_APPS / DISALLOW_INSTALL_UNKNOWN_SOURCES right before
+     * committing our own Device Owner OTA PackageInstaller session (prevents OEM STATUS_FAILURE_BLOCKED!),
+     * and persists flags in DeviceProtectedStorage so they are ALWAYS restored after install or error.
+     */
+    private fun temporarilyClearInstallBlocksForSelfUpdate(context: Context) {
+        try {
+            val dpm = context.applicationContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return
+            val admin = SentinelDeviceAdminReceiver.getComponentName(context)
+            if (!dpm.isDeviceOwnerApp(context.packageName)) return
+            val r = dpm.getUserRestrictions(admin)
+            val hadInstallBlock = r.getBoolean(UserManager.DISALLOW_INSTALL_APPS, false)
+            val hadUnknownBlock = r.getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, false)
+            if (hadInstallBlock || hadUnknownBlock) {
+                prefs(context).edit()
+                    .putBoolean(KEY_OTA_RESTORE_INSTALL_APPS, hadInstallBlock)
+                    .putBoolean(KEY_OTA_RESTORE_UNKNOWN_SRC, hadUnknownBlock)
+                    .commit()
+                if (hadInstallBlock) {
+                    try { dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS) } catch (_: Throwable) {}
+                }
+                if (hadUnknownBlock) {
+                    try { dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun restoreInstallBlocksAfterSelfUpdate(context: Context) {
+        try {
+            val sp = prefs(context)
+            val restoreInstall = sp.getBoolean(KEY_OTA_RESTORE_INSTALL_APPS, false)
+            val restoreUnknown = sp.getBoolean(KEY_OTA_RESTORE_UNKNOWN_SRC, false)
+            if (!restoreInstall && !restoreUnknown) return
+            sp.edit()
+                .putBoolean(KEY_OTA_RESTORE_INSTALL_APPS, false)
+                .putBoolean(KEY_OTA_RESTORE_UNKNOWN_SRC, false)
+                .commit()
+            val dpm = context.applicationContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return
+            val admin = SentinelDeviceAdminReceiver.getComponentName(context)
+            if (!dpm.isDeviceOwnerApp(context.packageName)) return
+            if (restoreInstall) {
+                try { dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS) } catch (_: Throwable) {}
+            }
+            if (restoreUnknown) {
+                try { dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     fun handlePostUpdateRebootIfPending(context: Context, source: String) {
         val appCtx = context.applicationContext
+        restoreInstallBlocksAfterSelfUpdate(appCtx)
         val sp = prefs(appCtx)
         val pendingReboot = sp.getBoolean(KEY_PENDING_REBOOT, false)
         val pendingTag = sp.getString(KEY_PENDING_TAG, "") ?: ""
@@ -575,16 +646,28 @@ object MdmAutoUpdater {
 
     fun onInstallResultReceived(context: Context, status: Int, message: String) {
         val appCtx = context.applicationContext
+        restoreInstallBlocksAfterSelfUpdate(appCtx)
         if (status == PackageInstaller.STATUS_SUCCESS) {
             handlePostUpdateRebootIfPending(appCtx, "installer")
         } else {
             prefs(appCtx).edit().putBoolean(KEY_PENDING_REBOOT, false).commit()
-            setOtaProgress(appCtx, "error", "Installation refusée ($status): $message", 0)
+            val reasonFr = when (status) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION ->
+                    "Confirmation utilisateur demandée par Android (MDM Device Owner requis pour mise à jour silencieuse)."
+                PackageInstaller.STATUS_FAILURE_BLOCKED ->
+                    "Installation bloquée par une restriction système ($message)."
+                PackageInstaller.STATUS_FAILURE_CONFLICT ->
+                    "Conflit de signature APK ($message)."
+                PackageInstaller.STATUS_FAILURE_STORAGE ->
+                    "Espace de stockage insuffisant sur l’appareil."
+                else -> "Installation refusée ($status): $message"
+            }
+            setOtaProgress(appCtx, "error", reasonFr, 0)
             try {
                 PortalPreferences(appCtx).appendSecurityEvent(
                     kind = "admin",
                     title = "Échec mise à jour MDM",
-                    detail = "Code $status : $message"
+                    detail = reasonFr
                 )
                 CameraForegroundService.notifySecurityEventExternal()
             } catch (_: Throwable) {

@@ -147,10 +147,60 @@ class PortalPreferences(context: Context) {
 
     /* ==================== V27 KIDSLOX MODE & HORS-MDM SUPER CONTROLS ==================== */
 
-    /** Kidslox-style 3-Mode Parent Free Mode (temporarily pauses locks/curfew/quotas when > now). */
+    /** Kidslox-style 3-Mode Free Mode & Logo+314 Timed Free Access (monotonic-clock hardened against date rollback). */
     var parentFreeModeUntilMs: Long
         get() = prefs.getLong(KEY_PARENT_FREE_UNTIL, 0L)
-        set(value) { prefs.edit().putLong(KEY_PARENT_FREE_UNTIL, value).commit() }
+        set(value) {
+            prefs.edit().putLong(KEY_PARENT_FREE_UNTIL, value).commit()
+            if (value <= 0L) {
+                prefs.edit()
+                    .putLong(KEY_PARENT_FREE_ANCHOR_WALL, 0L)
+                    .putLong(KEY_PARENT_FREE_ANCHOR_ELAPSED, 0L)
+                    .putLong(KEY_PARENT_FREE_DURATION_MS, 0L)
+                    .commit()
+            }
+        }
+
+    fun setTimedFreeMode(durationMinutes: Int, nowMs: Long = System.currentTimeMillis()): Long {
+        val durMs = durationMinutes.coerceIn(1, 1440).toLong() * 60_000L
+        val untilMs = nowMs + durMs
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        prefs.edit()
+            .putLong(KEY_PARENT_FREE_UNTIL, untilMs)
+            .putLong(KEY_PARENT_FREE_ANCHOR_WALL, nowMs)
+            .putLong(KEY_PARENT_FREE_ANCHOR_ELAPSED, elapsed)
+            .putLong(KEY_PARENT_FREE_DURATION_MS, durMs)
+            .commit()
+        return untilMs
+    }
+
+    fun clearTimedFreeMode() {
+        prefs.edit()
+            .putLong(KEY_PARENT_FREE_UNTIL, 0L)
+            .putLong(KEY_PARENT_FREE_ANCHOR_WALL, 0L)
+            .putLong(KEY_PARENT_FREE_ANCHOR_ELAPSED, 0L)
+            .putLong(KEY_PARENT_FREE_DURATION_MS, 0L)
+            .commit()
+    }
+
+    fun getEffectiveFreeModeUntilMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val wallUntil = prefs.getLong(KEY_PARENT_FREE_UNTIL, 0L)
+        if (wallUntil <= 0L) return 0L
+        val anchorElapsed = prefs.getLong(KEY_PARENT_FREE_ANCHOR_ELAPSED, 0L)
+        val durMs = prefs.getLong(KEY_PARENT_FREE_DURATION_MS, 0L)
+        if (anchorElapsed > 0L && durMs > 0L) {
+            val curElapsed = android.os.SystemClock.elapsedRealtime()
+            // Same boot session (monotonic clock did not reset): enforce exact elapsed duration even if system clock was rolled back!
+            if (curElapsed >= anchorElapsed) {
+                val elapsedSinceStart = curElapsed - anchorElapsed
+                val monotonicRem = (durMs - elapsedSinceStart).coerceAtLeast(0L)
+                if (monotonicRem <= 0L) return 0L
+                val monotonicUntil = nowMs + monotonicRem
+                return minOf(wallUntil, monotonicUntil)
+            }
+        }
+        return if (wallUntil > nowMs) wallUntil else 0L
+    }
 
     /** #31 Read-Only Screen Freeze (blocks 100% touches while keeping screen visible). */
     var readOnlyUntilMs: Long
@@ -1766,6 +1816,9 @@ class PortalPreferences(context: Context) {
         private const val KEY_ACCESS_PROFILES = "access_profiles_v4"
         private const val KEY_SQLITE_MIGRATED_V27 = "sqlite_migrated_v27"
         private const val KEY_PARENT_FREE_UNTIL = "parent_free_until_v27"
+        private const val KEY_PARENT_FREE_ANCHOR_WALL = "parent_free_anchor_wall_v32"
+        private const val KEY_PARENT_FREE_ANCHOR_ELAPSED = "parent_free_anchor_elapsed_v32"
+        private const val KEY_PARENT_FREE_DURATION_MS = "parent_free_duration_ms_v32"
         private const val KEY_READ_ONLY_UNTIL = "read_only_until_v27"
         private const val KEY_REELS_SWIPE_LIMIT = "reels_swipe_limit_v27"
         private const val KEY_REELS_COOLDOWN_MIN = "reels_cooldown_min_v27"

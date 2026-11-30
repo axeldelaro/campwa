@@ -59,7 +59,7 @@ class SentinelDeviceAdminReceiver : DeviceAdminReceiver() {
             val prefs = PortalPreferences(context)
             val sc = com.sentinelcam.app.selfcontrol.SelfControlStore(context)
             val now = System.currentTimeMillis()
-            val protectedNow = (prefs.parentManaged && prefs.settingsUnlockUntilMs <= now && prefs.parentFreeModeUntilMs <= now) ||
+            val protectedNow = (prefs.parentManaged && prefs.settingsUnlockUntilMs <= now) ||
                 sc.isSettingsProtectedNow(now)
             if (protectedNow) {
                 val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager

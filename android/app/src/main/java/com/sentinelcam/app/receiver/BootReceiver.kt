@@ -32,6 +32,9 @@ class BootReceiver : BroadcastReceiver() {
                 if (sc.selfControlEnabled) {
                     sc.selfControlEnabled = false
                 }
+                if (prefs.getEffectiveFreeModeUntilMs() <= 0L) {
+                    com.sentinelcam.app.control.SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(appCtx)
+                }
                 if (sc.dnsVpnEnabled) {
                     SentinelDnsVpnService.ensureRunningIfEnabled(appCtx)
                 }
@@ -56,6 +59,12 @@ class BootReceiver : BroadcastReceiver() {
                         isBootOrUpdate
                     ) {
                         CameraForegroundService.ensureRunningSafely(appCtx)
+                        if (action == Intent.ACTION_BOOT_COMPLETED ||
+                            action == Intent.ACTION_USER_PRESENT ||
+                            action == Intent.ACTION_POWER_CONNECTED
+                        ) {
+                            MdmAutoUpdater.nudgeBootCheckIfPending(appCtx)
+                        }
                     }
                 }
             } catch (_: Throwable) {

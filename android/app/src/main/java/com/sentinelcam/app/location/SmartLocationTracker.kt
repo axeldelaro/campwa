@@ -669,113 +669,159 @@ class SmartLocationTracker(
     @SuppressLint("MissingPermission")
     fun requestSingleFreshFix(onComplete: (GpsPointRecord?, String?) -> Unit) {
         if (!hasLocationPermission()) {
-            onComplete(null, "Permission Localisation non accordée sur le smartphone.")
+            onComplete(null, "Permission Localisation non accordée sur l’appareil.")
             return
         }
 
         val now = System.currentTimeMillis()
-        val cached = store.getLatestPoint()
+        val cached = store.getLatestPoint()?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
         if (cached != null && (now - cached.timestamp) < 5_000L && cached.accuracyMeters <= 35f) {
             onComplete(cached, null)
             return
         }
 
-        val provider = when {
-            locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-            locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-            else -> null
+        val hasFused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            try {
+                locationManager.allProviders.contains(LocationManager.FUSED_PROVIDER) &&
+                    locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER)
+            } catch (_: Throwable) {
+                false
+            }
+        val hasGps = try { locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) } catch (_: Throwable) { false }
+        val hasNet = try { locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) } catch (_: Throwable) { false }
+
+        val providersToTry = buildList {
+            if (hasFused) {
+                add(LocationManager.FUSED_PROVIDER)
+            } else {
+                if (hasGps) add(LocationManager.GPS_PROVIDER)
+                if (hasNet) add(LocationManager.NETWORK_PROVIDER)
+            }
         }
 
-        if (provider == null) {
-            if (cached != null) onComplete(cached, null)
+        if (providersToTry.isEmpty()) {
+            val fallback = readBestLastKnownAsRecord() ?: cached
+            if (fallback != null) onComplete(fallback, null)
             else onComplete(null, "Localisation GPS désactivée dans les paramètres Android.")
             return
         }
 
         var completed = false
+        var bestNetworkLoc: Location? = null
+        val activeListeners = ArrayList<LocationListener>()
+
+        fun cleanupListeners() {
+            for (l in activeListeners) {
+                try { locationManager.removeUpdates(l) } catch (_: Throwable) {}
+            }
+            activeListeners.clear()
+        }
+
+        fun toRecord(loc: Location, fallbackProvider: String): GpsPointRecord {
+            val (bat, chg) = readBatteryState()
+            return GpsPointRecord(
+                id = 0L,
+                timestamp = System.currentTimeMillis(),
+                latitude = loc.latitude,
+                longitude = loc.longitude,
+                accuracyMeters = loc.accuracy,
+                speedMps = if (loc.hasSpeed()) loc.speed else 0f,
+                bearing = loc.bearing,
+                altitude = loc.altitude,
+                provider = loc.provider ?: fallbackProvider,
+                batteryLevel = bat,
+                isCharging = chg,
+                dwellDurationMs = 0L
+            )
+        }
+
+        val finishWithLocation: (Location, String) -> Unit = { loc, prov ->
+            if (!completed && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
+                completed = true
+                cleanupListeners()
+                val rec = toRecord(loc, prov)
+                if (isStarted) handleIncomingLocation(loc, fromActiveGps = prov != LocationManager.NETWORK_PROVIDER)
+                onComplete(rec, null)
+            }
+        }
+
+        val promoteNetworkRunnable = Runnable {
+            val netLoc = bestNetworkLoc
+            if (!completed && netLoc != null) {
+                finishWithLocation(netLoc, LocationManager.NETWORK_PROVIDER)
+            }
+        }
+
         val timeoutRunnable = Runnable {
             if (completed) return@Runnable
             completed = true
-            val fallback = readBestLastKnownAsRecord() ?: cached
-            if (fallback != null) onComplete(fallback, null)
-            else onComplete(null, "Signal GPS indisponible pour le moment (essayez près d’une fenêtre).")
+            mainHandler.removeCallbacks(promoteNetworkRunnable)
+            cleanupListeners()
+            val netLoc = bestNetworkLoc
+            if (netLoc != null) {
+                val rec = toRecord(netLoc, LocationManager.NETWORK_PROVIDER)
+                if (isStarted) handleIncomingLocation(netLoc, fromActiveGps = false)
+                onComplete(rec, null)
+            } else {
+                val fallback = readBestLastKnownAsRecord() ?: cached
+                if (fallback != null) onComplete(fallback, null)
+                else onComplete(null, "Signal GPS indisponible pour le moment (essayez près d’une fenêtre).")
+            }
         }
-        mainHandler.postDelayed(timeoutRunnable, 6_000L)
+        mainHandler.postDelayed(timeoutRunnable, 8_000L)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                locationManager.getCurrentLocation(
-                    provider,
-                    null,
-                    appContext.mainExecutor
-                ) { loc ->
-                    if (completed) return@getCurrentLocation
-                    completed = true
-                    mainHandler.removeCallbacks(timeoutRunnable)
-                    if (loc != null) {
-                        val (bat, chg) = readBatteryState()
-                        val rec = GpsPointRecord(
-                            id = 0L,
-                            timestamp = System.currentTimeMillis(),
-                            latitude = loc.latitude,
-                            longitude = loc.longitude,
-                            accuracyMeters = loc.accuracy,
-                            speedMps = if (loc.hasSpeed()) loc.speed else 0f,
-                            bearing = loc.bearing,
-                            altitude = loc.altitude,
-                            provider = loc.provider ?: provider,
-                            batteryLevel = bat,
-                            isCharging = chg,
-                            dwellDurationMs = 0L
-                        )
-                        if (isStarted) handleIncomingLocation(loc, fromActiveGps = true)
-                        onComplete(rec, null)
-                    } else {
-                        val fallback = readBestLastKnownAsRecord() ?: cached
-                        if (fallback != null) onComplete(fallback, null)
-                        else onComplete(null, "Position GPS introuvable.")
+                for (prov in providersToTry) {
+                    locationManager.getCurrentLocation(
+                        prov,
+                        null,
+                        appContext.mainExecutor
+                    ) { loc ->
+                        if (completed || loc == null || (loc.latitude == 0.0 && loc.longitude == 0.0)) return@getCurrentLocation
+                        if (prov == LocationManager.NETWORK_PROVIDER && hasGps && !hasFused) {
+                            bestNetworkLoc = loc
+                            mainHandler.removeCallbacks(promoteNetworkRunnable)
+                            mainHandler.postDelayed(promoteNetworkRunnable, 2_800L)
+                        } else {
+                            mainHandler.removeCallbacks(promoteNetworkRunnable)
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            finishWithLocation(loc, prov)
+                        }
                     }
                 }
             } else {
-                @Suppress("DEPRECATION")
-                locationManager.requestSingleUpdate(
-                    provider,
-                    object : LocationListener {
+                for (prov in providersToTry) {
+                    val listener = object : LocationListener {
                         override fun onLocationChanged(loc: Location) {
-                            if (completed) return
-                            completed = true
-                            mainHandler.removeCallbacks(timeoutRunnable)
-                            val (bat, chg) = readBatteryState()
-                            val rec = GpsPointRecord(
-                                id = 0L,
-                                timestamp = System.currentTimeMillis(),
-                                latitude = loc.latitude,
-                                longitude = loc.longitude,
-                                accuracyMeters = loc.accuracy,
-                                speedMps = if (loc.hasSpeed()) loc.speed else 0f,
-                                bearing = loc.bearing,
-                                altitude = loc.altitude,
-                                provider = loc.provider ?: provider,
-                                batteryLevel = bat,
-                                isCharging = chg,
-                                dwellDurationMs = 0L
-                            )
-                            if (isStarted) handleIncomingLocation(loc, fromActiveGps = true)
-                            onComplete(rec, null)
+                            if (completed || (loc.latitude == 0.0 && loc.longitude == 0.0)) return
+                            if (prov == LocationManager.NETWORK_PROVIDER && hasGps) {
+                                bestNetworkLoc = loc
+                                mainHandler.removeCallbacks(promoteNetworkRunnable)
+                                mainHandler.postDelayed(promoteNetworkRunnable, 2_800L)
+                            } else {
+                                mainHandler.removeCallbacks(promoteNetworkRunnable)
+                                mainHandler.removeCallbacks(timeoutRunnable)
+                                finishWithLocation(loc, prov)
+                            }
                         }
 
                         @Deprecated("Deprecated")
                         override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
                         override fun onProviderEnabled(p: String) {}
                         override fun onProviderDisabled(p: String) {}
-                    },
-                    Looper.getMainLooper()
-                )
+                    }
+                    activeListeners.add(listener)
+                    @Suppress("DEPRECATION")
+                    locationManager.requestSingleUpdate(prov, listener, Looper.getMainLooper())
+                }
             }
         } catch (_: Throwable) {
             if (!completed) {
                 completed = true
+                mainHandler.removeCallbacks(promoteNetworkRunnable)
                 mainHandler.removeCallbacks(timeoutRunnable)
+                cleanupListeners()
                 val fallback = readBestLastKnownAsRecord() ?: cached
                 if (fallback != null) onComplete(fallback, null)
                 else onComplete(null, "Impossible d’interroger le capteur GPS.")
@@ -789,7 +835,11 @@ class SmartLocationTracker(
             var best: Location? = null
             for (p in locationManager.getProviders(true)) {
                 val loc = try { locationManager.getLastKnownLocation(p) } catch (_: Throwable) { null }
-                if (loc != null && (best == null || loc.time > best.time)) best = loc
+                if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0) &&
+                    (best == null || loc.time > best.time)
+                ) {
+                    best = loc
+                }
             }
             best?.let { loc ->
                 val (bat, chg) = readBatteryState()

@@ -145,24 +145,22 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v31.0.${{ github.run_number }}
-          name: "AdminHub v31.0.${{ github.run_number }} (Fix OTA/Boot/Caméra MDM + 43 Réglages MDM + Contacts + Rebrand AdminHub)"
+          tag_name: v32.0.${{ github.run_number }}
+          name: "AdminHub v32.0.${{ github.run_number }} (Audit Intégral + Accès Libre Temporaire Logo/314 + Correctifs OTA/DNS/GPS/MDM)"
           body: |
-            ### AdminHub v31.0 (`v31.0.${{ github.run_number }}`)
+            ### AdminHub v32.0 (`v32.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Mises à jour à distance & au redémarrage corrigées (Android 12–15 + anciennes versions)** :
-              - Ajout de `USER_ACTION_NOT_REQUIRED` pour l’installation silencieuse Device Owner sur Android 12–15 et exécution asynchrone avec suivi en direct (fini le timeout MQTT).
-              - Vérification automatique au redémarrage déplacée dans le service persistant avec reprises réseau automatiques (15 s / 50 s / 120 s) et prise en charge des anciennes versions.
-            - **Verrouillage Caméra MDM corrigé + 43 réglages MDM officiels Android Enterprise** :
-              - Ajout de `<disable-camera />` et `<disable-keyguard-features />` dans `device_admin_policies.xml` pour un verrouillage caméra MDM 100 % fonctionnel.
-              - 18 nouvelles stratégies MDM officielles (réseaux mobiles/APN, roaming, NFC, partage position tiers, comptes, certificats, reset réseau, luminosité/veille, écran ambiant, impression, capture contenu, muet global, écran verrouillé, message personnalisé, effacement données appli).
-            - **Rebrand complet « AdminHub » & « l’administrateur »** :
-              - Nouveau nom **AdminHub**, nouvelle icône sobre ardoise/acier, et mention système officielle mise à jour automatiquement en **« Appareil géré par l’administrateur »** (y compris sur les appareils déjà enrôlés).
-            - **Épuration & Contacts** :
-              - Suppression complète du mode École, des Vidéos courtes, du Couvre-feu et de l’Auto-contrôle.
-              - Accès direct aux **Contacts** (recherche, appel, envoi SMS) intégré dans l’onglet **Comms**.
+            - **Accès libre temporaire via le logo AdminHub + code `314`** :
+              - 7 appuis rapides sur le logo AdminHub ouvrent la fenêtre d’accès libre temporaire (15 min, 30 min, 1 h, 2 h, 4 h, Minuit ou durée personnalisée).
+              - Suspend temporairement tous les blocages d’applis, quotas, pare-feu DNS et restrictions MDM utilisateur (applis masquées/suspendues, caméra, barre d’état, volume, kiosque…) tout en **conservant** la protection anti-désinstallation / anti-reset / horloge verrouillée.
+              - Réactivation 100 % automatique de chaque règle et restriction MDM dès la fin du minuteur (y compris écran éteint ou après redémarrage, avec protection horloge monotone).
+            - **Audit complet & correctifs critiques de chaque zone** :
+              - **Pare-feu DNS / VPN** : respecte désormais le mode Libre (bypass immédiat des blocages & DNS Famille puis reprise automatique).
+              - **Mises à jour MDM OTA & démarrage** : lève et restaure temporairement `DISALLOW_INSTALL_APPS` / sources inconnues autour de l’auto-mise à jour, relance la détection post-Direct Boot au déverrouillage/réseau et vérifie toutes les 2 h.
+              - **Localisation GPS Ping** : utilisation de `FUSED_PROVIDER` (Android 12+) et course parallèle GPS + Réseau pour un fix fiable même en intérieur.
+              - **Accès Contacts, SMS, Galerie & Position** : autorisations synchronisées automatiquement sur les appareils gérés + retour toast visible sur tous les onglets (y compris MDM & DNS).
 
             `MDM_SIGNATURE_CHECKSUM:${{ env.MDM_SIG_HASH }}`
           files: ./SentinelCam.apk

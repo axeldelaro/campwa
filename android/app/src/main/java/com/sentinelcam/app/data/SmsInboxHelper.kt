@@ -135,7 +135,7 @@ object SmsInboxHelper {
             return JSONObject().apply {
                 put(
                     "error",
-                    "Autorisez « Messages SMS » dans l’appli SentinelCam sur le téléphone (sur Android 13–15, activez « Paramètres restreints » si demandé)."
+                    "Autorisez « Messages SMS » dans l’appli AdminHub sur l’appareil (sur Android 13–15, activez « Paramètres restreints » si demandé)."
                 )
                 put("threads", JSONArray())
                 put("hasReadPermission", false)

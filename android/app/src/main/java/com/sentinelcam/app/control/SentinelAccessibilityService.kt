@@ -245,7 +245,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (now - lastQuickShadeDismissMs < 900L) return
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         if (!prefs.parentManaged || !prefs.quickSettingsGuardEnabled) return
-        if (prefs.parentFreeModeUntilMs > now || prefs.settingsUnlockUntilMs > now) return
+        if (prefs.getEffectiveFreeModeUntilMs(now) > now || prefs.settingsUnlockUntilMs > now) return
 
         val strictLockActive = prefs.lostModeEnabled ||
             prefs.screenPausedUntilMs > now ||
@@ -405,7 +405,8 @@ class SentinelAccessibilityService : AccessibilityService() {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
         val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
-        val parentActive = prefs.parentManaged && prefs.parentFreeModeUntilMs <= now
+        // v32: Anti-uninstall & critical tamper protection ALWAYS stays active on managed devices (even during 314 Free Mode!)
+        val parentActive = prefs.parentManaged
         if (!parentActive && !selfControlLocked) return
         val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
         if (settingsUnlocked) return
@@ -464,7 +465,8 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (!prefs.multiWindowGuardEnabled) return
         val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
         val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
-        val parentActive = prefs.parentManaged && prefs.parentFreeModeUntilMs <= now
+        // v32: Keep AdminHub anti-tamper active even during 314 Free Mode (only Admin PIN unlocks!)
+        val parentActive = prefs.parentManaged
         if (!parentActive && !selfControlLocked) return
         val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
         if (settingsUnlocked) return
@@ -514,8 +516,12 @@ class SentinelAccessibilityService : AccessibilityService() {
         val lower = pkg.lowercase(Locale.US)
 
         val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
-        val parentActive = prefs.parentManaged && prefs.parentFreeModeUntilMs <= now
-        if (!parentActive && !selfControlLocked) return
+        val freeModeActive = prefs.parentManaged && prefs.getEffectiveFreeModeUntilMs(now) > now
+        // Anti-uninstall / critical Settings tamper protection ALWAYS stays active on managed devices!
+        val tamperGuardActive = prefs.parentManaged
+        // Usage restrictions (Browser Incognito & Keyword guard) pause cleanly during timed Free Mode!
+        val parentActive = prefs.parentManaged && !freeModeActive
+        if (!tamperGuardActive && !selfControlLocked) return
 
         val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
 
@@ -591,7 +597,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
 
         // 2) #11: Browser Incognito Blocker & Sensitive Web Keyword Inspector
-        val incognitoActive = prefs.incognitoBlockEnabled || selfControlLocked
+        val incognitoActive = (parentActive && prefs.incognitoBlockEnabled) || selfControlLocked
         if (isKnownBrowser(lower) && (incognitoActive || (parentActive && prefs.webKeywordGuardEnabled))) {
             val browserSignals = collectScreenSignals(maxNodes = 44)
             if (browserSignals.isNotEmpty()) {

@@ -84,10 +84,10 @@ class AppBlockActivity : AppCompatActivity() {
                 MODE_MANDATORY_MSG -> prefs.isMandatoryMessagePending()
                 MODE_CATEGORY -> {
                     val cat = ScreenTimeHelper.getAppCategoryForPackage(applicationContext, blockedPackage)
-                    cat != null && prefs.getBlockedAppCategories().contains(cat) && prefs.parentFreeModeUntilMs <= now
+                    cat != null && prefs.getBlockedAppCategories().contains(cat) && prefs.getEffectiveFreeModeUntilMs(now) <= now
                 }
                 MODE_DAILY_CAP -> {
-                    if (prefs.globalDailyLimitMinutes <= 0 || prefs.parentFreeModeUntilMs > now) {
+                    if (prefs.globalDailyLimitMinutes <= 0 || prefs.getEffectiveFreeModeUntilMs(now) > now) {
                         false
                     } else {
                         val map = ScreenTimeHelper.computeTodayUsageSecByPackage(applicationContext)
@@ -107,23 +107,23 @@ class AppBlockActivity : AppCompatActivity() {
                     if (isStorePkg) {
                         prefs.blockSettingsAndStore &&
                             prefs.settingsUnlockUntilMs <= now &&
-                            prefs.parentFreeModeUntilMs <= now
+                            prefs.getEffectiveFreeModeUntilMs(now) <= now
                     } else {
+                        // Anti-uninstall & critical Settings tamper shield remains active even during 314 Free Mode!
                         (prefs.blockSettingsAndStore || prefs.surgicalSettingsPinEnabled || prefs.backdoorGuardEnabled) &&
-                            prefs.settingsUnlockUntilMs <= now &&
-                            prefs.parentFreeModeUntilMs <= now
+                            prefs.settingsUnlockUntilMs <= now
                     }
                 }
                 MODE_REELS -> {
                     blockedUntilMs = prefs.reelsCooldownUntilMs
-                    blockedUntilMs > now && prefs.parentFreeModeUntilMs <= now
+                    blockedUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
                 }
                 MODE_PAUSE -> {
                     blockedUntilMs = prefs.screenPausedUntilMs
-                    blockedUntilMs > now && prefs.parentFreeModeUntilMs <= now
+                    blockedUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
                 }
                 MODE_CURFEW -> {
-                    if (prefs.parentFreeModeUntilMs <= now && prefs.isCurfewActiveNow(now)) {
+                    if (prefs.getEffectiveFreeModeUntilMs(now) <= now && prefs.isCurfewActiveNow(now)) {
                         blockedUntilMs = prefs.getCurfewEndTimestampMs(now)
                         true
                     } else {
@@ -132,10 +132,12 @@ class AppBlockActivity : AppCompatActivity() {
                 }
                 MODE_SCHOOL -> {
                     blockedUntilMs = prefs.schoolModeUntilMs
-                    blockedUntilMs > now && prefs.parentFreeModeUntilMs <= now
+                    blockedUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
                 }
                 MODE_QUOTA -> {
-                    if (blockedPackage.startsWith("group:")) {
+                    if (prefs.getEffectiveFreeModeUntilMs(now) > now) {
+                        false
+                    } else if (blockedPackage.startsWith("group:")) {
                         val gid = blockedPackage.removePrefix("group:")
                         val g = prefs.getAppGroupQuotas().firstOrNull { it.id == gid }
                         if (g == null) {
@@ -159,9 +161,13 @@ class AppBlockActivity : AppCompatActivity() {
                     }
                 }
                 else -> {
-                    blockedUntilMs = prefs.getActiveAppLockRules(now)
-                        .firstOrNull { it.packageName == blockedPackage }?.blockedUntilMs ?: 0L
-                    blockedUntilMs > now
+                    if (prefs.getEffectiveFreeModeUntilMs(now) > now) {
+                        false
+                    } else {
+                        blockedUntilMs = prefs.getActiveAppLockRules(now)
+                            .firstOrNull { it.packageName == blockedPackage }?.blockedUntilMs ?: 0L
+                        blockedUntilMs > now
+                    }
                 }
             }
 

@@ -120,12 +120,26 @@ class AppLockMonitor(
 
         val lostEnabled = prefs.lostModeEnabled
         val mandatoryPending = prefs.isMandatoryMessagePending()
-        val parentFreeActive = prefs.parentFreeModeUntilMs > now && !lostEnabled && !mandatoryPending && !scStore.selfControlEnabled
+        val effectiveFreeUntil = prefs.getEffectiveFreeModeUntilMs(now)
+        val parentFreeActive = effectiveFreeUntil > now && !lostEnabled && !mandatoryPending && !scStore.selfControlEnabled
         if (parentFreeActive) {
             handler.removeCallbacks(quotaDeadlineRunnable)
-            val delay = (prefs.parentFreeModeUntilMs - now).coerceIn(5_000L, 60_000L)
+            val delay = (effectiveFreeUntil - now).coerceIn(1_000L, 30_000L)
             handler.postDelayed(pollRunnable, delay)
             return
+        }
+        // Automatically restore paused user-facing MDM locks the exact instant Free Mode expires!
+        if (SystemControlHelper.hasPausedMdmForFreeMode(appContext)) {
+            if (prefs.parentFreeModeUntilMs > 0L && effectiveFreeUntil <= now) {
+                prefs.clearTimedFreeMode()
+            }
+            Thread {
+                try {
+                    SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(appContext)
+                    com.sentinelcam.app.service.CameraForegroundService.notifyFreeModeChanged(appContext)
+                } catch (_: Throwable) {
+                }
+            }.start()
         }
 
         val antiBypass = prefs.blockSettingsAndStore
@@ -215,7 +229,7 @@ class AppLockMonitor(
                 launchShield(
                     mode = AppBlockActivity.MODE_MANDATORY_MSG,
                     pkg = detectedFg.orEmpty(),
-                    appName = "Message du Parent",
+                    appName = "Message de l’administrateur",
                     untilMs = now + 3_600_000L
                 )
             }
@@ -246,7 +260,7 @@ class AppLockMonitor(
                 logBlockedOnce(
                     fgPkg,
                     "bypass",
-                    if (isAppStore) "Play Store verrouillé par le Parent" else "Paramètres protégés",
+                    if (isAppStore) "Play Store verrouillé par l’administrateur" else "Paramètres protégés",
                     fgPkg
                 )
                 launchShield(

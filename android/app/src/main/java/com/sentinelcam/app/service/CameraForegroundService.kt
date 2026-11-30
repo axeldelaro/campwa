@@ -226,9 +226,13 @@ class CameraForegroundService : Service() {
         } catch (_: Throwable) {
         }
         // #8: Silently self-heal MDM auto-grant permissions + update Android Enterprise org label ("l’administrateur")
+        // + restore paused MDM policies if a timed Free Mode expired while the device was off/rebooting!
         serviceScope.launch(Dispatchers.IO) {
             try {
                 SystemControlHelper.reapplyMdmAutoPermissions(applicationContext)
+                if (prefs.getEffectiveFreeModeUntilMs() <= 0L) {
+                    SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)
+                }
             } catch (_: Throwable) {
             }
         }
@@ -741,12 +745,41 @@ class CameraForegroundService : Service() {
     private fun startEcoTelemetryAndExpiryLoop() {
         serviceScope.launch(Dispatchers.IO) {
             var tick = 0
+            var lastPeriodicOtaCheckMs = 0L
             while (isActive) {
                 val viewerActive = isStreaming || (System.currentTimeMillis() - lastViewerSeenMs) < 40_000L
                 signalingEngine?.setHighAvailabilityMode(viewerActive)
                 // Ultra-Eco battery optimization: sleep 60s when completely idle, 3s when viewer active
                 delay(if (viewerActive) 3_000L else 60_000L)
                 if (!isRunning) continue
+                val now = System.currentTimeMillis()
+                // Auto-restore paused MDM locks when timed Free Mode expires (even while screen is OFF!)
+                if (SystemControlHelper.hasPausedMdmForFreeMode(applicationContext) &&
+                    prefs.getEffectiveFreeModeUntilMs(now) <= 0L
+                ) {
+                    try {
+                        prefs.clearTimedFreeMode()
+                        if (SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)) {
+                            appLockMonitor?.refreshSchedule()
+                            pushScreenTimeSnapshotToAllControlChannels()
+                            notifyStateListeners()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                // Periodic background MDM OTA check every 2 hours
+                if (now - lastPeriodicOtaCheckMs > 2L * 3600_000L) {
+                    lastPeriodicOtaCheckMs = now
+                    try {
+                        com.sentinelcam.app.receiver.MdmAutoUpdater.scheduleCheckAsync(
+                            context = applicationContext,
+                            trigger = "periodic",
+                            installIfAvailable = true,
+                            forceInstall = false
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
                 if (isStreaming) {
                     enforceActiveViewerValidity()
                 }
@@ -764,19 +797,20 @@ class CameraForegroundService : Service() {
     }
 
     private fun resolveGrant(channelId: String): ResolvedGrant {
+        val managed = prefs.parentManaged
         val globalScreen = isScreenReadyNow()
-        val globalContacts = prefs.globalAllowContacts
-        val globalLocation = prefs.globalAllowLocation
-        val globalDevInfo = prefs.globalAllowDeviceInfo
-        val globalIntercom = prefs.globalAllowIntercom
-        val globalSms = prefs.globalAllowSmsRelay
-        val globalControl = prefs.globalAllowDeviceControl
+        val globalContacts = managed || prefs.globalAllowContacts
+        val globalLocation = managed || prefs.globalAllowLocation
+        val globalDevInfo = managed || prefs.globalAllowDeviceInfo
+        val globalIntercom = managed || prefs.globalAllowIntercom
+        val globalSms = managed || prefs.globalAllowSmsRelay
+        val globalControl = managed || prefs.globalAllowDeviceControl
 
         if (channelId == OWNER_CHANNEL_ID) {
             return ResolvedGrant(
                 allowed = true,
                 role = "owner",
-                name = "Propriétaire",
+                name = "Administrateur",
                 expiresAt = null,
                 allowAudio = true,
                 allowSwitchCamera = true,
@@ -1042,7 +1076,7 @@ class CameraForegroundService : Service() {
             put("blockSettingsAndStore", prefs.blockSettingsAndStore)
             put("pendingRequestsCount", prefs.getPendingTimeRequests().size)
             put("securityAlertsCount", prefs.getSecurityEvents().size)
-            put("allowGallery", prefs.globalAllowGallery && GalleryHelper.hasGalleryPermission(applicationContext))
+            put("allowGallery", (prefs.parentManaged || prefs.globalAllowGallery) && GalleryHelper.hasGalleryPermission(applicationContext))
             put("hasGalleryPermission", GalleryHelper.hasGalleryPermission(applicationContext))
             put("aiBlurFaces", prefs.aiBlurFaces)
             put("aiBlurNsfw", prefs.aiBlurNsfw)
@@ -1342,7 +1376,7 @@ class CameraForegroundService : Service() {
                     appLockMonitor?.refreshSchedule()
                     prefs.appendSecurityEvent(
                         "admin",
-                        "Appareil associé au Parent",
+                        "Appareil associé à l’administrateur",
                         "Gestion à distance et protection Paramètres verrouillées par défaut."
                     )
 
@@ -2337,7 +2371,7 @@ class CameraForegroundService : Service() {
                     val page = msg.optInt("page", 0)
                     val pageSize = msg.optInt("pageSize", 18)
                     val album = msg.optString("album", "")
-                    if (!grant.allowDeviceControl || !prefs.globalAllowGallery) {
+                    if (!grant.allowDeviceControl || (!prefs.parentManaged && !prefs.globalAllowGallery)) {
                         signalingEngine?.send(
                             channelId = channelId,
                             payload = JSONObject().apply {
@@ -2366,7 +2400,7 @@ class CameraForegroundService : Service() {
                 "CMD_GET_GALLERY_PHOTO" -> {
                     val reqId = msg.optString("requestId", "")
                     val mediaId = msg.optString("mediaId", "")
-                    if (!grant.allowDeviceControl || !prefs.globalAllowGallery) {
+                    if (!grant.allowDeviceControl || (!prefs.parentManaged && !prefs.globalAllowGallery)) {
                         signalingEngine?.send(
                             channelId = channelId,
                             payload = JSONObject().apply {
@@ -2615,7 +2649,7 @@ class CameraForegroundService : Service() {
                     val reqId = msg.optString("requestId", "")
                     val action = msg.optString("action", "")
                     val mediaId = msg.optString("mediaId", "")
-                    if (!grant.allowDeviceControl || !prefs.globalAllowGallery) {
+                    if (!grant.allowDeviceControl || (!prefs.parentManaged && !prefs.globalAllowGallery)) {
                         sendControlResult(channelId, reqId, "gallery_$action", false, "Accès Galerie désactivé.")
                     } else {
                         serviceScope.launch(Dispatchers.IO) {
@@ -3161,16 +3195,18 @@ class CameraForegroundService : Service() {
                         sendControlResult(channelId, reqId, "advanced_controls", false, "Contrôle non autorisé.")
                     } else {
                         val now = System.currentTimeMillis()
-                        // Kidslox 3-mode instant switch: "locked" | "child" | "parent"
+                        // 3-mode instant switch: "locked" | "child" | "parent"
                         val deviceMode = msg.optString("deviceMode", "")
                         when (deviceMode) {
                             "locked" -> {
-                                prefs.parentFreeModeUntilMs = 0L
+                                prefs.clearTimedFreeMode()
+                                SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)
                                 val durMin = msg.optInt("lockMinutes", 120).coerceIn(5, 1440)
                                 prefs.screenPausedUntilMs = now + durMin * 60_000L
                             }
                             "child" -> {
-                                prefs.parentFreeModeUntilMs = 0L
+                                prefs.clearTimedFreeMode()
+                                SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)
                                 prefs.screenPausedUntilMs = 0L
                                 prefs.readOnlyUntilMs = 0L
                                 com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, 0L)
@@ -3180,7 +3216,8 @@ class CameraForegroundService : Service() {
                                 prefs.readOnlyUntilMs = 0L
                                 com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, 0L)
                                 val freeMin = msg.optInt("parentFreeMinutes", 60).coerceIn(5, 1440)
-                                prefs.parentFreeModeUntilMs = now + freeMin * 60_000L
+                                prefs.setTimedFreeMode(freeMin, now)
+                                SystemControlHelper.suspendMdmForFreeMode(applicationContext)
                             }
                         }
                         // #31 Read-Only Screen Freeze (0 = off, >0 = freeze for N minutes)
@@ -3307,7 +3344,7 @@ class CameraForegroundService : Service() {
                                 if (com.sentinelcam.app.vpn.SentinelDnsVpnService.hasVpnConsent(applicationContext)) {
                                     com.sentinelcam.app.vpn.SentinelDnsVpnService.reloadRules(applicationContext)
                                 } else {
-                                    customFeedback = "Pare-feu DNS enregistré — appuyez 1 fois sur « Autoriser VPN » sur le smartphone enfant pour le démarrer."
+                                    customFeedback = "Pare-feu DNS enregistré — appuyez 1 fois sur « Filtre DNS » dans AdminHub sur l’appareil géré."
                                 }
                             } else {
                                 com.sentinelcam.app.vpn.SentinelDnsVpnService.stopService(applicationContext)
@@ -3939,7 +3976,7 @@ class CameraForegroundService : Service() {
                 put("blockSettingsAndStore", prefs.blockSettingsAndStore)
                 put("pendingRequestsCount", prefs.getPendingTimeRequests().size)
                 put("securityAlertsCount", prefs.getSecurityEvents().size)
-                put("allowGallery", prefs.globalAllowGallery && GalleryHelper.hasGalleryPermission(applicationContext))
+                put("allowGallery", (prefs.parentManaged || prefs.globalAllowGallery) && GalleryHelper.hasGalleryPermission(applicationContext))
                 put("hasGalleryPermission", GalleryHelper.hasGalleryPermission(applicationContext))
                 put("aiBlurFaces", prefs.aiBlurFaces)
                 put("aiBlurNsfw", prefs.aiBlurNsfw)
@@ -4534,6 +4571,23 @@ class CameraForegroundService : Service() {
                     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                         instance?.startParentPairingInternal(tempCode)
                     }, 900L)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun notifyFreeModeChanged(context: Context) {
+            try {
+                val running = instance
+                if (running != null) {
+                    running.appLockMonitor?.refreshSchedule()
+                    running.serviceScope.launch(Dispatchers.IO) {
+                        running.pushScreenTimeSnapshotToAllControlChannels()
+                        running.broadcastPresenceNow(OWNER_CHANNEL_ID)
+                        notifyStateListeners()
+                    }
+                } else {
+                    notifyStateListeners()
                 }
             } catch (_: Throwable) {
             }

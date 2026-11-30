@@ -138,8 +138,8 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
         <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
           <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
           <span>
-            Pour mettre en quarantaine ou supprimer des photos à distance, autorisez « Gestion photos »
-            une fois dans l’appli SentinelCam sur le téléphone.
+            Pour mettre en quarantaine ou supprimer des photos à distance, autorisez « Gestion des
+            fichiers médias » une fois dans AdminHub sur l’appareil géré.
           </span>
         </div>
       )}
@@ -197,7 +197,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
 
       {!canViewGallery && !error && (
         <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-4 text-xs text-zinc-400">
-          Activez « Galerie photos » dans l’onglet Règles → Autorisations à distance.
+          Autorisez « Accès médias & photos » dans AdminHub (onglet Appareil) sur l’appareil géré.
         </div>
       )}
 

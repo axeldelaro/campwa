@@ -18,6 +18,7 @@ import {
   Smartphone,
   Sparkles,
   Sun,
+  Unlock,
   Wifi,
 } from 'lucide-react';
 import { normalizePairingCode } from '../crypto/cryptoEngine';
@@ -90,12 +91,22 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const lastLocalFetchMsRef = useRef<number>(0);
 
-  // Emergency Local Exit (7-tap AdminHub icon -> removes MDM Device Owner & unpairs offline with admin PIN)
+  // Logo 7-tap modal: Tab 1 = Timed Free Access (code 314), Tab 2 = Offline Admin Exit (Admin PIN)
   const [cheatModalOpen, setCheatModalOpen] = useState(false);
+  const [cheatModalTab, setCheatModalTab] = useState<'free' | 'exit'>('free');
+  const [freeMinutesChoice, setFreeMinutesChoice] = useState<number>(30);
+  const [customFreeMinutes, setCustomFreeMinutes] = useState<string>('');
   const [cheatCodeInput, setCheatCodeInput] = useState('');
   const [cheatError, setCheatError] = useState<string | null>(null);
   const cheatTapCountRef = useRef(0);
   const cheatLastTapMsRef = useRef(0);
+
+  const getMinutesUntilMidnight = (): number => {
+    const now = new Date();
+    const midnight = new Date(now);
+    midnight.setHours(23, 59, 59, 999);
+    return Math.max(5, Math.ceil((midnight.getTime() - now.getTime()) / 60_000));
+  };
 
   const handleSecretIconTap = () => {
     const now = Date.now();
@@ -108,7 +119,46 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       cheatTapCountRef.current = 0;
       setCheatCodeInput('');
       setCheatError(null);
+      setCustomFreeMinutes('');
+      setFreeMinutesChoice(30);
+      setCheatModalTab(portal?.parentManaged ? 'free' : 'exit');
       setCheatModalOpen(true);
+    }
+  };
+
+  const handleSubmitTimedFreeMode = async (e: React.FormEvent, endEarly = false) => {
+    e.preventDefault();
+    const clean = cheatCodeInput.trim();
+    if (!clean) return;
+    const parsedCustom = Number.parseInt(customFreeMinutes.trim(), 10);
+    const durationMinutes = endEarly
+      ? 0
+      : Number.isFinite(parsedCustom) && parsedCustom > 0
+        ? Math.min(1440, Math.max(1, parsedCustom))
+        : freeMinutesChoice;
+
+    setBusy(true);
+    setCheatError(null);
+    try {
+      const next = await SentinelNative.activateTimedFreeMode({
+        code: clean,
+        durationMinutes,
+      });
+      setPortal(next);
+      setCheatModalOpen(false);
+      setCheatCodeInput('');
+      setCustomFreeMinutes('');
+      setFeedback({
+        ok: true,
+        text: endEarly
+          ? 'Accès libre terminé — les règles administrateur sont réactivées.'
+          : `Accès libre activé pour ${durationMinutes >= 60 ? `${Math.floor(durationMinutes / 60)}h${(durationMinutes % 60).toString().padStart(2, '0')}` : `${durationMinutes} min`}. Reprise automatique à la fin.`,
+      });
+      void refreshLocalDashboard(true);
+    } catch (err) {
+      setCheatError(err instanceof Error ? err.message : 'Code invalide.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -438,52 +488,206 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     });
   }
 
+  const activeFreeUntilMs = Math.max(
+    localScreenTime?.parentFreeModeUntilMs ?? 0,
+    portal.parentFreeModeUntilMs ?? 0
+  );
+  const activeFreeRemLabel = formatRemaining(activeFreeUntilMs, nowMs);
+
   const renderEmergencyModal = () =>
     cheatModalOpen ? (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4 backdrop-blur-sm">
-        <form
-          onSubmit={(e) => void handleSubmitEmergencyExit(e)}
-          className="w-full max-w-sm space-y-3 rounded-2xl border border-rose-500/30 bg-white p-5 shadow-2xl dark:bg-slate-900"
-        >
-          <div className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
-            <Lock className="h-4 w-4 text-rose-500" />
-            <span>Retrait administrateur hors-ligne</span>
-          </div>
-          <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
-            Saisissez le code PIN administrateur pour lever immédiatement le mode MDM, restaurer les
-            applications et autoriser la désinstallation d’AdminHub.
-          </p>
-          <input
-            type="password"
-            autoFocus
-            maxLength={16}
-            value={cheatCodeInput}
-            onChange={(e) => setCheatCodeInput(e.target.value)}
-            placeholder="Code administrateur…"
-            className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 font-mono text-sm tracking-widest text-gray-900 placeholder-gray-400 focus:border-rose-500 focus:outline-none dark:border-white/15 dark:bg-slate-950 dark:text-white"
-          />
-          {cheatError && (
-            <div className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700 dark:bg-rose-500/15 dark:text-rose-200">
-              {cheatError}
+        <div className="w-full max-w-sm space-y-3.5 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-slate-900">
+          {portal.parentManaged && (
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1 dark:bg-slate-950">
+              <button
+                type="button"
+                onClick={() => {
+                  setCheatModalTab('free');
+                  setCheatError(null);
+                  setCheatCodeInput('');
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+                  cheatModalTab === 'free'
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                    : 'text-gray-500 dark:text-gray-400'
+                }`}
+              >
+                <Unlock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Accès libre</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCheatModalTab('exit');
+                  setCheatError(null);
+                  setCheatCodeInput('');
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+                  cheatModalTab === 'exit'
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                    : 'text-gray-500 dark:text-gray-400'
+                }`}
+              >
+                <Lock className="h-3.5 w-3.5 text-rose-500" />
+                <span>Administration</span>
+              </button>
             </div>
           )}
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setCheatModalOpen(false)}
-              className="flex-1 rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-medium text-gray-700 dark:border-white/10 dark:bg-slate-800 dark:text-gray-200"
-            >
-              Annuler
-            </button>
-            <button
-              type="submit"
-              disabled={busy || cheatCodeInput.trim().length < 4}
-              className="flex-1 rounded-xl bg-rose-600 py-2.5 text-xs font-semibold text-white sc-solid-white hover:bg-rose-500 disabled:opacity-40"
-            >
-              Tout retirer
-            </button>
-          </div>
-        </form>
+
+          {portal.parentManaged && cheatModalTab === 'free' ? (
+            <form onSubmit={(e) => void handleSubmitTimedFreeMode(e, false)} className="space-y-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+                <Unlock className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                <span>Accès libre temporaire</span>
+              </div>
+              <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                Choisissez une durée et saisissez le code pour suspendre temporairement les
+                restrictions. Les règles se réactiveront automatiquement à la fin.
+              </p>
+
+              {activeFreeRemLabel && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Clock className="h-3.5 w-3.5" />
+                    Actif · {activeFreeRemLabel} rest.
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-medium text-gray-600 dark:text-gray-300">
+                  Durée d’accès libre
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { label: '15 min', min: 15 },
+                    { label: '30 min', min: 30 },
+                    { label: '1 h', min: 60 },
+                    { label: '2 h', min: 120 },
+                    { label: '4 h', min: 240 },
+                    { label: 'Minuit', min: getMinutesUntilMidnight() },
+                  ].map((opt) => {
+                    const selected = !customFreeMinutes.trim() && freeMinutesChoice === opt.min;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => {
+                          setFreeMinutesChoice(opt.min);
+                          setCustomFreeMinutes('');
+                        }}
+                        className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                          selected
+                            ? 'border-blue-600 bg-blue-600 text-white sc-solid-white'
+                            : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-slate-800 dark:text-gray-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={1440}
+                  value={customFreeMinutes}
+                  onChange={(e) => setCustomFreeMinutes(e.target.value)}
+                  placeholder="Ou durée personnalisée (minutes, ex: 45)…"
+                  className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              <input
+                type="password"
+                inputMode="numeric"
+                autoFocus
+                maxLength={12}
+                value={cheatCodeInput}
+                onChange={(e) => setCheatCodeInput(e.target.value)}
+                placeholder="Code d’accès…"
+                className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-center font-mono text-base tracking-[0.3em] text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/15 dark:bg-slate-950 dark:text-white"
+              />
+
+              {cheatError && (
+                <div className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700 dark:bg-rose-500/15 dark:text-rose-200">
+                  {cheatError}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCheatModalOpen(false)}
+                  className="flex-1 rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-medium text-gray-700 dark:border-white/10 dark:bg-slate-800 dark:text-gray-200"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || cheatCodeInput.trim().length < 3}
+                  className="flex-1 rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white sc-solid-white hover:bg-blue-700 disabled:opacity-40"
+                >
+                  {activeFreeRemLabel ? 'Prolonger' : 'Activer'}
+                </button>
+              </div>
+
+              {activeFreeRemLabel && (
+                <button
+                  type="button"
+                  disabled={busy || cheatCodeInput.trim().length < 3}
+                  onClick={(e) => void handleSubmitTimedFreeMode(e, true)}
+                  className="w-full rounded-xl border border-rose-200 bg-rose-50 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-40 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+                >
+                  Terminer l’accès libre maintenant
+                </button>
+              )}
+            </form>
+          ) : (
+            <form onSubmit={(e) => void handleSubmitEmergencyExit(e)} className="space-y-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+                <Lock className="h-4 w-4 text-rose-500" />
+                <span>Retrait administrateur hors-ligne</span>
+              </div>
+              <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                Saisissez le code PIN administrateur pour lever immédiatement le mode MDM, restaurer
+                les applications et autoriser la désinstallation d’AdminHub.
+              </p>
+              <input
+                type="password"
+                autoFocus
+                maxLength={16}
+                value={cheatCodeInput}
+                onChange={(e) => setCheatCodeInput(e.target.value)}
+                placeholder="Code administrateur…"
+                className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 font-mono text-sm tracking-widest text-gray-900 placeholder-gray-400 focus:border-rose-500 focus:outline-none dark:border-white/15 dark:bg-slate-950 dark:text-white"
+              />
+              {cheatError && (
+                <div className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700 dark:bg-rose-500/15 dark:text-rose-200">
+                  {cheatError}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCheatModalOpen(false)}
+                  className="flex-1 rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-medium text-gray-700 dark:border-white/10 dark:bg-slate-800 dark:text-gray-200"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || cheatCodeInput.trim().length < 4}
+                  className="flex-1 rounded-xl bg-rose-600 py-2.5 text-xs font-semibold text-white sc-solid-white hover:bg-rose-500 disabled:opacity-40"
+                >
+                  Tout retirer
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </div>
     ) : null;
 
@@ -723,9 +927,10 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   /* ==================== MODE B: TRANSPARENT ADMINISTRATOR-MANAGED DEVICE ==================== */
   const st = localScreenTime;
   const pausedUntil = st?.screenPausedUntilMs ?? portal.screenPausedUntilMs ?? 0;
-  const freeUntil = st?.parentFreeModeUntilMs ?? 0;
+  const freeUntil = activeFreeUntilMs;
   const isLocked = pausedUntil > nowMs;
   const isFree = !isLocked && freeUntil > nowMs;
+  const freeRem = isFree ? formatRemaining(freeUntil, nowMs) : null;
 
   const dailyLimit = st?.globalDailyLimitMinutes ?? 0;
   const dailyEffective = st?.globalDailyEffectiveMinutes ?? dailyLimit;
@@ -777,7 +982,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                         : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                   }`}
                 >
-                  {isLocked ? 'Verrouillé' : isFree ? 'Accès libre' : 'Géré'}
+                  {isLocked ? 'Verrouillé' : isFree ? `Accès libre${freeRem ? ` · ${freeRem}` : ''}` : 'Géré'}
                 </span>
               </div>
               <p className="mt-0.5 truncate text-[11px] font-medium text-gray-500 dark:text-gray-400">
@@ -797,6 +1002,16 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
             {portal.mqttConnected ? 'En ligne' : 'Hors ligne'}
           </span>
         </div>
+
+        {/* Live Timed Free Mode Banner */}
+        {isFree && freeRem && (
+          <div className="flex items-center justify-between gap-2 border-t border-blue-200/80 bg-blue-50/85 px-4 py-2.5 text-xs dark:border-blue-500/25 dark:bg-blue-500/10">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-blue-900 dark:text-blue-200">
+              <Unlock className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+              Accès libre temporaire · reprise automatique dans {freeRem}
+            </span>
+          </div>
+        )}
 
         {/* Clear Transparent Management Notice (Strictly Administrator-Only Wording) */}
         <div className="border-t border-gray-100 bg-slate-50/80 px-4 py-3 text-[11px] leading-relaxed text-gray-600 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-gray-300">

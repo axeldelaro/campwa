@@ -562,7 +562,7 @@ object ScreenTimeHelper {
         }
 
         val currentAppName = currentFgPkg?.let { pkg ->
-            if (pkg == context.packageName) "SentinelCam"
+            if (pkg == context.packageName) "AdminHub"
             else appLabels[pkg] ?: resolveAppName(pm, pkg)
         }
 
@@ -698,7 +698,7 @@ object ScreenTimeHelper {
             put("geofences", geoArr)
             put("securityEvents", eventsArr)
             put("shieldScore", SystemControlHelper.computeShieldScore(context, prefs))
-            put("parentFreeModeUntilMs", prefs.parentFreeModeUntilMs.takeIf { it > now } ?: 0L)
+            put("parentFreeModeUntilMs", prefs.getEffectiveFreeModeUntilMs(now))
             put("readOnlyUntilMs", prefs.readOnlyUntilMs.takeIf { it > now } ?: 0L)
             put("reelsSwipeLimit", prefs.reelsSwipeLimit)
             put("reelsCooldownMin", prefs.reelsCooldownMin)

@@ -257,6 +257,12 @@ class SentinelDnsVpnService : VpnService() {
         val domain = DnsBlocklistCatalog.normalizeHost(domainRaw)
         if (domain.isEmpty()) return null
 
+        // v32: Honor active Free Mode (Admin "Libre" or Logo + 314 timed free access) — bypass DNS blocks & Family DNS!
+        val now = System.currentTimeMillis()
+        if (prefs.getEffectiveFreeModeUntilMs(now) > now && !prefs.lostModeEnabled && !scStore.selfControlEnabled) {
+            return forwardDnsUpstream(dnsPayload, useFamilyDns = false)
+        }
+
         val decision = evaluateDomain(domain)
         return when {
             decision.blocked -> {

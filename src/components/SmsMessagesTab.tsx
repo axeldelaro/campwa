@@ -350,7 +350,7 @@ export const SmsMessagesTab: React.FC<SmsMessagesTabProps> = ({
                   placeholder={
                     canSendSms
                       ? `Répondre à ${activeThread.contactName || activeThread.address}…`
-                      : 'Activez « Envoi SMS » dans Règles pour répondre'
+                      : 'Autorisez « Messages SMS » dans AdminHub sur l’appareil géré'
                   }
                   className="min-w-0 flex-1 rounded-xl border border-white/10 bg-zinc-950 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 focus:border-emerald-400 focus:outline-none disabled:opacity-45"
                 />

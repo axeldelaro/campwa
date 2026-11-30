@@ -2032,6 +2032,7 @@ export interface NativePortalState {
   deviceAdminActive?: boolean;
   activeAppLocksCount?: number;
   screenPausedUntilMs?: number;
+  parentFreeModeUntilMs?: number;
   curfewEnabled?: boolean;
   lostModeEnabled?: boolean;
   blockSettingsAndStore?: boolean;

@@ -283,7 +283,7 @@ class SentinelNativePlugin : Plugin() {
         when {
             brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") -> {
                 candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
-                candidates.add(Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")).putExtra("package_name", context.packageName).putExtra("package_label", "SentinelCam"))
+                candidates.add(Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")).putExtra("package_name", context.packageName).putExtra("package_label", "AdminHub"))
                 candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.powercenter.PowerSettings")))
             }
 
@@ -364,7 +364,7 @@ class SentinelNativePlugin : Plugin() {
             brand.contains("huawei") || brand.contains("honor") ->
                 "Passez la gestion de lancement en mode manuel (tout activer en arrière-plan)."
             brand.contains("vivo") || brand.contains("iqoo") ->
-                "Autorisez l’exécution en arrière-plan et la consommation élevée pour SentinelCam."
+                "Autorisez l’exécution en arrière-plan et la consommation élevée pour AdminHub."
             else ->
                 "Ouvrez Batterie → choisissez « Non restreinte » pour une protection continue 24h/24."
         }
@@ -542,7 +542,7 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun revokeScreenSharePermission(call: PluginCall) {
         if (prefs.parentManaged) {
-            call.reject("Géré à distance par le Parent.")
+            call.reject("Géré à distance par l’administrateur.")
             return
         }
         prefs.globalAllowScreenShare = false
@@ -553,7 +553,7 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun setGlobalShareSettings(call: PluginCall) {
         if (prefs.parentManaged) {
-            call.reject("Géré à distance par le Parent.")
+            call.reject("Géré à distance par l’administrateur.")
             return
         }
         if (call.data.has("allowScreenShare")) {
@@ -686,7 +686,7 @@ class SentinelNativePlugin : Plugin() {
                     putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, comp)
                     putExtra(
                         DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                        "Verrouille la protection parentale contre la désinstallation ou l’arrêt sans autorisation du Parent."
+                        "Verrouille la gestion de l’appareil contre la désinstallation ou l’arrêt sans autorisation de l’administrateur."
                     )
                 }
                 startActivityForResult(call, intent, "deviceAdminCallback")
@@ -709,7 +709,7 @@ class SentinelNativePlugin : Plugin() {
         prefs.appendSecurityEvent(
             "admin",
             "Demande de dissociation",
-            "L’appareil demande l’autorisation du Parent pour être délié."
+            "L’appareil demande l’autorisation de l’administrateur pour retirer la gestion."
         )
         CameraForegroundService.notifyUnpairRequestChanged(context)
         call.resolve(buildPortalStateObject())
@@ -717,7 +717,46 @@ class SentinelNativePlugin : Plugin() {
 
     @PluginMethod
     fun unpairFromParent(call: PluginCall) {
-        call.reject("L’autorisation du Parent depuis le site Web est obligatoire pour délier cet appareil.")
+        call.reject("L’autorisation de l’administrateur depuis la console Web est obligatoire pour délier cet appareil.")
+    }
+
+    @PluginMethod
+    fun activateTimedFreeMode(call: PluginCall) {
+        val rawCode = call.getString("code")?.trim().orEmpty()
+        if (rawCode != "314") {
+            call.reject("Code invalide.")
+            return
+        }
+        val durationMin = (call.getInt("durationMinutes", 30) ?: 30).coerceIn(0, 1440)
+        if (durationMin == 0) {
+            prefs.clearTimedFreeMode()
+            SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(context)
+            prefs.appendSecurityEvent(
+                "admin",
+                "Accès libre temporaire terminé",
+                "Fin anticipée de la période d’accès libre (code 314) — règles réactivées."
+            )
+            CameraForegroundService.notifyFreeModeChanged(context)
+            call.resolve(buildPortalStateObject())
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        prefs.screenPausedUntilMs = 0L
+        prefs.readOnlyUntilMs = 0L
+        try {
+            com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(context, 0L)
+        } catch (_: Throwable) {
+        }
+        prefs.setTimedFreeMode(durationMin, now)
+        SystemControlHelper.suspendMdmForFreeMode(context)
+        prefs.appendSecurityEvent(
+            "admin",
+            "Accès libre temporaire ($durationMin min)",
+            "Période d’accès libre activée depuis l’appareil ($durationMin min). Les règles se réactiveront automatiquement."
+        )
+        CameraForegroundService.notifyFreeModeChanged(context)
+        call.resolve(buildPortalStateObject())
     }
 
     @PluginMethod
@@ -728,10 +767,10 @@ class SentinelNativePlugin : Plugin() {
             return
         }
         if (prefs.parentManaged) {
-            // Strict security: on Parent-managed child devices, ONLY the Parent's actual Admin PIN can exit locally!
+            // Strict security: on managed devices, ONLY the actual Admin PIN can exit locally!
             if (!prefs.hasAdminPin() || !prefs.verifyAdminPin(rawCode)) {
                 CameraForegroundService.reportAdminPinIntrusion(context, 1, "Sortie d’urgence locale")
-                call.reject("Code administrateur Parent invalide.")
+                call.reject("Code administrateur invalide.")
                 return
             }
         } else {
@@ -771,7 +810,7 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun configureParentPhoneNotifications(call: PluginCall) {
         if (prefs.parentManaged) {
-            call.reject("Cet appareil est configuré comme appareil enfant.")
+            call.reject("Cet appareil est configuré en mode géré par l’administrateur.")
             return
         }
         val clear = call.getBoolean("clear", false) ?: false
@@ -824,7 +863,7 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun setAiShieldSettings(call: PluginCall) {
         if (prefs.parentManaged) {
-            call.reject("Géré à distance par le Parent.")
+            call.reject("Géré à distance par l’administrateur.")
             return
         }
         if (call.data.has("blurFaces")) {
@@ -907,7 +946,7 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun stopPortalService(call: PluginCall) {
         if (prefs.parentManaged) {
-            call.reject("Impossible d’arrêter le service sur un appareil géré par le Parent.")
+            call.reject("Impossible d’arrêter le service sur un appareil géré par l’administrateur.")
             return
         }
         if (scStore.isSettingsProtectedNow()) {
@@ -974,7 +1013,7 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun disableAdminProtection(call: PluginCall) {
         if (prefs.parentManaged) {
-            call.reject("Autorisation du Parent requise depuis le site Web.")
+            call.reject("Autorisation de l’administrateur requise depuis la console Web.")
             return
         }
         if (scStore.isSettingsProtectedNow()) {
@@ -1605,6 +1644,7 @@ class SentinelNativePlugin : Plugin() {
             put("hasAdminPin", prefs.hasAdminPin())
             put("activeAppLocksCount", prefs.getActiveAppLockRules().size)
             put("screenPausedUntilMs", prefs.screenPausedUntilMs.takeIf { it > System.currentTimeMillis() } ?: 0L)
+            put("parentFreeModeUntilMs", prefs.getEffectiveFreeModeUntilMs())
             put("curfewEnabled", prefs.curfewEnabled)
             put("lostModeEnabled", prefs.lostModeEnabled)
             put("blockSettingsAndStore", prefs.blockSettingsAndStore)

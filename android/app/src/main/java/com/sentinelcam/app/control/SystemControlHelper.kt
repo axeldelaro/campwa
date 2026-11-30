@@ -358,6 +358,29 @@ object SystemControlHelper {
     private const val KEY_MDM_KEYGUARD_DISABLED = "keyguard_disabled"
     private const val KEY_MDM_MASTER_MUTED = "master_muted"
     private const val KEY_MDM_KEEP_SCREEN_ON = "keep_screen_on_plugged"
+    private const val KEY_FREE_PAUSE_ACTIVE = "free_mode_mdm_paused_v32"
+    private const val KEY_FREE_PAUSED_SUSPENDED = "free_mode_suspended_pkgs_v32"
+    private const val KEY_FREE_PAUSED_HIDDEN = "free_mode_hidden_pkgs_v32"
+    private const val KEY_FREE_PAUSED_RESTRICTIONS = "free_mode_restrictions_v32"
+    private const val KEY_FREE_PAUSED_CAMERA = "free_mode_camera_v32"
+    private const val KEY_FREE_PAUSED_STATUS_BAR = "free_mode_status_bar_v32"
+    private const val KEY_FREE_PAUSED_SCREENSHOTS = "free_mode_screenshots_v32"
+    private const val KEY_FREE_PAUSED_MASTER_MUTE = "free_mode_master_mute_v32"
+    private const val KEY_FREE_PAUSED_KEYGUARD_FLAGS = "free_mode_keyguard_flags_v32"
+    private const val KEY_FREE_PAUSED_KIOSK_PKG = "free_mode_kiosk_pkg_v32"
+
+    /** User-facing MDM restrictions temporarily paused during timed Free Mode (anti-uninstall / anti-reset / anti-ADB / date-time remain 100% locked!). */
+    private val FREE_MODE_PAUSABLE_RESTRICTIONS = listOf(
+        UserManager.DISALLOW_UNMUTE_MICROPHONE,
+        UserManager.DISALLOW_ADJUST_VOLUME,
+        UserManager.DISALLOW_CONFIG_WIFI,
+        UserManager.DISALLOW_BLUETOOTH,
+        UserManager.DISALLOW_SMS,
+        UserManager.DISALLOW_OUTGOING_CALLS,
+        UserManager.DISALLOW_INSTALL_APPS,
+        UserManager.DISALLOW_CREATE_WINDOWS,
+        UserManager.DISALLOW_OUTGOING_BEAM
+    )
     private val PROTECTED_SYSTEM_PACKAGES = setOf(
         "android",
         "com.android.systemui",
@@ -1177,9 +1200,207 @@ object SystemControlHelper {
                 .putBoolean(KEY_MDM_MASTER_MUTED, false)
                 .putBoolean(KEY_MDM_KEEP_SCREEN_ON, false)
                 .putString(KEY_MDM_KIOSK_PKG, "")
+                .putBoolean(KEY_FREE_PAUSE_ACTIVE, false)
+                .remove(KEY_FREE_PAUSED_SUSPENDED)
+                .remove(KEY_FREE_PAUSED_HIDDEN)
+                .remove(KEY_FREE_PAUSED_RESTRICTIONS)
+                .putBoolean(KEY_FREE_PAUSED_CAMERA, false)
+                .putBoolean(KEY_FREE_PAUSED_STATUS_BAR, false)
+                .putBoolean(KEY_FREE_PAUSED_SCREENSHOTS, false)
+                .putBoolean(KEY_FREE_PAUSED_MASTER_MUTE, false)
+                .putInt(KEY_FREE_PAUSED_KEYGUARD_FLAGS, 0)
+                .putString(KEY_FREE_PAUSED_KIOSK_PKG, "")
                 .apply()
         } catch (_: Throwable) {}
         invalidateInstalledAppsCache()
+    }
+
+    /** Returns true if user-facing MDM restrictions are currently paused for timed Free Mode. */
+    fun hasPausedMdmForFreeMode(context: Context): Boolean {
+        return try {
+            context.applicationContext
+                .getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_FREE_PAUSE_ACTIVE, false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Temporarily lifts user-facing MDM locks (suspended/hidden apps, camera, status bar, volume, Wi-Fi/BT/SMS/calls,
+     * kiosk, install_apps) during Free Mode while STRICTLY preserving anti-uninstall, anti-reset, anti-ADB,
+     * multi-user, apps_control, VPN/DNS lock, and date/time tamper protections!
+     */
+    fun suspendMdmForFreeMode(context: Context) {
+        val appCtx = context.applicationContext
+        val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return
+        val admin = SentinelDeviceAdminReceiver.getComponentName(appCtx)
+        if (!try { dpm.isDeviceOwnerApp(appCtx.packageName) } catch (_: Throwable) { false }) return
+
+        val sp = appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+        if (sp.getBoolean(KEY_FREE_PAUSE_ACTIVE, false)) {
+            // Already paused (e.g. extending free mode duration): keep original snapshot intact!
+            return
+        }
+
+        val pausedSuspended = HashSet<String>()
+        val trackedSusp = getTrackedSuspendedPackages(appCtx)
+        for (pkg in trackedSusp) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    dpm.setPackagesSuspended(admin, arrayOf(pkg), false)
+                    pausedSuspended.add(pkg)
+                }
+            } catch (_: Throwable) {}
+        }
+
+        val pausedHidden = HashSet<String>()
+        val trackedHid = getTrackedHiddenPackages(appCtx)
+        for (pkg in trackedHid) {
+            try {
+                if (dpm.setApplicationHidden(admin, pkg, false)) {
+                    pausedHidden.add(pkg)
+                }
+            } catch (_: Throwable) {}
+        }
+
+        val pausedRestrictions = HashSet<String>()
+        try {
+            val cur = dpm.getUserRestrictions(admin)
+            for (key in FREE_MODE_PAUSABLE_RESTRICTIONS) {
+                if (cur.getBoolean(key, false)) {
+                    try {
+                        dpm.clearUserRestriction(admin, key)
+                        pausedRestrictions.add(key)
+                    } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {}
+
+        val wasCamDisabled = try { dpm.getCameraDisabled(admin) } catch (_: Throwable) { false }
+        if (wasCamDisabled) {
+            try { dpm.setCameraDisabled(admin, false) } catch (_: Throwable) {}
+        }
+
+        val wasStatusBarDisabled = sp.getBoolean(KEY_MDM_STATUS_BAR_DISABLED, false)
+        if (wasStatusBarDisabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try { dpm.setStatusBarDisabled(admin, false) } catch (_: Throwable) {}
+        }
+
+        val wasScreenshotsDisabled = try { dpm.getScreenCaptureDisabled(admin) } catch (_: Throwable) { false }
+        if (wasScreenshotsDisabled) {
+            try { dpm.setScreenCaptureDisabled(admin, false) } catch (_: Throwable) {}
+        }
+
+        val wasMasterMuted = sp.getBoolean(KEY_MDM_MASTER_MUTED, false)
+        if (wasMasterMuted) {
+            try { dpm.setMasterVolumeMuted(admin, false) } catch (_: Throwable) {}
+        }
+
+        val prevKeyguardFlags = try { dpm.getKeyguardDisabledFeatures(admin) } catch (_: Throwable) { 0 }
+        if (prevKeyguardFlags != DevicePolicyManager.KEYGUARD_DISABLE_FEATURES_NONE) {
+            try { dpm.setKeyguardDisabledFeatures(admin, DevicePolicyManager.KEYGUARD_DISABLE_FEATURES_NONE) } catch (_: Throwable) {}
+        }
+
+        val prevKioskPkg = sp.getString(KEY_MDM_KIOSK_PKG, "").orEmpty()
+        if (prevKioskPkg.isNotEmpty()) {
+            try { dpm.setLockTaskPackages(admin, emptyArray()) } catch (_: Throwable) {}
+        }
+
+        sp.edit()
+            .putBoolean(KEY_FREE_PAUSE_ACTIVE, true)
+            .putStringSet(KEY_FREE_PAUSED_SUSPENDED, pausedSuspended)
+            .putStringSet(KEY_FREE_PAUSED_HIDDEN, pausedHidden)
+            .putStringSet(KEY_FREE_PAUSED_RESTRICTIONS, pausedRestrictions)
+            .putBoolean(KEY_FREE_PAUSED_CAMERA, wasCamDisabled)
+            .putBoolean(KEY_FREE_PAUSED_STATUS_BAR, wasStatusBarDisabled)
+            .putBoolean(KEY_FREE_PAUSED_SCREENSHOTS, wasScreenshotsDisabled)
+            .putBoolean(KEY_FREE_PAUSED_MASTER_MUTE, wasMasterMuted)
+            .putInt(KEY_FREE_PAUSED_KEYGUARD_FLAGS, prevKeyguardFlags)
+            .putString(KEY_FREE_PAUSED_KIOSK_PKG, prevKioskPkg)
+            .putBoolean(KEY_MDM_STATUS_BAR_DISABLED, false)
+            .putBoolean(KEY_MDM_MASTER_MUTED, false)
+            .putString(KEY_MDM_KIOSK_PKG, "")
+            .commit()
+        invalidateInstalledAppsCache()
+    }
+
+    /**
+     * Automatically restores every saved user-facing MDM policy the instant timed Free Mode expires,
+     * is ended early, or is overridden by the Administrator!
+     */
+    fun restoreMdmAfterFreeModeIfNeeded(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val sp = appCtx.getSharedPreferences(MDM_PREFS_NAME, Context.MODE_PRIVATE)
+        if (!sp.getBoolean(KEY_FREE_PAUSE_ACTIVE, false)) return false
+
+        val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+        val admin = SentinelDeviceAdminReceiver.getComponentName(appCtx)
+        val isDo = dpm != null && try { dpm.isDeviceOwnerApp(appCtx.packageName) } catch (_: Throwable) { false }
+
+        val pausedSuspended = HashSet(sp.getStringSet(KEY_FREE_PAUSED_SUSPENDED, emptySet()) ?: emptySet())
+        val pausedHidden = HashSet(sp.getStringSet(KEY_FREE_PAUSED_HIDDEN, emptySet()) ?: emptySet())
+        val pausedRestrictions = HashSet(sp.getStringSet(KEY_FREE_PAUSED_RESTRICTIONS, emptySet()) ?: emptySet())
+        val wasCamDisabled = sp.getBoolean(KEY_FREE_PAUSED_CAMERA, false)
+        val wasStatusBarDisabled = sp.getBoolean(KEY_FREE_PAUSED_STATUS_BAR, false)
+        val wasScreenshotsDisabled = sp.getBoolean(KEY_FREE_PAUSED_SCREENSHOTS, false)
+        val wasMasterMuted = sp.getBoolean(KEY_FREE_PAUSED_MASTER_MUTE, false)
+        val prevKeyguardFlags = sp.getInt(KEY_FREE_PAUSED_KEYGUARD_FLAGS, 0)
+        val prevKioskPkg = sp.getString(KEY_FREE_PAUSED_KIOSK_PKG, "").orEmpty()
+
+        // Clear flag first so even partial OEM errors never leave it stuck in a loop
+        sp.edit()
+            .putBoolean(KEY_FREE_PAUSE_ACTIVE, false)
+            .remove(KEY_FREE_PAUSED_SUSPENDED)
+            .remove(KEY_FREE_PAUSED_HIDDEN)
+            .remove(KEY_FREE_PAUSED_RESTRICTIONS)
+            .putBoolean(KEY_FREE_PAUSED_CAMERA, false)
+            .putBoolean(KEY_FREE_PAUSED_STATUS_BAR, false)
+            .putBoolean(KEY_FREE_PAUSED_SCREENSHOTS, false)
+            .putBoolean(KEY_FREE_PAUSED_MASTER_MUTE, false)
+            .putInt(KEY_FREE_PAUSED_KEYGUARD_FLAGS, 0)
+            .putString(KEY_FREE_PAUSED_KIOSK_PKG, "")
+            .commit()
+
+        if (!isDo || dpm == null) return true
+
+        if (pausedSuspended.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            for (pkg in pausedSuspended) {
+                try { dpm.setPackagesSuspended(admin, arrayOf(pkg), true) } catch (_: Throwable) {}
+            }
+        }
+        for (pkg in pausedHidden) {
+            try { dpm.setApplicationHidden(admin, pkg, true) } catch (_: Throwable) {}
+        }
+        for (key in pausedRestrictions) {
+            try { dpm.addUserRestriction(admin, key) } catch (_: Throwable) {}
+        }
+        if (wasCamDisabled) {
+            try { dpm.setCameraDisabled(admin, true) } catch (_: Throwable) {}
+        }
+        if (wasStatusBarDisabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                dpm.setStatusBarDisabled(admin, true)
+                sp.edit().putBoolean(KEY_MDM_STATUS_BAR_DISABLED, true).apply()
+            } catch (_: Throwable) {}
+        }
+        if (wasScreenshotsDisabled) {
+            try { dpm.setScreenCaptureDisabled(admin, true) } catch (_: Throwable) {}
+        }
+        if (wasMasterMuted) {
+            try {
+                dpm.setMasterVolumeMuted(admin, true)
+                sp.edit().putBoolean(KEY_MDM_MASTER_MUTED, true).apply()
+            } catch (_: Throwable) {}
+        }
+        if (prevKeyguardFlags != DevicePolicyManager.KEYGUARD_DISABLE_FEATURES_NONE) {
+            try { dpm.setKeyguardDisabledFeatures(admin, prevKeyguardFlags) } catch (_: Throwable) {}
+        }
+        if (prevKioskPkg.isNotEmpty()) {
+            try { mdmSetKioskApp(appCtx, prevKioskPkg) } catch (_: Throwable) {}
+        }
+        invalidateInstalledAppsCache()
+        return true
     }
 
     /** #8: Auto-repairs runtime permissions silently in Device Owner mode if reset by an OS update. */
