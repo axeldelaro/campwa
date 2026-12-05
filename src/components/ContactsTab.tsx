@@ -1,23 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import {
-  BookUser,
-  Check,
-  Copy,
-  Mail,
-  MessageSquare,
-  Phone,
-  RefreshCw,
-  Search,
-} from 'lucide-react';
+import { BookUser, Check, Copy, Mail, Phone, RefreshCw, Search } from 'lucide-react';
 import type { SharedContactItem } from '../types/sentinel';
 
 interface ContactsTabProps {
   contacts: SharedContactItem[];
   loading: boolean;
   error: string | null;
-  canSendSms: boolean;
   onRefresh: (query?: string) => Promise<void>;
-  onSendSmsToContact: (phone: string, name: string) => void;
 }
 
 function initialsOf(name: string): string {
@@ -32,9 +21,7 @@ export const ContactsTab: React.FC<ContactsTabProps> = ({
   contacts,
   loading,
   error,
-  canSendSms,
   onRefresh,
-  onSendSmsToContact,
 }) => {
   const [search, setSearch] = useState('');
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
@@ -66,19 +53,19 @@ export const ContactsTab: React.FC<ContactsTabProps> = ({
     <div className="space-y-3.5">
       {/* Header & Search */}
       <div className="sc-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
-              <BookUser className="h-4 w-4" />
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
+              <BookUser className="h-5 w-5" />
             </div>
             <div>
               <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
-                Répertoire Contacts
+                Contacts
               </h2>
-              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+              <p className="sc-tabular text-xs text-gray-500 dark:text-gray-400">
                 {contacts.length > 0
-                  ? `${filtered.length} affiché${filtered.length > 1 ? 's' : ''} sur ${contacts.length}`
-                  : 'Carnet d’adresses de l’appareil géré'}
+                  ? `${filtered.length} contact${filtered.length > 1 ? 's' : ''} sur ${contacts.length}`
+                  : 'Répertoire de l’appareil géré'}
               </p>
             </div>
           </div>
@@ -87,14 +74,14 @@ export const ContactsTab: React.FC<ContactsTabProps> = ({
             type="button"
             disabled={loading}
             onClick={() => void onRefresh('')}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Actualiser</span>
           </button>
         </div>
 
-        <div className="relative mt-3">
+        <div className="relative mt-3.5">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
@@ -112,12 +99,12 @@ export const ContactsTab: React.FC<ContactsTabProps> = ({
         )}
       </div>
 
-      {/* Contacts List */}
+      {/* Contacts Directory */}
       <div className="sc-card overflow-hidden">
         {loading && contacts.length === 0 ? (
           <div className="flex items-center justify-center py-12 text-xs text-gray-500">
             <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-            Chargement des contacts de l’appareil…
+            Chargement du répertoire…
           </div>
         ) : filtered.length === 0 ? (
           <div className="px-4 py-12 text-center">
@@ -134,7 +121,7 @@ export const ContactsTab: React.FC<ContactsTabProps> = ({
                 className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white hover:bg-blue-700"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Charger le répertoire
+                Charger les contacts
               </button>
             )}
           </div>
@@ -156,7 +143,7 @@ export const ContactsTab: React.FC<ContactsTabProps> = ({
                         {contact.name || 'Sans nom'}
                       </p>
                       {contact.phones.length > 0 && (
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                           {contact.phones.slice(0, 2).map((phone) => (
                             <span
                               key={phone}
@@ -192,22 +179,11 @@ export const ContactsTab: React.FC<ContactsTabProps> = ({
                       </button>
                       <a
                         href={`tel:${primaryPhone}`}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition hover:bg-emerald-50 hover:text-emerald-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300"
                         title={`Appeler ${contact.name || primaryPhone}`}
                       >
                         <Phone className="h-3.5 w-3.5" />
                       </a>
-                      {canSendSms && (
-                        <button
-                          type="button"
-                          onClick={() => onSendSmsToContact(primaryPhone, contact.name || primaryPhone)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-2 text-[11px] font-semibold text-white sc-solid-white transition hover:bg-blue-700"
-                          title={`Envoyer un SMS à ${contact.name || primaryPhone}`}
-                        >
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          <span className="hidden sm:inline">SMS</span>
-                        </button>
-                      )}
                     </div>
                   )}
                 </div>

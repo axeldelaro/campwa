@@ -23,17 +23,10 @@ class BootReceiver : BroadcastReceiver() {
         ) {
             try {
                 val appCtx = context.applicationContext
-                if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-                    MdmAutoUpdater.handlePostUpdateRebootIfPending(appCtx, "package_replaced")
-                }
-
                 val prefs = PortalPreferences(appCtx)
                 val sc = SelfControlStore(appCtx)
                 if (sc.selfControlEnabled) {
                     sc.selfControlEnabled = false
-                }
-                if (prefs.getEffectiveFreeModeUntilMs() <= 0L) {
-                    com.sentinelcam.app.control.SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(appCtx)
                 }
                 if (sc.dnsVpnEnabled) {
                     SentinelDnsVpnService.ensureRunningIfEnabled(appCtx)
@@ -45,26 +38,16 @@ class BootReceiver : BroadcastReceiver() {
                     action == "android.intent.action.QUICKBOOT_POWERON" ||
                     action == "com.htc.intent.action.QUICKBOOT_POWERON"
 
-                // Always start persistent service on boot/update for managed or Device Owner devices
-                // (OTA boot check runs inside CameraForegroundService so Android never kills it after 10s!)
-                if ((prefs.onboardingCompleted || prefs.parentManaged || MdmAutoUpdater.isDeviceOwner(appCtx)) &&
-                    !prefs.userManuallyStopped
-                ) {
+                // Always start persistent service on boot/update for configured devices
+                if ((prefs.onboardingCompleted || prefs.parentManaged) && !prefs.userManuallyStopped) {
                     PortalWatchdogJobService.scheduleWatchdog(appCtx)
                     KeepAliveReceiver.scheduleNextPulse(appCtx)
                     if (prefs.autoStartOnBoot ||
                         prefs.parentManaged ||
-                        MdmAutoUpdater.isDeviceOwner(appCtx) ||
                         action == Intent.ACTION_USER_PRESENT ||
                         isBootOrUpdate
                     ) {
                         CameraForegroundService.ensureRunningSafely(appCtx)
-                        if (action == Intent.ACTION_BOOT_COMPLETED ||
-                            action == Intent.ACTION_USER_PRESENT ||
-                            action == Intent.ACTION_POWER_CONNECTED
-                        ) {
-                            MdmAutoUpdater.nudgeBootCheckIfPending(appCtx)
-                        }
                     }
                 }
             } catch (_: Throwable) {

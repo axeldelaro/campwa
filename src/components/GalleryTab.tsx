@@ -83,32 +83,34 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
   const isBusy = viewMode === 'public' ? loading : quarantineLoading;
 
   return (
-    <div className="space-y-3 rounded-2xl border border-white/[0.07] bg-zinc-900/65 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-xl border border-white/[0.07] bg-zinc-950 p-1">
+    <div className="sc-card space-y-3.5 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="sc-segment grid-cols-2">
           <button
             type="button"
             onClick={() => handleSwitchMode('public')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              viewMode === 'public' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              viewMode === 'public'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
             }`}
           >
             <ImageIcon className="h-3.5 w-3.5" />
             <span>Galerie</span>
-            {totalCount > 0 && <span className="opacity-65">({totalCount})</span>}
+            {totalCount > 0 && <span className="sc-tabular opacity-65">({totalCount})</span>}
           </button>
           <button
             type="button"
             onClick={() => handleSwitchMode('quarantine')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
               viewMode === 'quarantine'
-                ? 'bg-white text-zinc-950'
-                : 'text-zinc-400 hover:text-white'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
             }`}
           >
             <Lock className="h-3.5 w-3.5" />
             <span>Quarantaine</span>
-            {quarantineCount > 0 && <span className="opacity-65">({quarantineCount})</span>}
+            {quarantineCount > 0 && <span className="sc-tabular opacity-65">({quarantineCount})</span>}
           </button>
         </div>
 
@@ -118,7 +120,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
           onClick={() =>
             viewMode === 'public' ? void onRefresh(activeAlbum) : void onRefreshQuarantine()
           }
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white disabled:opacity-40"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-45 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.08]"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`} />
           <span>Actualiser</span>
@@ -126,20 +128,18 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
       </div>
 
       {viewMode === 'quarantine' && (
-        <div className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-zinc-950/75 px-3 py-2 text-[11px] text-zinc-400">
-          <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-          <span>
-            Dossier verrouillé inaccessible depuis la galerie et les fichiers du téléphone.
-          </span>
+        <div className="flex items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-[11px] text-gray-600 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-gray-300">
+          <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span>Dossier verrouillé inaccessible depuis la galerie de l’appareil.</span>
         </div>
       )}
 
       {canViewGallery && !canManageFiles && (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
-            Pour mettre en quarantaine ou supprimer des photos à distance, autorisez « Gestion des
-            fichiers médias » une fois dans AdminHub sur l’appareil géré.
+            Pour mettre en quarantaine ou supprimer des photos, autorisez « Gestion des fichiers
+            médias » dans AdminHub sur l’appareil géré.
           </span>
         </div>
       )}
@@ -148,12 +148,12 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
         <div
           className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs ${
             actionFeedback.ok
-              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-              : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-500/10 dark:text-emerald-200'
+              : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200'
           }`}
         >
           <span>{actionFeedback.text}</span>
-          <button type="button" onClick={onDismissFeedback} className="text-zinc-400 hover:text-white">
+          <button type="button" onClick={onDismissFeedback} className="opacity-70 hover:opacity-100">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -164,10 +164,10 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
           <button
             type="button"
             onClick={() => void onRefresh('')}
-            className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+            className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
               activeAlbum === ''
-                ? 'bg-white text-zinc-950'
-                : 'border border-white/10 bg-zinc-950 text-zinc-400 hover:text-white'
+                ? 'bg-slate-900 text-white sc-solid-white dark:bg-blue-600'
+                : 'border border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300'
             }`}
           >
             Toutes
@@ -179,38 +179,36 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
               onClick={() => void onRefresh(alb.name)}
               className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
                 activeAlbum === alb.name
-                  ? 'bg-white text-zinc-950'
-                  : 'border border-white/10 bg-zinc-950 text-zinc-400 hover:text-white'
+                  ? 'bg-slate-900 text-white sc-solid-white dark:bg-blue-600'
+                  : 'border border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300'
               }`}
             >
-              {alb.name} <span className="opacity-60">({alb.count})</span>
+              {alb.name} <span className="sc-tabular opacity-65">({alb.count})</span>
             </button>
           ))}
         </div>
       )}
 
       {error && (
-        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200">
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200">
           {error}
         </div>
       )}
 
       {!canViewGallery && !error && (
-        <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-4 text-xs text-zinc-400">
+        <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-xs text-gray-600 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-gray-400">
           Autorisez « Accès médias & photos » dans AdminHub (onglet Appareil) sur l’appareil géré.
         </div>
       )}
 
       {isBusy && shownItems.length === 0 ? (
-        <div className="flex items-center justify-center py-12 text-xs text-zinc-400">
+        <div className="flex items-center justify-center py-12 text-xs text-gray-500">
           <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
           Chargement…
         </div>
       ) : shownItems.length === 0 && !error ? (
-        <div className="py-10 text-center text-xs text-zinc-500">
-          {viewMode === 'quarantine'
-            ? 'Aucune photo en quarantaine.'
-            : 'Aucune photo trouvée.'}
+        <div className="py-10 text-center text-xs text-gray-500 dark:text-gray-400">
+          {viewMode === 'quarantine' ? 'Aucune photo en quarantaine.' : 'Aucune photo trouvée.'}
         </div>
       ) : (
         <>
@@ -223,7 +221,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
                   setConfirmDeleteId(null);
                   void onSelectPhoto(item);
                 }}
-                className="group relative aspect-square overflow-hidden rounded-xl border border-white/[0.06] bg-zinc-950 text-left transition hover:border-white/25"
+                className="group relative aspect-square overflow-hidden rounded-xl border border-gray-200 bg-gray-100 text-left transition hover:border-blue-400 dark:border-white/[0.08] dark:bg-white/[0.04]"
               >
                 <img
                   src={`data:image/jpeg;base64,${item.thumbBase64}`}
@@ -246,7 +244,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
                 type="button"
                 disabled={loading}
                 onClick={() => void onLoadMore()}
-                className="rounded-xl border border-white/10 bg-zinc-950 px-4 py-2 text-xs font-medium text-zinc-200 hover:border-white/25 disabled:opacity-40"
+                className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-xs font-semibold text-gray-700 transition hover:bg-gray-50 disabled:opacity-45 dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-200"
               >
                 {loading ? 'Chargement…' : 'Charger plus'}
               </button>
@@ -255,27 +253,29 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
         </>
       )}
 
-      {/* Fullscreen Photo Viewer with Quarantine / Restore / Delete */}
+      {/* Fullscreen Photo Viewer */}
       {lightboxPhoto && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 backdrop-blur-sm sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-4"
           onClick={onCloseLightbox}
         >
           <div
-            className="w-full max-w-2xl overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 shadow-2xl"
+            className="w-full max-w-2xl overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-white/10 dark:bg-[#131720]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] px-4 py-3 text-xs">
+            <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 text-xs dark:border-white/[0.07]">
               <div className="min-w-0 truncate">
-                <span className="font-medium text-white">{lightboxPhoto.item.name}</span>
-                <span className="ml-2 text-zinc-500">
+                <span className="font-semibold text-gray-900 dark:text-white">
+                  {lightboxPhoto.item.name}
+                </span>
+                <span className="ml-2 text-gray-500">
                   {new Date(lightboxPhoto.item.dateTaken).toLocaleDateString('fr-FR')}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={onCloseLightbox}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+                className="rounded-lg p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/10 dark:hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -283,7 +283,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
 
             <div className="flex min-h-[240px] items-center justify-center bg-black p-2">
               {lightboxPhoto.loading ? (
-                <div className="flex items-center gap-2 text-xs text-zinc-400">
+                <div className="flex items-center gap-2 text-xs text-gray-300">
                   <RefreshCw className="h-4 w-4 animate-spin" />
                   <span>Chargement…</span>
                 </div>
@@ -302,26 +302,25 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
               <div
                 className={`mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
                   actionFeedback.ok
-                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-                    : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-500/10 dark:text-emerald-200'
+                    : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200'
                 }`}
               >
                 <span>{actionFeedback.text}</span>
-                <button type="button" onClick={onDismissFeedback} className="text-zinc-400 hover:text-white">
+                <button type="button" onClick={onDismissFeedback} className="opacity-70 hover:opacity-100">
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
 
-            {/* Parent Moderation Bar: Quarantine / Restore / Delete / Download */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 px-4 py-3 text-xs dark:border-white/[0.07]">
               <div className="flex flex-wrap items-center gap-2">
                 {lightboxPhoto.item.quarantined ? (
                   <button
                     type="button"
                     disabled={actionBusy}
                     onClick={() => void onRestoreQuarantine(lightboxPhoto.item)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-45 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
                   >
                     {actionBusy ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -335,7 +334,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
                     type="button"
                     disabled={actionBusy}
                     onClick={() => void onQuarantinePhoto(lightboxPhoto.item)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-45 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
                   >
                     {actionBusy ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -358,21 +357,21 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
                         void onDeletePhoto(lightboxPhoto.item);
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-3 py-2 font-semibold text-white hover:bg-rose-400 disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 font-semibold text-white sc-solid-white hover:bg-rose-500 disabled:opacity-45"
                   >
                     {actionBusy ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <Trash2 className="h-3.5 w-3.5" />
                     )}
-                    <span>{actionBusy ? 'Suppression…' : 'Confirmer suppression'}</span>
+                    <span>{actionBusy ? 'Suppression…' : 'Confirmer'}</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     disabled={actionBusy}
                     onClick={() => setConfirmDeleteId(lightboxPhoto.item.id)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-45 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>Supprimer</span>
@@ -384,7 +383,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
                 <a
                   href={`data:image/jpeg;base64,${lightboxPhoto.base64}`}
                   download={lightboxPhoto.item.name || `photo-${lightboxPhoto.item.id}.jpg`}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-2 font-semibold text-zinc-950 hover:bg-zinc-200"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 font-semibold text-white sc-solid-white hover:bg-blue-700"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>Enregistrer</span>

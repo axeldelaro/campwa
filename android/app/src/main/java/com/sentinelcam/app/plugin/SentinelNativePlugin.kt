@@ -82,21 +82,6 @@ import org.json.JSONObject
             ]
         ),
         Permission(
-            alias = "sms",
-            strings = [
-                Manifest.permission.READ_SMS,
-                Manifest.permission.SEND_SMS
-            ]
-        ),
-        Permission(
-            alias = "callLog",
-            strings = [
-                Manifest.permission.READ_CALL_LOG,
-                Manifest.permission.READ_PHONE_STATE,
-                Manifest.permission.ANSWER_PHONE_CALLS
-            ]
-        ),
-        Permission(
             alias = "galleryModern",
             strings = [
                 "android.permission.READ_MEDIA_IMAGES"
@@ -730,11 +715,10 @@ class SentinelNativePlugin : Plugin() {
         val durationMin = (call.getInt("durationMinutes", 30) ?: 30).coerceIn(0, 1440)
         if (durationMin == 0) {
             prefs.clearTimedFreeMode()
-            SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(context)
             prefs.appendSecurityEvent(
                 "admin",
                 "Accès libre temporaire terminé",
-                "Fin anticipée de la période d’accès libre (code 314) — règles réactivées."
+                "Fin anticipée de la période d’accès libre — règles réactivées."
             )
             CameraForegroundService.notifyFreeModeChanged(context)
             call.resolve(buildPortalStateObject())
@@ -749,7 +733,6 @@ class SentinelNativePlugin : Plugin() {
         } catch (_: Throwable) {
         }
         prefs.setTimedFreeMode(durationMin, now)
-        SystemControlHelper.suspendMdmForFreeMode(context)
         prefs.appendSecurityEvent(
             "admin",
             "Accès libre temporaire ($durationMin min)",
@@ -1514,10 +1497,10 @@ class SentinelNativePlugin : Plugin() {
             put("contacts", contactsGranted)
             put("location", locationGranted)
             put("backgroundLocation", bgLocationGranted)
-            put("sms", smsGranted)
-            put("readSms", readSmsGranted)
-            put("callLog", CallLogHelper.hasCallLogPermission(context))
-            put("callScreening", CallLogHelper.hasCallScreeningRole(context))
+            put("sms", false)
+            put("readSms", false)
+            put("callLog", false)
+            put("callScreening", false)
             put("writeSettings", SystemControlHelper.canWriteSystemSettings(context))
             put("notificationListener", SentinelNotificationService.isNotificationAccessEnabled(context))
             put("gallery", GalleryHelper.hasGalleryPermission(context))

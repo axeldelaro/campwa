@@ -10,14 +10,11 @@ import {
   LayoutDashboard,
   Lock,
   MapPin,
-  MessageSquare,
-  Phone,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   Sparkles,
-  Sun,
   Unlock,
   Wifi,
 } from 'lucide-react';
@@ -173,7 +170,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       setPortal(next);
       setCheatModalOpen(false);
       setCheatCodeInput('');
-      setPairMessage('Gestion administrateur et mode MDM retirés. L’application peut être désinstallée.');
+      setPairMessage('Gestion administrateur retirée. L’application peut maintenant être désinstallée.');
     } catch (err) {
       setCheatError(err instanceof Error ? err.message : 'Code invalide.');
     } finally {
@@ -455,36 +452,12 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       action: () => runAction(() => SentinelNative.requestContactsPermission()),
     });
   }
-  if (!p.sms || !p.readSms) {
-    missingOsSteps.push({
-      key: 'sms',
-      label: 'Messages SMS',
-      icon: MessageSquare,
-      action: () => runAction(() => SentinelNative.requestSmsPermission()),
-    });
-  }
-  if (!p.sms || !p.readSms || !hasAccessibility) {
+  if (!hasAccessibility) {
     missingOsSteps.push({
       key: 'restricted-settings',
       label: 'Paramètres restreints Android 13+ (⋮ → Autoriser)',
       icon: ShieldAlert,
       action: () => runAction(() => SentinelNative.openAppPermissionsSettings()),
-    });
-  }
-  if (!p.callLog) {
-    missingOsSteps.push({
-      key: 'call-log',
-      label: 'Journal d’appels',
-      icon: Phone,
-      action: () => runAction(() => SentinelNative.requestCallLogPermission()),
-    });
-  }
-  if (!p.writeSettings) {
-    missingOsSteps.push({
-      key: 'write-settings',
-      label: 'Luminosité & paramètres système',
-      icon: Sun,
-      action: () => runAction(() => SentinelNative.requestWriteSettingsPermission()),
     });
   }
 
@@ -652,8 +625,8 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 <span>Retrait administrateur hors-ligne</span>
               </div>
               <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
-                Saisissez le code PIN administrateur pour lever immédiatement le mode MDM, restaurer
-                les applications et autoriser la désinstallation d’AdminHub.
+                Saisissez le code PIN administrateur pour retirer immédiatement la gestion,
+                restaurer tous les accès et autoriser la désinstallation d’AdminHub.
               </p>
               <input
                 type="password"
@@ -1172,12 +1145,6 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Administration active
               </span>
-              {st?.systemStatus?.mdmDeviceOwner && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
-                  <Lock className="h-3.5 w-3.5" />
-                  MDM système
-                </span>
-              )}
               {st?.dnsVpnEnabled && (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 font-medium text-slate-700 dark:bg-white/[0.07] dark:text-slate-200">
                   <Globe className="h-3.5 w-3.5" />

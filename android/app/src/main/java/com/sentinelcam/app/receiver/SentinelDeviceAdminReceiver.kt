@@ -5,43 +5,13 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.PersistableBundle
-import com.sentinelcam.app.MainActivity
 import com.sentinelcam.app.service.CameraForegroundService
 import com.sentinelcam.app.storage.PortalPreferences
 
 /**
- * Standard Android Device Administration Receiver (Parental Control / Background Protection).
- * Protects the background portal against accidental stopping or uninstallation when explicitly
- * activated by the device owner with an Administrator PIN code.
+ * Standard Android Device Administration Receiver (Lock Screen & Anti-Uninstall Protection).
  */
 class SentinelDeviceAdminReceiver : DeviceAdminReceiver() {
-
-    @Suppress("DEPRECATION")
-    override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
-        super.onProfileProvisioningComplete(context, intent)
-        try {
-            val persistable = intent.getParcelableExtra<PersistableBundle>(
-                DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE
-            )
-            val bundle = intent.getBundleExtra(
-                DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE
-            )
-            MdmProvisioningHelper.applyManagedDeviceProvisioning(
-                context = context,
-                persistableExtras = persistable,
-                bundleExtras = bundle
-            )
-            // On Android 8–10 (before ADMIN_POLICY_COMPLIANCE), launch MainActivity cleanly
-            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
-                val launch = Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                }
-                context.startActivity(launch)
-            }
-        } catch (_: Throwable) {
-        }
-    }
 
     override fun onEnabled(context: Context, intent: Intent) {
         super.onEnabled(context, intent)

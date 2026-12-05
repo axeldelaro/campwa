@@ -145,24 +145,21 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v32.0.${{ github.run_number }}
-          name: "AdminHub v32.0.${{ github.run_number }} (Audit Intégral + Accès Libre Temporaire Logo/314 + Correctifs OTA/DNS/GPS/MDM)"
+          tag_name: v33.0.${{ github.run_number }}
+          name: "AdminHub v33.0.${{ github.run_number }} (Édition Épurée Pro — Sans MDM, Sans SMS, Contacts & Interface Refondue)"
           body: |
-            ### AdminHub v32.0 (`v32.0.${{ github.run_number }}`)
+            ### AdminHub v33.0 (`v33.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Accès libre temporaire via le logo AdminHub + code `314`** :
-              - 7 appuis rapides sur le logo AdminHub ouvrent la fenêtre d’accès libre temporaire (15 min, 30 min, 1 h, 2 h, 4 h, Minuit ou durée personnalisée).
-              - Suspend temporairement tous les blocages d’applis, quotas, pare-feu DNS et restrictions MDM utilisateur (applis masquées/suspendues, caméra, barre d’état, volume, kiosque…) tout en **conservant** la protection anti-désinstallation / anti-reset / horloge verrouillée.
-              - Réactivation 100 % automatique de chaque règle et restriction MDM dès la fin du minuteur (y compris écran éteint ou après redémarrage, avec protection horloge monotone).
-            - **Audit complet & correctifs critiques de chaque zone** :
-              - **Pare-feu DNS / VPN** : respecte désormais le mode Libre (bypass immédiat des blocages & DNS Famille puis reprise automatique).
-              - **Mises à jour MDM OTA & démarrage** : lève et restaure temporairement `DISALLOW_INSTALL_APPS` / sources inconnues autour de l’auto-mise à jour, relance la détection post-Direct Boot au déverrouillage/réseau et vérifie toutes les 2 h.
-              - **Localisation GPS Ping** : utilisation de `FUSED_PROVIDER` (Android 12+) et course parallèle GPS + Réseau pour un fix fiable même en intérieur.
-              - **Accès Contacts, SMS, Galerie & Position** : autorisations synchronisées automatiquement sur les appareils gérés + retour toast visible sur tous les onglets (y compris MDM & DNS).
-
-            `MDM_SIGNATURE_CHECKSUM:${{ env.MDM_SIG_HASH }}`
+            - **Interface professionnelle épurée de bout en bout** :
+              - Harmonie claire / sombre native sur 100 % des écrans (connexion, liste d’appareils, contrôle, DNS, position, contacts, photos et caméra).
+              - 5 onglets directs et lisibles sans empilement : **Contrôle** · **DNS** · **Position** · **Contacts** · **Médias**.
+            - **Suppression complète du MDM et du contrôle SMS** :
+              - Association ultra-simple par **code à 6 caractères** uniquement (suppression de l’enrôlement QR MDM, des politiques Device Owner et des permissions SMS/appels).
+              - Migration propre au premier lancement pour lever automatiquement d’éventuelles anciennes restrictions MDM sur les appareils mis à jour.
+            - **Essentiel conservé et fiabilisé** :
+              - Modes **Verrouillé / Géré / Libre**, **Écran gelé**, **Image / Message imposé**, **Temps d’écran & quotas**, **Pare-feu DNS / VPN**, **Position GPS (Ping)**, **Répertoire Contacts**, **Galerie Photos & Caméra en direct**, et **Accès libre temporaire via le logo + code `314`**.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

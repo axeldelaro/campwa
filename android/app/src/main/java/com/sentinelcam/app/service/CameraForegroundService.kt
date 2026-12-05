@@ -225,21 +225,16 @@ class CameraForegroundService : Service() {
             prefs.reelsCooldownUntilMs = 0L
         } catch (_: Throwable) {
         }
-        // #8: Silently self-heal MDM auto-grant permissions + update Android Enterprise org label ("l’administrateur")
-        // + restore paused MDM policies if a timed Free Mode expired while the device was off/rebooting!
+        // v33: One-time clean migration off legacy MDM policies so previously enrolled devices never keep orphaned locks
         serviceScope.launch(Dispatchers.IO) {
             try {
-                SystemControlHelper.reapplyMdmAutoPermissions(applicationContext)
-                if (prefs.getEffectiveFreeModeUntilMs() <= 0L) {
-                    SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)
+                val migSp = applicationContext.getSharedPreferences("adminhub_migration_v33", Context.MODE_PRIVATE)
+                if (!migSp.getBoolean("mdm_cleaned", false)) {
+                    SystemControlHelper.clearAllMdmControlsOnUnpair(applicationContext)
+                    migSp.edit().putBoolean("mdm_cleaned", true).apply()
                 }
             } catch (_: Throwable) {
             }
-        }
-        // v31: Reliable persistent boot/startup OTA check with network-ready retries (15s / 50s / 120s)
-        try {
-            com.sentinelcam.app.receiver.MdmAutoUpdater.scheduleBootCheckWithRetry(applicationContext)
-        } catch (_: Throwable) {
         }
         createNotificationChannel()
     }
@@ -745,7 +740,6 @@ class CameraForegroundService : Service() {
     private fun startEcoTelemetryAndExpiryLoop() {
         serviceScope.launch(Dispatchers.IO) {
             var tick = 0
-            var lastPeriodicOtaCheckMs = 0L
             while (isActive) {
                 val viewerActive = isStreaming || (System.currentTimeMillis() - lastViewerSeenMs) < 40_000L
                 signalingEngine?.setHighAvailabilityMode(viewerActive)
@@ -753,32 +747,11 @@ class CameraForegroundService : Service() {
                 delay(if (viewerActive) 3_000L else 60_000L)
                 if (!isRunning) continue
                 val now = System.currentTimeMillis()
-                // Auto-restore paused MDM locks when timed Free Mode expires (even while screen is OFF!)
-                if (SystemControlHelper.hasPausedMdmForFreeMode(applicationContext) &&
-                    prefs.getEffectiveFreeModeUntilMs(now) <= 0L
-                ) {
-                    try {
-                        prefs.clearTimedFreeMode()
-                        if (SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)) {
-                            appLockMonitor?.refreshSchedule()
-                            pushScreenTimeSnapshotToAllControlChannels()
-                            notifyStateListeners()
-                        }
-                    } catch (_: Throwable) {
-                    }
-                }
-                // Periodic background MDM OTA check every 2 hours
-                if (now - lastPeriodicOtaCheckMs > 2L * 3600_000L) {
-                    lastPeriodicOtaCheckMs = now
-                    try {
-                        com.sentinelcam.app.receiver.MdmAutoUpdater.scheduleCheckAsync(
-                            context = applicationContext,
-                            trigger = "periodic",
-                            installIfAvailable = true,
-                            forceInstall = false
-                        )
-                    } catch (_: Throwable) {
-                    }
+                if (prefs.parentFreeModeUntilMs > 0L && prefs.getEffectiveFreeModeUntilMs(now) <= 0L) {
+                    prefs.clearTimedFreeMode()
+                    appLockMonitor?.refreshSchedule()
+                    pushScreenTimeSnapshotToAllControlChannels()
+                    notifyStateListeners()
                 }
                 if (isStreaming) {
                     enforceActiveViewerValidity()
@@ -803,7 +776,6 @@ class CameraForegroundService : Service() {
         val globalLocation = managed || prefs.globalAllowLocation
         val globalDevInfo = managed || prefs.globalAllowDeviceInfo
         val globalIntercom = managed || prefs.globalAllowIntercom
-        val globalSms = managed || prefs.globalAllowSmsRelay
         val globalControl = managed || prefs.globalAllowDeviceControl
 
         if (channelId == OWNER_CHANNEL_ID) {
@@ -819,7 +791,7 @@ class CameraForegroundService : Service() {
                 allowLocation = globalLocation,
                 allowDeviceInfo = globalDevInfo,
                 allowIntercom = globalIntercom,
-                allowSmsRelay = globalSms,
+                allowSmsRelay = false,
                 allowDeviceControl = globalControl
             )
         }
@@ -866,7 +838,7 @@ class CameraForegroundService : Service() {
             allowLocation = globalLocation && prof.allowLocation,
             allowDeviceInfo = globalDevInfo && prof.allowDeviceInfo,
             allowIntercom = globalIntercom && prof.allowIntercom,
-            allowSmsRelay = globalSms && prof.allowSmsRelay,
+            allowSmsRelay = false,
             allowDeviceControl = globalControl && prof.allowDeviceControl
         )
     }
@@ -1132,8 +1104,6 @@ class CameraForegroundService : Service() {
         }
         val contacts = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) ==
             PackageManager.PERMISSION_GRANTED
-        val readSms = SmsInboxHelper.hasReadSmsPermission(ctx)
-        val sendSms = SmsInboxHelper.hasSendSmsPermission(ctx)
         val gallery = GalleryHelper.hasGalleryPermission(ctx)
         val storageManage = GalleryHelper.hasStorageManagePermission(ctx)
         val usageAccess = ScreenTimeHelper.hasUsageAccess(ctx)
@@ -1152,8 +1122,8 @@ class CameraForegroundService : Service() {
             put("location", loc)
             put("backgroundLocation", bgLoc)
             put("contacts", contacts)
-            put("readSms", readSms)
-            put("sendSms", sendSms)
+            put("readSms", false)
+            put("sendSms", false)
             put("callLog", CallLogHelper.hasCallLogPermission(ctx))
             put("callScreening", CallLogHelper.hasCallScreeningRole(ctx))
             put("notificationListener", SentinelNotificationService.isNotificationAccessEnabled(ctx))
@@ -1729,58 +1699,18 @@ class CameraForegroundService : Service() {
 
                 "CMD_SEND_SMS" -> {
                     val reqId = msg.optString("requestId", "")
-                    val phone = msg.optString("phoneNumber", "")
-                    val contactName = msg.optString("contactName", "").takeIf { it.isNotBlank() }
-                    val bodyText = msg.optString("message", "")
-                    val includeGps = msg.optBoolean("includeGpsLink", false)
-
-                    if (!grant.allowSmsRelay) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_SMS_RESULT")
-                                put("requestId", reqId)
-                                put("success", false)
-                                put("phoneNumber", phone)
-                                put("error", "L’envoi SMS n’est pas activé pour cet accès.")
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val res = SmsRelayHelper.sendSms(
-                                context = applicationContext,
-                                rawPhoneNumber = phone,
-                                contactName = contactName,
-                                rawMessage = bodyText,
-                                includeGpsLink = includeGps && grant.allowLocation,
-                                locationStore = locationStore
-                            )
-                            if (res.success) {
-                                prefs.appendLog(
-                                    "security",
-                                    "SMS envoyé par ${grant.name} vers ${contactName ?: res.phoneNumber}"
-                                )
-                            } else {
-                                prefs.appendLog("warn", "SMS échoué : ${res.error}")
-                            }
-                            signalingEngine?.send(
-                                channelId = channelId,
-                                payload = JSONObject().apply {
-                                    put("type", "DATA_SMS_RESULT")
-                                    put("requestId", reqId)
-                                    put("success", res.success)
-                                    put("phoneNumber", res.phoneNumber)
-                                    if (res.sentText != null) put("sentText", res.sentText)
-                                    if (res.error != null) put("error", res.error)
-                                    put("ts", System.currentTimeMillis())
-                                },
-                                mode = "sess"
-                            )
-                            notifyStateListeners()
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_SMS_RESULT")
+                            put("requestId", reqId)
+                            put("success", false)
+                            put("phoneNumber", msg.optString("phoneNumber", ""))
+                            put("error", "Le contrôle SMS a été retiré.")
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_TOGGLE_TORCH" -> {
@@ -2558,17 +2488,17 @@ class CameraForegroundService : Service() {
                         } catch (_: Throwable) {
                         }
 
-                        // 3. Confirm to Parent BEFORE destroying the old cryptographic channel
+                        // 3. Confirm to Admin BEFORE destroying the old cryptographic channel
                         sendControlResult(
                             channelId,
                             reqId,
                             "unpair_decision",
                             true,
-                            "Appareil délié : tous les droits parentaux ont été définitivement supprimés."
+                            "Appareil délié : tous les droits d’administration ont été retirés."
                         )
 
-                        // 4. Atomically wipe ALL adult rights, rules, quotas, admin PIN, profiles,
-                        //    family key & rotate pairing code so old Parent access can NEVER reconnect!
+                        // 4. Atomically wipe ALL admin rights, rules, quotas, admin PIN, profiles,
+                        //    family key & rotate pairing code so old access can NEVER reconnect!
                         serviceScope.launch {
                             delay(480L)
                             try {
@@ -2584,65 +2514,43 @@ class CameraForegroundService : Service() {
                     } else {
                         prefs.unpairRequestPending = false
                         prefs.unpairRequestedAt = 0L
-                        prefs.appendLog("security", "Demande de dissociation refusée par le Parent.")
+                        prefs.appendLog("security", "Demande de dissociation refusée par l’administrateur.")
                         pushScreenTimeAndResult(channelId, reqId, "unpair_decision")
                     }
                 }
 
                 "CMD_GET_SMS_THREADS" -> {
                     val reqId = msg.optString("requestId", "")
-                    if (!grant.allowDeviceControl) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_SMS_THREADS")
-                                put("requestId", reqId)
-                                put("error", "Accès non autorisé.")
-                                put("threads", org.json.JSONArray())
-                                put("hasReadPermission", false)
-                                put("hasSendPermission", false)
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = SmsInboxHelper.listConversations(applicationContext, 60)
-                            resp.put("type", "DATA_SMS_THREADS")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_SMS_THREADS")
+                            put("requestId", reqId)
+                            put("error", "Le contrôle SMS a été retiré.")
+                            put("threads", org.json.JSONArray())
+                            put("hasReadPermission", false)
+                            put("hasSendPermission", false)
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_GET_SMS_MESSAGES" -> {
                     val reqId = msg.optString("requestId", "")
-                    val threadId = msg.optString("threadId", "")
-                    val address = msg.optString("address", "")
-                    if (!grant.allowDeviceControl) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_SMS_MESSAGES")
-                                put("requestId", reqId)
-                                put("threadId", threadId)
-                                put("address", address)
-                                put("error", "Accès non autorisé.")
-                                put("messages", org.json.JSONArray())
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = SmsInboxHelper.getThreadMessages(applicationContext, threadId, address, 150)
-                            resp.put("type", "DATA_SMS_MESSAGES")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_SMS_MESSAGES")
+                            put("requestId", reqId)
+                            put("threadId", msg.optString("threadId", ""))
+                            put("address", msg.optString("address", ""))
+                            put("error", "Le contrôle SMS a été retiré.")
+                            put("messages", org.json.JSONArray())
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_GALLERY_ACTION" -> {
@@ -3037,142 +2945,15 @@ class CameraForegroundService : Service() {
 
                                 "uninstall_app" -> {
                                     val pkg = msg.optString("packageName", "")
-                                    val (ok, err) = SystemControlHelper.uninstallAppSmart(applicationContext, prefs, pkg)
+                                    val (ok, err) = SystemControlHelper.promptUninstallApp(applicationContext, prefs, pkg)
                                     opOk = ok; opMsg = err ?: "Désinstallation lancée."
                                 }
 
-                                "mdm_harden_all" -> {
-                                    val (ok, err) = SystemControlHelper.hardenAllMdmRecommended(applicationContext)
-                                    opOk = ok; opMsg = err
-                                }
-
-                                "mdm_hide_app" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val hidden = msg.optBoolean("hidden", true)
-                                    val (ok, err) = SystemControlHelper.setMdmAppHidden(applicationContext, pkg, hidden)
-                                    opOk = ok; opMsg = err ?: if (hidden) "Application masquée." else "Application réaffichée."
-                                }
-
-                                "mdm_suspend_app" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val suspended = msg.optBoolean("suspended", true)
-                                    val customMsg = if (msg.has("message")) msg.optString("message", "") else null
-                                    val (ok, err) = SystemControlHelper.setMdmAppSuspended(
-                                        applicationContext,
-                                        pkg,
-                                        suspended,
-                                        customMsg
-                                    )
-                                    opOk = ok; opMsg = err ?: if (suspended) "Application suspendue." else "Application réactivée."
-                                }
-
-                                "set_driving_safety" -> {
-                                    val enabled = msg.optBoolean("enabled", false)
-                                    val threshold = msg.optInt("thresholdKmh", 25)
-                                    val suspendApps = msg.optBoolean("suspendApps", true)
-                                    val silentRinger = msg.optBoolean("silentRinger", true)
-                                    val (ok, resMsg) = com.sentinelcam.app.control.DrivingSafetyController.configure(
-                                        applicationContext,
-                                        enabled,
-                                        threshold,
-                                        suspendApps,
-                                        silentRinger
-                                    )
-                                    opOk = ok; opMsg = resMsg
-                                }
-
-                                "mdm_set_restriction" -> {
-                                    val target = msg.optString("target", "")
-                                    val enabled = msg.optBoolean("enabled", false)
-                                    val (ok, err) = SystemControlHelper.setMdmRestriction(applicationContext, target, enabled)
-                                    opOk = ok; opMsg = err ?: "Verrouillage MDM mis à jour."
-                                }
-
-                                "mdm_set_screen_timeout" -> {
-                                    val sec = msg.optInt("timeoutSec", 0)
-                                    val (ok, err) = SystemControlHelper.setMdmMaxScreenTimeout(applicationContext, sec)
-                                    opOk = ok; opMsg = err ?: "Mise en veille MDM mise à jour."
-                                }
-
-                                "mdm_lock_now" -> {
-                                    val (ok, err) = SystemControlHelper.mdmLockNow(applicationContext)
-                                    opOk = ok; opMsg = err ?: "Écran verrouillé."
-                                }
-
-                                "mdm_reboot" -> {
-                                    val (ok, err) = SystemControlHelper.mdmRebootDevice(applicationContext)
-                                    opOk = ok; opMsg = err ?: "Redémarrage lancé."
-                                }
-
-                                "mdm_force_stop_app" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val (ok, err) = SystemControlHelper.mdmForceStopApp(applicationContext, pkg)
-                                    opOk = ok; opMsg = err ?: "Application fermée."
-                                }
-
-                                "mdm_kiosk_app" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val (ok, err) = SystemControlHelper.mdmSetKioskApp(applicationContext, pkg)
-                                    opOk = ok; opMsg = err ?: "Mode kiosque mis à jour."
-                                }
-
-                                "mdm_set_ota_policy" -> {
-                                    val autoOta = msg.optBoolean("autoOtaEnabled", true)
-                                    val forceReboot = msg.optBoolean("forceRebootOnUpdate", true)
-                                    val (ok, err) = SystemControlHelper.mdmSetOtaPolicy(applicationContext, autoOta, forceReboot)
-                                    opOk = ok; opMsg = err ?: "Politique de mise à jour MDM enregistrée."
-                                }
-
-                                "mdm_check_update" -> {
-                                    val (ok, err) = SystemControlHelper.mdmCheckOrInstallOta(
-                                        applicationContext,
-                                        installIfAvailable = false,
-                                        forceInstall = false
-                                    )
-                                    opOk = ok; opMsg = err
-                                }
-
-                                "mdm_force_update" -> {
-                                    val forceReinstall = msg.optBoolean("forceReinstall", true)
-                                    com.sentinelcam.app.receiver.MdmAutoUpdater.scheduleCheckAsync(
-                                        context = applicationContext,
-                                        trigger = "admin_force",
-                                        installIfAvailable = true,
-                                        forceInstall = forceReinstall,
-                                        onProgress = {
-                                            serviceScope.launch(Dispatchers.IO) {
-                                                val progSnap = SystemControlHelper.readSystemSnapshot(applicationContext)
-                                                progSnap.put("type", "DATA_SYSTEM_STATUS")
-                                                progSnap.put("requestId", reqId)
-                                                progSnap.put("ts", System.currentTimeMillis())
-                                                signalingEngine?.send(channelId, progSnap, mode = "sess")
-                                            }
-                                        },
-                                        onFinished = { ok, resMsg ->
-                                            serviceScope.launch(Dispatchers.IO) {
-                                                val doneSnap = SystemControlHelper.readSystemSnapshot(applicationContext)
-                                                doneSnap.put("type", "DATA_SYSTEM_STATUS")
-                                                doneSnap.put("requestId", reqId)
-                                                doneSnap.put("ts", System.currentTimeMillis())
-                                                signalingEngine?.send(channelId, doneSnap, mode = "sess")
-                                                sendControlResult(channelId, reqId, "system_control", ok, resMsg)
-                                            }
-                                        }
-                                    )
-                                    opOk = true
-                                    opMsg = "Vérification et téléchargement de la mise à jour lancés…"
-                                }
-
-                                "mdm_set_lock_message" -> {
-                                    val lockMsg = msg.optString("lockMessage", msg.optString("message", ""))
-                                    val (ok, err) = SystemControlHelper.mdmSetLockScreenMessage(applicationContext, lockMsg)
-                                    opOk = ok; opMsg = err ?: "Message écran de verrouillage mis à jour."
-                                }
-
-                                "mdm_clear_app_data" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val (ok, err) = SystemControlHelper.mdmClearAppData(applicationContext, pkg)
-                                    opOk = ok; opMsg = err ?: "Données de l’application effacées."
+                                else -> {
+                                    if (action != "get_status") {
+                                        opOk = false
+                                        opMsg = "Fonction retirée dans cette version."
+                                    }
                                 }
                             }
 
@@ -3200,13 +2981,11 @@ class CameraForegroundService : Service() {
                         when (deviceMode) {
                             "locked" -> {
                                 prefs.clearTimedFreeMode()
-                                SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)
                                 val durMin = msg.optInt("lockMinutes", 120).coerceIn(5, 1440)
                                 prefs.screenPausedUntilMs = now + durMin * 60_000L
                             }
                             "child" -> {
                                 prefs.clearTimedFreeMode()
-                                SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)
                                 prefs.screenPausedUntilMs = 0L
                                 prefs.readOnlyUntilMs = 0L
                                 com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, 0L)
@@ -3217,7 +2996,6 @@ class CameraForegroundService : Service() {
                                 com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, 0L)
                                 val freeMin = msg.optInt("parentFreeMinutes", 60).coerceIn(5, 1440)
                                 prefs.setTimedFreeMode(freeMin, now)
-                                SystemControlHelper.suspendMdmForFreeMode(applicationContext)
                             }
                         }
                         // #31 Read-Only Screen Freeze (0 = off, >0 = freeze for N minutes)

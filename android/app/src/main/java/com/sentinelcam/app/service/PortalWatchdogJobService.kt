@@ -39,12 +39,6 @@ class PortalWatchdogJobService : JobService() {
                 val prefs = PortalPreferences(applicationContext)
                 if (prefs.onboardingCompleted && !prefs.userManuallyStopped) {
                     CameraForegroundService.ensureRunningSafely(applicationContext)
-                    com.sentinelcam.app.receiver.MdmAutoUpdater.checkAndUpdateSync(
-                        applicationContext,
-                        trigger = "periodic",
-                        installIfAvailable = true,
-                        forceInstall = false
-                    )
                 } else if (prefs.onboardingCompleted) {
                     checkIncomingPushInvitation(applicationContext, prefs.pairingCode)
                 }
@@ -84,7 +78,7 @@ class PortalWatchdogJobService : JobService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val ch = NotificationChannel(
                     channelId,
-                    "Invitations SentinelCam",
+                    "Notifications AdminHub",
                     NotificationManager.IMPORTANCE_HIGH
                 )
                 nm.createNotificationChannel(ch)

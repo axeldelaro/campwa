@@ -128,18 +128,8 @@ class AppLockMonitor(
             handler.postDelayed(pollRunnable, delay)
             return
         }
-        // Automatically restore paused user-facing MDM locks the exact instant Free Mode expires!
-        if (SystemControlHelper.hasPausedMdmForFreeMode(appContext)) {
-            if (prefs.parentFreeModeUntilMs > 0L && effectiveFreeUntil <= now) {
-                prefs.clearTimedFreeMode()
-            }
-            Thread {
-                try {
-                    SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(appContext)
-                    com.sentinelcam.app.service.CameraForegroundService.notifyFreeModeChanged(appContext)
-                } catch (_: Throwable) {
-                }
-            }.start()
+        if (prefs.parentFreeModeUntilMs > 0L && effectiveFreeUntil <= now) {
+            prefs.clearTimedFreeMode()
         }
 
         val antiBypass = prefs.blockSettingsAndStore
