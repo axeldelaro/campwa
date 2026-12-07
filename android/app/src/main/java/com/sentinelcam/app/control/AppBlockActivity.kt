@@ -222,7 +222,7 @@ class AppBlockActivity : AppCompatActivity() {
     }
 
     private fun isSelfControlSealedMode(): Boolean =
-        blockMode in setOf(
+        !prefs.parentManaged && blockMode in setOf(
             MODE_GEO_SEALED, MODE_DETOX, MODE_SESSION, MODE_OPENS,
             MODE_QUARANTINE, MODE_MORNING_STEPS, MODE_BED_NIGHT, MODE_SCHEDULE
         )
@@ -696,7 +696,9 @@ class AppBlockActivity : AppCompatActivity() {
                             MODE_LOST -> prefs.lostModeEnabled = false
                             MODE_BYPASS -> prefs.settingsUnlockUntilMs = now + 5 * 60_000L
                             MODE_PAUSE -> prefs.screenPausedUntilMs = 0L
+                            MODE_SCHEDULE,
                             MODE_CURFEW -> prefs.curfewBypassUntilMs = now + 30 * 60_000L
+                            MODE_DAILY_CAP -> prefs.addGlobalDailyBonusMinutes(30)
                             MODE_SCHOOL -> prefs.schoolModeUntilMs = 0L
                             MODE_REELS -> {
                                 prefs.reelsCooldownUntilMs = 0L

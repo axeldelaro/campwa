@@ -905,6 +905,12 @@ class PortalPreferences(context: Context) {
             prefs.edit().putLong(KEY_SETTINGS_UNLOCK_UNTIL, value).commit()
         }
 
+    var oemBatterySetupDone: Boolean
+        get() = prefs.getBoolean(KEY_OEM_BATTERY_DONE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_OEM_BATTERY_DONE, value).commit()
+        }
+
     var lostModeEnabled: Boolean
         get() = prefs.getBoolean(KEY_LOST_MODE_ENABLED, false)
         set(value) {
@@ -1580,6 +1586,7 @@ class PortalPreferences(context: Context) {
                 .remove(KEY_ADMIN_PIN_HASH)
                 .putBoolean(KEY_BLOCK_SETTINGS_STORE, false)
                 .putLong(KEY_SETTINGS_UNLOCK_UNTIL, 0L)
+                .putBoolean(KEY_OEM_BATTERY_DONE, false)
                 .remove(KEY_APP_LOCK_RULES)
                 .putLong(KEY_SCREEN_PAUSED_UNTIL, 0L)
                 .putLong(KEY_SCHOOL_MODE_UNTIL, 0L)
@@ -1944,5 +1951,6 @@ class PortalPreferences(context: Context) {
         private const val KEY_MANDATORY_MSG_SENT_AT = "mandatory_msg_sent_at_v29"
         private const val KEY_MANDATORY_MSG_ACK_AT = "mandatory_msg_ack_at_v29"
         private const val KEY_KIDSLOX_SCHEDULES = "kidslox_schedules_v34"
+        private const val KEY_OEM_BATTERY_DONE = "oem_battery_done_v35"
     }
 }

@@ -89,6 +89,7 @@ class AppLockMonitor(
                     activeSessionStartMs = 0L
                     habitSensors.syncSensors(screenInteractive = false)
                     WindDownVeilOverlay.hide()
+                    AccessibilityPinShieldOverlay.hide()
                     ScreenTimeHelper.notifyScreenOff()
                     handler.removeCallbacks(pollRunnable)
                     handler.removeCallbacks(quotaDeadlineRunnable)
@@ -685,8 +686,32 @@ class AppLockMonitor(
 
     private fun launchShield(mode: String, pkg: String, appName: String, untilMs: Long) {
         val now = System.currentTimeMillis()
-        if (now - lastShieldLaunchMs < 1_300L) return
+        if (now - lastShieldLaunchMs < 1_000L) return
         lastShieldLaunchMs = now
+
+        // v35: On Xiaomi MIUI / HyperOS and strict OEMs, background startActivity() is silently
+        // blocked unless a hidden OEM permission is granted. When Accessibility is active, use our
+        // 0-ms TYPE_ACCESSIBILITY_OVERLAY interactive shield + GLOBAL_ACTION_HOME so app locks,
+        // schedules, daily limits and pause work 100% reliably on every phone!
+        val useOverlayPrimary = SentinelAccessibilityService.isActiveNow() &&
+            mode != AppBlockActivity.MODE_LOST &&
+            mode != AppBlockActivity.MODE_MANDATORY_MSG &&
+            !mode.startsWith("geo_") &&
+            mode != AppBlockActivity.MODE_MORNING_STEPS &&
+            mode != AppBlockActivity.MODE_BED_NIGHT &&
+            mode != AppBlockActivity.MODE_DETOX &&
+            mode != AppBlockActivity.MODE_SESSION &&
+            mode != AppBlockActivity.MODE_OPENS &&
+            mode != AppBlockActivity.MODE_QUARANTINE
+
+        if (useOverlayPrimary) {
+            val shown = AccessibilityPinShieldOverlay.show(appContext, mode, pkg, appName, untilMs)
+            if (shown) {
+                SentinelAccessibilityService.requestPressHome()
+                return
+            }
+        }
+
         try {
             val intent = Intent(appContext, AppBlockActivity::class.java).apply {
                 addFlags(

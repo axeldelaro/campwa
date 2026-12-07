@@ -235,8 +235,22 @@ class SentinelNativePlugin : Plugin() {
         call.resolve(buildPortalStateObject())
     }
 
-    private fun grantTemporarySettingsGrace(durationMs: Long = 120_000L) {
+    private fun grantTemporarySettingsGrace(
+        durationMs: Long = 90_000L,
+        allowForInitialAccessibilityActivation: Boolean = false
+    ) {
         if (::scStore.isInitialized && scStore.isSettingsProtectedNow()) return
+        // v35: Once the device is parent-managed AND Accessibility is already active,
+        // NEVER grant an automatic grace window to Settings (Settings/AdminHub unlock requires real Admin PIN!).
+        if (prefs.parentManaged) {
+            if (SentinelAccessibilityService.isAccessibilityEnabled(context)) return
+            if (!allowForInitialAccessibilityActivation) return
+            val capped = System.currentTimeMillis() + durationMs.coerceAtMost(60_000L)
+            if (prefs.settingsUnlockUntilMs < capped) {
+                prefs.settingsUnlockUntilMs = capped
+            }
+            return
+        }
         val target = System.currentTimeMillis() + durationMs
         if (prefs.settingsUnlockUntilMs < target) {
             prefs.settingsUnlockUntilMs = target
@@ -259,16 +273,34 @@ class SentinelNativePlugin : Plugin() {
         call.resolve(buildPortalStateObject())
     }
 
+    @SuppressLint("BatteryLife")
     @PluginMethod
     fun openManufacturerBatterySettings(call: PluginCall) {
-        grantTemporarySettingsGrace(150_000L)
+        grantTemporarySettingsGrace(90_000L)
+        prefs.oemBatterySetupDone = true
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val pkg = context.packageName
+        // v35: On Xiaomi MIUI/HyperOS, always request Android's standard 1-tap exemption dialog FIRST
+        // so PowerManager.isIgnoringBatteryOptimizations() actually flips to true!
+        if (!pm.isIgnoringBatteryOptimizations(pkg)) {
+            try {
+                val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$pkg")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(direct)
+                call.resolve(buildPortalStateObject())
+                return
+            } catch (_: Throwable) {
+            }
+        }
         val brand = "${Build.MANUFACTURER.orEmpty()} ${Build.BRAND.orEmpty()}".lowercase()
         val candidates = ArrayList<Intent>()
 
         when {
             brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") -> {
+                candidates.add(Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")).putExtra("package_name", pkg).putExtra("package_label", "AdminHub"))
                 candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
-                candidates.add(Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")).putExtra("package_name", context.packageName).putExtra("package_label", "AdminHub"))
                 candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.powercenter.PowerSettings")))
             }
 
@@ -470,7 +502,7 @@ class SentinelNativePlugin : Plugin() {
 
     @PluginMethod
     fun requestAccessibilityPermission(call: PluginCall) {
-        grantTemporarySettingsGrace(180_000L)
+        grantTemporarySettingsGrace(60_000L, allowForInitialAccessibilityActivation = true)
         try {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -865,22 +897,36 @@ class SentinelNativePlugin : Plugin() {
     @SuppressLint("BatteryLife")
     @PluginMethod
     fun requestBatteryExemption(call: PluginCall) {
-        grantTemporarySettingsGrace(90_000L)
+        grantTemporarySettingsGrace(60_000L)
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val pkg = context.packageName
-        if (!pm.isIgnoringBatteryOptimizations(pkg)) {
+        if (pm.isIgnoringBatteryOptimizations(pkg)) {
+            prefs.oemBatterySetupDone = true
+        } else {
             try {
                 val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                     data = Uri.parse("package:$pkg")
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
+                prefs.oemBatterySetupDone = true
             } catch (_: Throwable) {
                 try {
-                    val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    val xiaomiHidden = Intent().setComponent(
+                        ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")
+                    ).putExtra("package_name", pkg).putExtra("package_label", "AdminHub").apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    context.startActivity(fallback)
+                    if (xiaomiHidden.resolveActivity(context.packageManager) != null) {
+                        context.startActivity(xiaomiHidden)
+                        prefs.oemBatterySetupDone = true
+                    } else {
+                        val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(fallback)
+                        prefs.oemBatterySetupDone = true
+                    }
                 } catch (_: Throwable) {
                 }
             }
@@ -1605,6 +1651,7 @@ class SentinelNativePlugin : Plugin() {
             put("deviceName", prefs.deviceName)
             put("deviceManufacturer", getFormattedManufacturer())
             put("manufacturerTip", getManufacturerBatteryTip())
+            put("oemBatterySetupDone", prefs.oemBatterySetupDone)
             put("paired", prefs.hasAnyAuthorizedToken())
             put("pairedTokenId", prefs.pairedTokenId)
             put("sasCode", prefs.sasCode)

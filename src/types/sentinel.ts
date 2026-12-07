@@ -2022,6 +2022,7 @@ export interface NativePortalState {
   deviceName: string;
   deviceManufacturer?: string;
   manufacturerTip?: string;
+  oemBatterySetupDone?: boolean;
   paired: boolean;
   pairedTokenId: string | null;
   sasCode: string | null;

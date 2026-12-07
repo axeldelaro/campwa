@@ -231,17 +231,21 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
 
     void init();
 
-    const handleVisibility = () => {
-      if (!document.hidden) {
+    const refreshOnReturn = () => {
+      if (document.hidden) return;
+      const sync = () => {
         void SentinelNative.getPortalState()
           .then((latest) => {
             setPortal(latest);
             if (latest.parentManaged) void refreshLocalDashboard(true);
           })
           .catch(() => {});
-      }
+      };
+      sync();
+      window.setTimeout(sync, 450);
     };
-    document.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    window.addEventListener('focus', refreshOnReturn);
 
     const poll = window.setInterval(async () => {
       if (document.hidden) return;
@@ -254,7 +258,8 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     }, 12_000);
 
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+      window.removeEventListener('focus', refreshOnReturn);
       window.clearInterval(poll);
       if (listenerHandle) void listenerHandle.remove();
     };
@@ -869,28 +874,30 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           </details>
         )}
 
-        {/* Battery Optimization Assistant */}
-        <div className="sc-card p-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                Optimisation batterie ({portal.deviceManufacturer || 'Android'})
+        {/* Battery Optimization Assistant (disappears cleanly once exempted or configured) */}
+        {!p.batteryOptimizationIgnored && !portal.oemBatterySetupDone && (
+          <div className="sc-card p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-gray-900 dark:text-white">
+                  Optimisation batterie ({portal.deviceManufacturer || 'Android'})
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+                  {portal.manufacturerTip ||
+                    'Réglez la batterie sur « Non restreinte » pour maintenir le service actif.'}
+                </p>
               </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
-                {portal.manufacturerTip ||
-                  'Réglez la batterie sur « Non restreinte » pour maintenir le service actif.'}
-              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runAction(() => SentinelNative.openManufacturerBatterySettings())}
+                className="shrink-0 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+              >
+                Régler
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void runAction(() => SentinelNative.openManufacturerBatterySettings())}
-              className="shrink-0 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-            >
-              Régler
-            </button>
           </div>
-        </div>
+        )}
 
         {renderEmergencyModal()}
       </div>
@@ -996,15 +1003,19 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         {!p.batteryOptimizationIgnored && (
           <div className="flex items-center justify-between gap-2 border-t border-amber-200/80 bg-amber-50/80 px-4 py-2.5 text-xs dark:border-amber-500/25 dark:bg-amber-500/10">
             <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
-              Optimisation batterie {portal.deviceManufacturer || 'Android'} active
+              Batterie en arrière-plan ({portal.deviceManufacturer || 'Android'}) à autoriser
             </span>
             <button
               type="button"
               disabled={busy}
-              onClick={() => void runAction(() => SentinelNative.openManufacturerBatterySettings())}
+              onClick={() =>
+                void runAction(async () => {
+                  await SentinelNative.requestBatteryExemption();
+                })
+              }
               className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-white sc-solid-white"
             >
-              Configurer
+              Autoriser
             </button>
           </div>
         )}
@@ -1265,29 +1276,31 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
             </div>
           )}
 
-          {/* Battery Assistant */}
-          <div className="sc-card p-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900 dark:text-white">
-                  <BatteryCharging className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>Optimisation batterie ({portal.deviceManufacturer || 'Android'})</span>
+          {/* Battery Assistant (hidden automatically once background battery is exempted or configured) */}
+          {!p.batteryOptimizationIgnored && !portal.oemBatterySetupDone && (
+            <div className="sc-card p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900 dark:text-white">
+                    <BatteryCharging className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Optimisation batterie ({portal.deviceManufacturer || 'Android'})</span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+                    {portal.manufacturerTip ||
+                      'Réglez la batterie sur « Non restreinte » pour empêcher la coupure en arrière-plan.'}
+                  </p>
                 </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
-                  {portal.manufacturerTip ||
-                    'Réglez la batterie sur « Non restreinte » pour empêcher la coupure en arrière-plan.'}
-                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runAction(() => SentinelNative.openManufacturerBatterySettings())}
+                  className="shrink-0 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                >
+                  Régler
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void runAction(() => SentinelNative.openManufacturerBatterySettings())}
-                className="shrink-0 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-              >
-                Ouvrir
-              </button>
             </div>
-          </div>
+          )}
 
           {/* Administrator-Authorized Unpair Request */}
           <div className="sc-card p-4">

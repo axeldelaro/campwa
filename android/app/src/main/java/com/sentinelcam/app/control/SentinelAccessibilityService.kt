@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
@@ -38,6 +40,7 @@ import kotlin.math.abs
  */
 class SentinelAccessibilityService : AccessibilityService() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var lastContentInspectMs = 0L
     private var lastWatchdogReviveMs = 0L
     private var lastReelsScrollCountMs = 0L
@@ -48,6 +51,7 @@ class SentinelAccessibilityService : AccessibilityService() {
     private var lastFingerprintCheckMs = 0L
     private var lastQuickShadeDismissMs = 0L
     private var lastBypassShieldMs = 0L
+    private var lastTamperEventLogMs = 0L
     private var lastIncognitoCloseMs = 0L
     private var lastWebKeywordAlertMs = 0L
     private var lastFeedKillMs = 0L
@@ -61,6 +65,8 @@ class SentinelAccessibilityService : AccessibilityService() {
         try {
             val prefs = PortalPreferences(applicationContext)
             if (prefs.parentManaged) {
+                // v35: Immediately arm Settings & Device Admin protection at 0 ms the instant Accessibility turns ON!
+                prefs.settingsUnlockUntilMs = 0L
                 ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, prefs.readOnlyUntilMs)
             }
             val sc = SelfControlStore(applicationContext)
@@ -141,35 +147,42 @@ class SentinelAccessibilityService : AccessibilityService() {
                 }
             }
 
-            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> {
                 if (pkg.isNotEmpty()) {
                     val lower = pkg.lowercase(Locale.US)
-                    if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower)) {
+                    if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower) || lower == "android") {
                         checkPreemptiveClickGuard(pkg, lower, event, now)
                     }
                 }
             }
 
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (now - lastContentInspectMs >= 260L) {
+                val activePkg = pkg.ifEmpty { lastWindowPackage.orEmpty() }
+                val activeLower = activePkg.lowercase(Locale.US)
+                val isSensitivePkg = activeLower.isNotEmpty() &&
+                    (isSettingsOrInstaller(activeLower) || isAppStorePkg(activeLower) || isLauncher(activeLower) || activeLower == "android")
+                val minInterval = if (isSensitivePkg) 60L else 260L
+                if (now - lastContentInspectMs >= minInterval) {
                     lastContentInspectMs = now
                     for (l in windowListeners) {
                         try { l.onContentChanged() } catch (_: Throwable) {}
                     }
-                    val activePkg = pkg.ifEmpty { lastWindowPackage.orEmpty() }
                     if (activePkg.isNotEmpty()) {
-                        val lower = activePkg.lowercase(Locale.US)
-                        if (lower == "com.android.systemui") {
+                        if (activeLower == "com.android.systemui") {
                             checkQuickSettingsGuard(event, now)
                         } else {
-                            if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isKnownBrowser(lower) || isLauncher(lower) || isFeedKillerCandidate(lower)) {
+                            if (isSensitivePkg || isKnownBrowser(activeLower) || isFeedKillerCandidate(activeLower)) {
                                 inspectActiveWindowForGuards(activePkg, event, now)
+                            }
+                            if (isSensitivePkg) {
+                                inspectAllVisibleWindowsForTamper(now)
                             }
                             // Engine B for TikTok / Shorts / Reels: detects video-to-video transitions even when
                             // TikTok's custom VerticalViewPager suppresses TYPE_VIEW_SCROLLED completely!
-                            if (SHORT_VIDEO_PACKAGES.contains(lower) && now - lastFingerprintCheckMs >= 650L) {
+                            if (SHORT_VIDEO_PACKAGES.contains(activeLower) && now - lastFingerprintCheckMs >= 650L) {
                                 lastFingerprintCheckMs = now
-                                detectShortVideoContentSwipe(activePkg, lower, now)
+                                detectShortVideoContentSwipe(activePkg, activeLower, now)
                             }
                         }
                     }
@@ -407,27 +420,18 @@ class SentinelAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Surgical, Total Pre-Emptive Click Guard (v34):
+     * Surgical, Zero-Gap Pre-Emptive Click Guard (v35):
+     * - Collects text from event + source AND descendant nodes (catches Xiaomi MIUI / Samsung / AOSP
+     *   RecyclerView rows where the clicked LinearLayout has null text and child TextViews hold "AdminHub").
      * - NEVER blocks general Settings or Play Store for other apps!
-     * - ONLY intercepts clicks targeting AdminHub/SentinelCam OR the Device Admin ("Administrateur") tab!
+     * - Blocks at 0 ms ONLY clicks targeting AdminHub/SentinelCam OR the Device Admin ("Administrateur") tab!
      */
     private fun checkPreemptiveClickGuard(pkg: String, lower: String, event: AccessibilityEvent, now: Long) {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         if (!prefs.parentManaged) return
         if (prefs.settingsUnlockUntilMs > now) return
 
-        val clickedText = cleanUiText(buildString {
-            event.text?.forEach { append(it.toString()).append(' ') }
-            event.contentDescription?.let { append(it.toString()).append(' ') }
-            try {
-                val src = event.source
-                if (src != null) {
-                    src.text?.let { append(it.toString()).append(' ') }
-                    src.contentDescription?.let { append(it.toString()).append(' ') }
-                    src.recycle()
-                }
-            } catch (_: Throwable) {}
-        })
+        val clickedText = collectClickedNodeText(event)
         if (clickedText.isBlank()) return
 
         val hitsManagedAppClick = mentionsManagedApp(clickedText)
@@ -436,7 +440,7 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         if (isAppStorePkg(lower)) {
             if (hitsDestructiveClick) {
-                val fullText = collectCompactScreenText(maxNodes = 44)
+                val fullText = collectCompactScreenText(maxNodes = 160)
                 if (mentionsManagedApp(fullText)) {
                     ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
                 }
@@ -445,8 +449,12 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
 
         if (isLauncher(lower)) {
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED && hitsManagedAppClick) {
+                ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
+                return
+            }
             if (LAUNCHER_DESTRUCTIVE_TERMS.any { clickedText.contains(it) }) {
-                val fullText = collectCompactScreenText(maxNodes = 36)
+                val fullText = collectCompactScreenText(maxNodes = 120)
                 if (mentionsManagedApp(fullText)) {
                     ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
                 }
@@ -454,52 +462,35 @@ class SentinelAccessibilityService : AccessibilityService() {
             return
         }
 
-        // In Settings / PackageInstaller / OEM Security Center:
+        // In Settings / MIUI SecurityCenter / PowerKeeper / PermissionController / PackageInstaller / VpnDialogs / System Dialogs:
         // Block ONLY clicks on AdminHub/SentinelCam OR on the Device Admin ("Administrateur") tab!
         if (hitsManagedAppClick) {
             ejectAndRequirePin(prefs, pkg, "Réglages AdminHub protégés", now)
         } else if (hitsDeviceAdminClick) {
             ejectAndRequirePin(prefs, pkg, "Administrateur de l’appareil", now)
         } else if (hitsDestructiveClick) {
-            val fullText = collectCompactScreenText(maxNodes = 44)
+            val fullText = collectCompactScreenText(maxNodes = 180)
             if (mentionsManagedApp(fullText) || DEVICE_ADMIN_TERMS.any { fullText.contains(it) }) {
                 ejectAndRequirePin(prefs, pkg, "Protection AdminHub", now)
             }
         }
     }
 
-    /** #59 Multi-Window Tamper Inspection: scans ALL visible windows (Split-Screen / Floating Pop-Up)! */
+    /** Scans ALL visible windows (Full-Screen, MIUI AlertDialogs, Split-Screen & Floating Windows)! */
     private fun inspectAllVisibleWindowsForTamper(now: Long) {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
-        if (!prefs.parentManaged || !prefs.multiWindowGuardEnabled) return
+        if (!prefs.parentManaged) return
         if (prefs.settingsUnlockUntilMs > now) return
 
         try {
             val winList = windows ?: return
-            if (winList.size <= 1) return
             for (w in winList) {
                 val root = w.root ?: continue
                 try {
                     val wPkg = root.packageName?.toString()?.trim().orEmpty()
                     val lower = wPkg.lowercase(Locale.US)
-                    if (isAppStorePkg(lower)) {
-                        val txt = collectCompactTextFromRoot(root, maxNodes = 40)
-                        if (mentionsManagedApp(txt) && SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }) {
-                            ejectAndRequirePin(prefs, wPkg, "Protection Play Store (AdminHub)", now)
-                            return
-                        }
-                    } else if (isSettingsOrInstaller(lower)) {
-                        val txt = collectCompactTextFromRoot(root, maxNodes = 44)
-                        val targetsApp = mentionsManagedApp(txt) &&
-                            (lower.contains("packageinstaller") || MANAGED_APP_SETTINGS_CONTEXT_TERMS.any { txt.contains(it) })
-                        val isDeviceAdmin = DEVICE_ADMIN_TERMS.any { txt.contains(it) }
-                        if (targetsApp || isDeviceAdmin) {
-                            ejectAndRequirePin(
-                                prefs,
-                                wPkg,
-                                if (isDeviceAdmin) "Administrateur de l’appareil" else "Réglages AdminHub protégés",
-                                now
-                            )
+                    if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || lower == "android") {
+                        if (evaluateWindowRootForSurgicalTamper(prefs, wPkg, lower, root, "", now)) {
                             return
                         }
                     }
@@ -512,11 +503,11 @@ class SentinelAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Surgical, Total Accessibility Protection (v34):
-     * - Leaves general Settings (Wi-Fi, Sound, Display, Battery, other apps) and Play Store 100% OPEN!
-     * - Strictly blocks ONLY:
-     *   1) Settings / App Info / Accessibility / VPN / Usage / Overlay / Uninstall screens targeting AdminHub.
-     *   2) The "Administrateur de l’appareil" (Device Admin) tab in Settings.
+     * Surgical, Zero-Gap Accessibility Protection (v35):
+     * - Leaves general Settings (Wi-Fi, Bluetooth, Sound, Display, Battery, other apps) & Play Store 100% OPEN!
+     * - Strictly blocks with 0-ms TYPE_ACCESSIBILITY_OVERLAY PIN Shield + BACK + HOME ONLY:
+     *   1) Settings / App Info / Accessibility / VPN / Usage / Overlay / Battery / Permissions / Uninstall screens targeting AdminHub.
+     *   2) The "Administrateur de l’appareil" (Device Admin) tab & deactivation dialogs in Settings.
      *   3) Incognito / Private browser tabs when enabled (paused during Free Mode).
      */
     private fun inspectActiveWindowForGuards(pkg: String, event: AccessibilityEvent, now: Long) {
@@ -528,64 +519,16 @@ class SentinelAccessibilityService : AccessibilityService() {
         val settingsUnlocked = prefs.settingsUnlockUntilMs > now
 
         // 1) Surgical Anti-Tamper (AdminHub settings & Device Admin tab ONLY — never locks general Settings or Play Store!)
-        if (!settingsUnlocked && (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower))) {
-            val screenText = collectCompactScreenText(maxNodes = 56)
-            if (screenText.isNotEmpty()) {
-                val targetsSentinel = mentionsManagedApp(screenText)
-                val hasLauncherDestructiveMenu = LAUNCHER_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
-                val hasSettingsDestructiveAction = SETTINGS_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
-
-                // Play Store / OEM Store: 100% OPEN — ONLY block uninstalling AdminHub itself!
-                if (isAppStorePkg(lower)) {
-                    if (targetsSentinel && hasSettingsDestructiveAction) {
-                        ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
-                    }
-                    return
-                }
-
-                // Launcher: ONLY block long-press Uninstall / App Info targeting AdminHub!
-                if (isLauncher(lower)) {
-                    if (targetsSentinel && hasLauncherDestructiveMenu) {
-                        ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
-                    }
-                    return
-                }
-
-                // PackageInstaller: ONLY block uninstalling AdminHub itself!
-                if (lower.contains("packageinstaller")) {
-                    if (targetsSentinel) {
-                        ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
-                    }
-                    return
-                }
-
-                // Android Settings / OEM Security Center:
-                // Leave Wi-Fi, Bluetooth, Sound, Display, Battery, and ALL other apps 100% OPEN!
-                // Block ONLY: (A) Device Admin ("Administrateur") tab, or (B) AdminHub's own settings/permissions/toggle pages!
-                val clsLower = event.className?.toString()?.lowercase(Locale.US).orEmpty()
-                val isSettingsHomepage = isSettingsDashboardClass(clsLower)
-                val headerText = collectHeaderText(maxNodes = 6)
-
-                // (A) Device Admin ("Administrateur de l’appareil") tab / screen
-                val isDeviceAdminClass = DEVICE_ADMIN_CLASS_HINTS.any { clsLower.contains(it) }
-                val isDeviceAdminHeader = !isSettingsHomepage && headerText.isNotEmpty() &&
-                    DEVICE_ADMIN_TERMS.any { headerText.contains(it) }
-                val isDeviceAdminDeactivateBody = DEVICE_ADMIN_BODY_TERMS.any { screenText.contains(it) }
-                if (isDeviceAdminClass || isDeviceAdminHeader || isDeviceAdminDeactivateBody) {
-                    ejectAndRequirePin(prefs, pkg, "Administrateur de l’appareil", now)
-                    return
-                }
-
-                // (B) Any Settings page / sub-page / dialog targeting AdminHub itself (App Info, Accessibility, Usage, Overlay, VPN, Battery, Permissions)
-                // Does NOT false-trigger when merely scrolling past "AdminHub" in the A-Z All Apps list!
-                if (targetsSentinel && !isSettingsHomepage) {
-                    val headerMentionsApp = mentionsManagedApp(headerText)
-                    val isManagedControlPage = MANAGED_APP_SETTINGS_CONTEXT_TERMS.any { screenText.contains(it) } ||
-                        MANAGED_APP_SETTINGS_CLASS_HINTS.any { clsLower.contains(it) }
-                    if (headerMentionsApp || isManagedControlPage) {
-                        ejectAndRequirePin(prefs, pkg, "Réglages AdminHub protégés", now)
+        if (!settingsUnlocked && (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower) || lower == "android")) {
+            val root = try { rootInActiveWindow } catch (_: Throwable) { null }
+            if (root != null) {
+                try {
+                    val clsLower = event.className?.toString()?.lowercase(Locale.US).orEmpty()
+                    if (evaluateWindowRootForSurgicalTamper(prefs, pkg, lower, root, clsLower, now)) {
                         return
                     }
+                } finally {
+                    try { root.recycle() } catch (_: Throwable) {}
                 }
             }
         }
@@ -685,33 +628,179 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun isSettingsDashboardClass(clsLower: String): Boolean {
-        if (clsLower.isEmpty()) return false
-        return clsLower.endsWith(".settings") ||
-            clsLower.contains("settingshomepageactivity") ||
-            clsLower.contains("homepageactivity") ||
-            clsLower.contains("secsettingshomepage") ||
-            clsLower.contains("miuisettings") ||
-            clsLower.contains("settingsactivity")
+    /** Collects text from event + source + up to 18 descendants (crucial for MIUI/OneUI RecyclerView rows!). */
+    private fun collectClickedNodeText(event: AccessibilityEvent): String {
+        val sb = StringBuilder(128)
+        event.text.forEach { sb.append(it.toString()).append(' ') }
+        event.contentDescription?.let { sb.append(it.toString()).append(' ') }
+        val src = try { event.source } catch (_: Throwable) { null }
+        if (src != null) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(src)
+            var visited = 0
+            try {
+                while (queue.isNotEmpty() && visited < 18) {
+                    val n = queue.removeFirst()
+                    visited++
+                    n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() && it.length <= 120 }?.let {
+                        sb.append(it).append(' ')
+                    }
+                    n.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() && it.length <= 120 }?.let {
+                        sb.append(it).append(' ')
+                    }
+                    val cc = n.childCount.coerceAtMost(8)
+                    for (i in 0 until cc) {
+                        n.getChild(i)?.let { queue.addLast(it) }
+                    }
+                    if (n !== src) try { n.recycle() } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {
+            } finally {
+                while (queue.isNotEmpty()) {
+                    val rem = queue.removeFirst()
+                    if (rem !== src) try { rem.recycle() } catch (_: Throwable) {}
+                }
+                try { src.recycle() } catch (_: Throwable) {}
+            }
+        }
+        return cleanUiText(sb.toString())
     }
 
-    private fun collectHeaderText(maxNodes: Int): String {
-        val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return ""
+    /**
+     * Single-source-of-truth surgical window inspector (v35):
+     * - Scans up to 220 nodes (reaches MIUI bottom action bar + confirmation dialogs).
+     * - Reads toolbar header OUTSIDE RecyclerView/ListView (zero false positives on A-Z All Apps lists!).
+     * - Leaves General Settings (Wi-Fi, Bluetooth, Sound, Display, other apps) & Play Store 100% OPEN!
+     */
+    private fun evaluateWindowRootForSurgicalTamper(
+        prefs: PortalPreferences,
+        pkg: String,
+        lower: String,
+        root: AccessibilityNodeInfo,
+        clsLower: String,
+        now: Long
+    ): Boolean {
+        val screenText = collectCompactTextFromRoot(root, maxNodes = 220)
+        if (screenText.isEmpty()) return false
+
+        val targetsSentinel = mentionsManagedApp(screenText)
+        val hasLauncherDestructiveMenu = LAUNCHER_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
+        val hasSettingsDestructiveAction = SETTINGS_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
+
+        // 1) Play Store / OEM Store: 100% OPEN — ONLY block uninstalling AdminHub itself!
+        if (isAppStorePkg(lower)) {
+            if (targetsSentinel && hasSettingsDestructiveAction) {
+                ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
+                return true
+            }
+            return false
+        }
+
+        // 2) Launcher: ONLY block long-press Uninstall / App Info targeting AdminHub!
+        if (isLauncher(lower)) {
+            if (targetsSentinel && hasLauncherDestructiveMenu) {
+                ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
+                return true
+            }
+            return false
+        }
+
+        // 3) PackageInstaller: ONLY block uninstalling AdminHub itself!
+        if (lower.contains("packageinstaller")) {
+            if (targetsSentinel) {
+                ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
+                return true
+            }
+            return false
+        }
+
+        // 4) Android VPN Disconnect Dialog: block disconnecting AdminHub's active DNS VPN!
+        if (lower.contains("vpndialogs")) {
+            val isDisconnect = screenText.contains("déconnecter") || screenText.contains("disconnect")
+            if (targetsSentinel || (SentinelDnsVpnService.isVpnActive && isDisconnect)) {
+                ejectAndRequirePin(prefs, pkg, "Protection filtre DNS (AdminHub)", now)
+                return true
+            }
+            return false
+        }
+
+        // 5) System AlertDialog ("android"): catch OS/MIUI confirmation popups targeting AdminHub or Device Admin!
+        if (lower == "android") {
+            if (DEVICE_ADMIN_BODY_TERMS.any { screenText.contains(it) }) {
+                ejectAndRequirePin(prefs, pkg, "Administrateur de l’appareil", now)
+                return true
+            }
+            val isStopOrDisable = hasSettingsDestructiveAction ||
+                screenText.contains("arrêter") ||
+                screenText.contains("stop") ||
+                screenText.contains("désactiver") ||
+                screenText.contains("turn off")
+            if (targetsSentinel && isStopOrDisable) {
+                ejectAndRequirePin(prefs, pkg, "Réglages AdminHub protégés", now)
+                return true
+            }
+            return false
+        }
+
+        // 6) Settings / MIUI SecurityCenter / PowerKeeper / PermissionController / LBE:
+        val headerText = collectToolbarHeaderTextFromRoot(root, maxTexts = 8)
+
+        // (A) Device Admin ("Administrateur de l’appareil") tab / screen / deactivation dialog
+        val isDeviceAdminClass = DEVICE_ADMIN_CLASS_HINTS.any { clsLower.contains(it) }
+        val isDeviceAdminHeader = headerText.isNotEmpty() && DEVICE_ADMIN_TERMS.any { headerText.contains(it) }
+        val isDeviceAdminBody = DEVICE_ADMIN_BODY_TERMS.any { screenText.contains(it) }
+        val isDeviceAdminWithApp = targetsSentinel && DEVICE_ADMIN_TERMS.any { screenText.contains(it) }
+        if (isDeviceAdminClass || isDeviceAdminHeader || isDeviceAdminBody || isDeviceAdminWithApp) {
+            ejectAndRequirePin(prefs, pkg, "Administrateur de l’appareil", now)
+            return true
+        }
+
+        // (B) Any Settings / App Info / Accessibility / Usage / Overlay / Battery / Permission / VPN page targeting AdminHub
+        // Strictly avoids false-triggering when scrolling past AdminHub in the A-Z "Gérer les applications" list!
+        if (targetsSentinel) {
+            val headerMentionsApp = mentionsManagedApp(headerText)
+            val isManagedDetailOrDialogClass = MANAGED_APP_DETAIL_CLASS_HINTS.any { clsLower.contains(it) }
+            val hasSingleAppAnchor = MANAGED_SINGLE_APP_ANCHORS.any { screenText.contains(it) }
+            val isPermissionOrBatteryApp = lower.contains("permissioncontroller") ||
+                lower.contains("lbe.security") ||
+                lower.contains("powerkeeper") ||
+                lower.contains("permcenter")
+            if (headerMentionsApp || isManagedDetailOrDialogClass || hasSingleAppAnchor ||
+                (isPermissionOrBatteryApp && (screenText.contains("autoriser") || screenText.contains("refuser") || screenText.contains("restreindre") || screenText.contains("allow") || screenText.contains("deny")))
+            ) {
+                ejectAndRequirePin(prefs, pkg, "Réglages AdminHub protégés", now)
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Collects ONLY toolbar / header texts OUTSIDE RecyclerView / ListView subtrees!
+     * This prevents "AdminHub" (row #1 in A-Z All Apps) from being mistaken for the page header.
+     */
+    private fun collectToolbarHeaderTextFromRoot(root: AccessibilityNodeInfo, maxTexts: Int): String {
         val sb = StringBuilder(160)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
         var textsFound = 0
         try {
-            while (queue.isNotEmpty() && visited < 28 && textsFound < maxNodes) {
+            while (queue.isNotEmpty() && visited < 48 && textsFound < maxTexts) {
                 val n = queue.removeFirst()
                 visited++
+                val nodeCls = n.className?.toString()?.lowercase(Locale.US).orEmpty()
+                // Skip scrollable app lists & editable search boxes so list items never masquerade as page titles!
+                if (nodeCls.contains("recyclerview") || nodeCls.contains("listview") || nodeCls.contains("edittext")) {
+                    if (n !== root) try { n.recycle() } catch (_: Throwable) {}
+                    continue
+                }
                 val t = n.text?.toString()?.trim()
-                if (!t.isNullOrEmpty() && t.length <= 72) {
-                    sb.append(t.lowercase(Locale.FRENCH)).append(' ')
+                if (!t.isNullOrEmpty() && t.length <= 80) {
+                    sb.append(t).append(' ')
                     textsFound++
                 }
-                val childCount = n.childCount.coerceAtMost(8)
+                val childCount = n.childCount.coerceAtMost(10)
                 for (i in 0 until childCount) {
                     n.getChild(i)?.let { queue.addLast(it) }
                 }
@@ -723,7 +812,6 @@ class SentinelAccessibilityService : AccessibilityService() {
                 val rem = queue.removeFirst()
                 if (rem !== root) try { rem.recycle() } catch (_: Throwable) {}
             }
-            try { root.recycle() } catch (_: Throwable) {}
         }
         return cleanUiText(sb.toString())
     }
@@ -792,23 +880,42 @@ class SentinelAccessibilityService : AccessibilityService() {
             lower == "com.twitter.android"
 
     private fun ejectAndRequirePin(prefs: PortalPreferences, pkg: String, label: String, now: Long) {
-        if (now - lastBypassShieldMs < 1_200L) return
+        val overlayAlreadyUp = AccessibilityPinShieldOverlay.isShowing
+        if (overlayAlreadyUp && now - lastBypassShieldMs < 1_200L) return
+        if (!overlayAlreadyUp && now - lastBypassShieldMs < 350L) return
         lastBypassShieldMs = now
+
+        // 1) Instant 0-ms opaque TYPE_ACCESSIBILITY_OVERLAY interactive PIN shield (unblockable on Xiaomi MIUI/HyperOS!)
+        val overlayShown = AccessibilityPinShieldOverlay.showSettingsShield(applicationContext, pkg, label)
+
+        // 2) Immediately evict the protected Settings / Device Admin screen behind the shield
         try {
             performGlobalAction(GLOBAL_ACTION_BACK)
         } catch (_: Throwable) {}
-        prefs.appendSecurityEvent(
-            kind = "bypass",
-            title = "Accès protégé bloqué",
-            detail = "Tentative bloquée : $label ($pkg)."
-        )
-        CameraForegroundService.notifySecurityEventExternal()
-        launchShieldDirect(
-            mode = AppBlockActivity.MODE_BYPASS,
-            pkg = pkg,
-            appName = label,
-            untilMs = now + 3_600_000L
-        )
+        mainHandler.postDelayed({
+            try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {}
+        }, 90L)
+
+        // 3) Throttled security event + live parent notification
+        if (now - lastTamperEventLogMs > 15_000L) {
+            lastTamperEventLogMs = now
+            prefs.appendSecurityEvent(
+                kind = "bypass",
+                title = "Accès protégé bloqué",
+                detail = "Tentative bloquée : $label ($pkg)."
+            )
+            CameraForegroundService.notifySecurityEventExternal()
+        }
+
+        // 4) Activity fallback only if overlay could not attach
+        if (!overlayShown) {
+            launchShieldDirect(
+                mode = AppBlockActivity.MODE_BYPASS,
+                pkg = pkg,
+                appName = label,
+                untilMs = now + 3_600_000L
+            )
+        }
     }
 
     private fun launchShieldDirect(mode: String, pkg: String, appName: String, untilMs: Long) {
@@ -891,8 +998,15 @@ class SentinelAccessibilityService : AccessibilityService() {
     private fun isSettingsOrInstaller(lower: String): Boolean =
         lower.contains("settings") ||
             lower.contains("packageinstaller") ||
+            lower.contains("permissioncontroller") ||
             lower.contains("securitycenter") ||
+            lower.contains("lbe.security") ||
+            lower.contains("miui.permcenter") ||
+            lower.contains("miui.powerkeeper") ||
+            lower.contains("vpndialogs") ||
             lower.contains("safecenter") ||
+            lower.contains("securitypermission") ||
+            lower.contains("oplus.battery") ||
             lower.contains("samsung.android.lool") ||
             lower.contains("huawei.systemmanager") ||
             lower.contains("iqoo.secure") ||
@@ -1026,13 +1140,15 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         /** Strictly matches ONLY the Device Admin ("Administrateur de l'appareil") Settings tab/screens. */
         private val DEVICE_ADMIN_CLASS_HINTS = listOf(
-            "deviceadmin", "deviceadminsettings", "deviceadminadd"
+            "deviceadmin", "deviceadminsettings", "deviceadminadd", "adminapps"
         )
 
         private val DEVICE_ADMIN_TERMS = listOf(
             "administrateur de l'appareil", "administrateurs de l'appareil",
+            "administrateur d'appareil", "administrateurs d'appareil",
             "applications d'administration", "applis d'administration",
-            "application d'administration", "admin. de l'appareil",
+            "application d'administration", "appli d'administration",
+            "applis d'admin", "admin. de l'appareil",
             "device admin", "device administrators", "admin apps",
             "désactiver cette application d'administration",
             "deactivate this device admin",
@@ -1043,23 +1159,44 @@ class SentinelAccessibilityService : AccessibilityService() {
             "désactiver cette application d'administration",
             "deactivate this device admin",
             "désactiver l'application d'administration",
-            "remove active admin"
+            "désactiver et désinstaller",
+            "remove active admin",
+            "supprimer l'administrateur"
         )
 
-        /** Settings sub-pages / actions ONLY blocked when AdminHub/SentinelCam itself is on screen. */
-        private val MANAGED_APP_SETTINGS_CLASS_HINTS = listOf(
-            "installedappdetails", "accessibility", "usageaccess", "drawoverlay",
-            "vpnsettings", "appnotificationsettings", "managepermissions"
+        /** Detail / Dialog Activity classes that target a single app (never A-Z All Apps lists). */
+        private val MANAGED_APP_DETAIL_CLASS_HINTS = listOf(
+            "installedappdetails", "applicationsdetails", "appdetails",
+            "toggleaccessibility", "accessibilityservice",
+            "usageaccessdetails", "drawoverlaydetails",
+            "hiddenappsconfig", "powerdetail",
+            "appstorage", "appnotification", "alertdialog", "dialog"
         )
 
-        private val MANAGED_APP_SETTINGS_CONTEXT_TERMS = listOf(
-            "désinstaller", "uninstall", "forcer l'arrêt", "force stop",
+        /**
+         * Single-app control / info anchors ONLY present on an app's detail/toggle/uninstall page
+         * (never on the A-Z "Gérer les applications" list!).
+         */
+        private val MANAGED_SINGLE_APP_ANCHORS = listOf(
+            "forcer l'arrêt", "force stop",
             "effacer les données", "clear storage", "clear data",
-            "désactiver", "disable", "autorisations", "permissions",
-            "accessibilité", "accessibility", "utiliser adminhub", "raccourci adminhub",
-            "accès aux données d'utilisation", "usage access",
-            "superposition", "draw over other apps", "afficher par-dessus",
-            "vpn", "batterie", "battery", "stockage", "storage", "notifications"
+            "utiliser adminhub", "use adminhub",
+            "utiliser le service", "use service",
+            "arrêter le service", "stop service",
+            "raccourci adminhub", "adminhub shortcut",
+            "raccourci d'accessibilité", "accessibility shortcut",
+            "arrêter adminhub", "stop adminhub",
+            "désactiver adminhub", "turn off adminhub",
+            "désinstaller adminhub", "uninstall adminhub",
+            "voulez-vous désinstaller", "do you want to uninstall",
+            "désinstaller cette application", "uninstall this app",
+            "infos sur l'appli", "informations sur l'application", "infos appli", "app info",
+            "démarrage automatique", "autostart",
+            "économiseur de batterie", "battery saver",
+            "aucune restriction", "restreindre l'activité",
+            "autoriser l'accès aux données d'utilisation", "permit usage access",
+            "autoriser la superposition", "allow display over other apps",
+            "déconnecter le vpn", "disconnect vpn", "oublier le vpn", "forget vpn"
         )
 
         private val INCOGNITO_STRICT_SIGNALS = listOf(
@@ -1215,6 +1352,7 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         fun disableServiceOnUnpair() {
             ReadOnlyScreenOverlay.hide()
+            AccessibilityPinShieldOverlay.hide()
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     activeInstance?.disableSelf()

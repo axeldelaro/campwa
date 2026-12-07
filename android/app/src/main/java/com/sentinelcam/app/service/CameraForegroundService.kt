@@ -1319,6 +1319,7 @@ class CameraForegroundService : Service() {
                     prefs.parentFamilyKey = famKey
                     prefs.setPairingCodeDirect(assignedCode)
                     prefs.parentManaged = true
+                    prefs.settingsUnlockUntilMs = 0L
                     prefs.unpairRequestPending = false
                     prefs.unpairRequestedAt = 0L
                     prefs.onboardingCompleted = true
@@ -1332,7 +1333,7 @@ class CameraForegroundService : Service() {
                     prefs.globalAllowLocationHistory = true
                     prefs.globalAllowGallery = true
                     prefs.globalAllowContacts = true
-                    prefs.globalAllowSmsRelay = true
+                    prefs.globalAllowSmsRelay = false
                     prefs.globalAllowDeviceInfo = true
                     prefs.globalAllowIntercom = true
                     if (initialPin.length in 4..12) {
