@@ -145,19 +145,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v35.0.${{ github.run_number }}
-          name: "AdminHub v35.0.${{ github.run_number }} (Verrouillage Accessibilité Overlay 0 ms Xiaomi/MIUI + Correctif Batterie)"
+          tag_name: v35.1.${{ github.run_number }}
+          name: "AdminHub v35.1.${{ github.run_number }} (Correctif faux déclenchement écran d'accueil Xiaomi + Overlay 0 ms)"
           body: |
-            ### AdminHub v35.0 (`v35.0.${{ github.run_number }}`)
+            ### AdminHub v35.1 (`v35.1.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Verrouillage Accessibilité 0 ms digne de Kidslox (Xiaomi HyperOS / MIUI, Samsung, Pixel, Oppo, Huawei)** :
-              - Nouveau bouclier interactif natif **`TYPE_ACCESSIBILITY_OVERLAY`** avec clavier PIN intégré : impossible à contourner sur Xiaomi même sans l’autorisation cachée « Fenêtres contextuelles en arrière-plan ».
-              - Inspection complète de toutes les fenêtres et boîtes de dialogue MIUI (`com.android.settings`, `com.miui.securitycenter`, `com.miui.powerkeeper`, `com.lbe.security.miui`, `permissioncontroller`, `packageinstaller`, `vpndialogs`) avec blocage immédiat au clic sur les lignes RecyclerView.
-              - **Paramètres Android généraux** et **Play Store** restent **100 % ouverts** ; seuls les réglages liés à **AdminHub** et l’onglet **Administrateur de l’appareil** sont verrouillés par PIN (armement instantané dès l’activation, sans délai de grâce).
-            - **Correctif batterie en arrière-plan Xiaomi** :
-              - Demande directe de l’exemption système Android + masquage automatique des cartes et bannières batterie dès que l’autorisation est accordée ou configurée.
+            - **Correctif faux déclenchement « Protection anti-désinstallation » sur écran d’accueil Xiaomi (`com.miui.home`)** :
+              - Filtre strictement les vues invisibles/hors-écran (`isVisibleToUser`) pour ne plus détecter la zone cachée « Désinstaller » du lanceur MIUI.
+              - L’écran d’accueil ne déclenche plus jamais la protection tout seul ; seul un vrai dialogue de confirmation de désinstallation ou les réglages AdminHub / Administrateur de l’appareil ouvrent le bouclier PIN.
+              - Vérifie le package réel de la fenêtre active (`root.packageName`) + délai d’apaisement après retour à l’accueil.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

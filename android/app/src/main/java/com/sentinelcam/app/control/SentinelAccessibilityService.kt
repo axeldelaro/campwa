@@ -13,6 +13,7 @@ import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.sentinelcam.app.receiver.KeepAliveReceiver
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.selfcontrol.WindDownVeilOverlay
@@ -147,11 +148,10 @@ class SentinelAccessibilityService : AccessibilityService() {
                 }
             }
 
-            AccessibilityEvent.TYPE_VIEW_CLICKED,
-            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> {
-                if (pkg.isNotEmpty()) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                if (pkg.isNotEmpty() && pkg != applicationContext.packageName) {
                     val lower = pkg.lowercase(Locale.US)
-                    if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower) || lower == "android") {
+                    if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || lower == "android") {
                         checkPreemptiveClickGuard(pkg, lower, event, now)
                     }
                 }
@@ -161,7 +161,8 @@ class SentinelAccessibilityService : AccessibilityService() {
                 val activePkg = pkg.ifEmpty { lastWindowPackage.orEmpty() }
                 val activeLower = activePkg.lowercase(Locale.US)
                 val isSensitivePkg = activeLower.isNotEmpty() &&
-                    (isSettingsOrInstaller(activeLower) || isAppStorePkg(activeLower) || isLauncher(activeLower) || activeLower == "android")
+                    activePkg != applicationContext.packageName &&
+                    (isSettingsOrInstaller(activeLower) || isAppStorePkg(activeLower) || activeLower == "android")
                 val minInterval = if (isSensitivePkg) 60L else 260L
                 if (now - lastContentInspectMs >= minInterval) {
                     lastContentInspectMs = now
@@ -172,7 +173,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                         if (activeLower == "com.android.systemui") {
                             checkQuickSettingsGuard(event, now)
                         } else {
-                            if (isSensitivePkg || isKnownBrowser(activeLower) || isFeedKillerCandidate(activeLower)) {
+                            if (isSensitivePkg || isLauncher(activeLower) || isKnownBrowser(activeLower) || isFeedKillerCandidate(activeLower)) {
                                 inspectActiveWindowForGuards(activePkg, event, now)
                             }
                             if (isSensitivePkg) {
@@ -427,6 +428,9 @@ class SentinelAccessibilityService : AccessibilityService() {
      * - Blocks at 0 ms ONLY clicks targeting AdminHub/SentinelCam OR the Device Admin ("Administrateur") tab!
      */
     private fun checkPreemptiveClickGuard(pkg: String, lower: String, event: AccessibilityEvent, now: Long) {
+        if (AccessibilityPinShieldOverlay.isShowing) return
+        if (AccessibilityPinShieldOverlay.isInPostDismissGrace(now)) return
+        if (pkg == applicationContext.packageName) return
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         if (!prefs.parentManaged) return
         if (prefs.settingsUnlockUntilMs > now) return
@@ -448,20 +452,6 @@ class SentinelAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (isLauncher(lower)) {
-            if (event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED && hitsManagedAppClick) {
-                ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
-                return
-            }
-            if (LAUNCHER_DESTRUCTIVE_TERMS.any { clickedText.contains(it) }) {
-                val fullText = collectCompactScreenText(maxNodes = 120)
-                if (mentionsManagedApp(fullText)) {
-                    ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
-                }
-            }
-            return
-        }
-
         // In Settings / MIUI SecurityCenter / PowerKeeper / PermissionController / PackageInstaller / VpnDialogs / System Dialogs:
         // Block ONLY clicks on AdminHub/SentinelCam OR on the Device Admin ("Administrateur") tab!
         if (hitsManagedAppClick) {
@@ -476,8 +466,10 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Scans ALL visible windows (Full-Screen, MIUI AlertDialogs, Split-Screen & Floating Windows)! */
+    /** Scans ALL visible application windows (Full-Screen, MIUI AlertDialogs, Split-Screen & Floating Windows)! */
     private fun inspectAllVisibleWindowsForTamper(now: Long) {
+        if (AccessibilityPinShieldOverlay.isShowing) return
+        if (AccessibilityPinShieldOverlay.isInPostDismissGrace(now)) return
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         if (!prefs.parentManaged) return
         if (prefs.settingsUnlockUntilMs > now) return
@@ -485,9 +477,12 @@ class SentinelAccessibilityService : AccessibilityService() {
         try {
             val winList = windows ?: return
             for (w in winList) {
+                if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                 val root = w.root ?: continue
                 try {
+                    if (!root.isVisibleToUser) continue
                     val wPkg = root.packageName?.toString()?.trim().orEmpty()
+                    if (wPkg.isEmpty() || wPkg == applicationContext.packageName) continue
                     val lower = wPkg.lowercase(Locale.US)
                     if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || lower == "android") {
                         if (evaluateWindowRootForSurgicalTamper(prefs, wPkg, lower, root, "", now)) {
@@ -503,12 +498,14 @@ class SentinelAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Surgical, Zero-Gap Accessibility Protection (v35):
-     * - Leaves general Settings (Wi-Fi, Bluetooth, Sound, Display, Battery, other apps) & Play Store 100% OPEN!
+     * Surgical, Zero-Gap Accessibility Protection (v35.1):
+     * - Leaves Home Screen / Launcher, general Settings (Wi-Fi, Sound, Display, Battery, other apps) & Play Store 100% OPEN!
+     * - Filters out invisible/off-screen views (`isVisibleToUser`) so MIUI Launcher hidden drop-targets NEVER false-trigger!
      * - Strictly blocks with 0-ms TYPE_ACCESSIBILITY_OVERLAY PIN Shield + BACK + HOME ONLY:
      *   1) Settings / App Info / Accessibility / VPN / Usage / Overlay / Battery / Permissions / Uninstall screens targeting AdminHub.
      *   2) The "Administrateur de l’appareil" (Device Admin) tab & deactivation dialogs in Settings.
-     *   3) Incognito / Private browser tabs when enabled (paused during Free Mode).
+     *   3) Explicit uninstall confirmation popups targeting AdminHub on Launcher / PackageInstaller / Play Store.
+     *   4) Incognito / Private browser tabs when enabled (paused during Free Mode).
      */
     private fun inspectActiveWindowForGuards(pkg: String, event: AccessibilityEvent, now: Long) {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
@@ -519,13 +516,19 @@ class SentinelAccessibilityService : AccessibilityService() {
         val settingsUnlocked = prefs.settingsUnlockUntilMs > now
 
         // 1) Surgical Anti-Tamper (AdminHub settings & Device Admin tab ONLY — never locks general Settings or Play Store!)
-        if (!settingsUnlocked && (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower) || lower == "android")) {
+        if (!settingsUnlocked && !AccessibilityPinShieldOverlay.isShowing && !AccessibilityPinShieldOverlay.isInPostDismissGrace(now)) {
             val root = try { rootInActiveWindow } catch (_: Throwable) { null }
             if (root != null) {
                 try {
-                    val clsLower = event.className?.toString()?.lowercase(Locale.US).orEmpty()
-                    if (evaluateWindowRootForSurgicalTamper(prefs, pkg, lower, root, clsLower, now)) {
-                        return
+                    val actualPkg = root.packageName?.toString()?.trim().orEmpty().ifEmpty { pkg }
+                    if (actualPkg != applicationContext.packageName) {
+                        val actualLower = actualPkg.lowercase(Locale.US)
+                        if (isSettingsOrInstaller(actualLower) || isAppStorePkg(actualLower) || isLauncher(actualLower) || actualLower == "android") {
+                            val clsLower = event.className?.toString()?.lowercase(Locale.US).orEmpty()
+                            if (evaluateWindowRootForSurgicalTamper(prefs, actualPkg, actualLower, root, clsLower, now)) {
+                                return
+                            }
+                        }
                     }
                 } finally {
                     try { root.recycle() } catch (_: Throwable) {}
@@ -696,9 +699,11 @@ class SentinelAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // 2) Launcher: ONLY block long-press Uninstall / App Info targeting AdminHub!
+        // 2) Launcher: NEVER trigger on idle Home Screen (even if AdminHub icon & hidden MIUI DeleteZone exist!).
+        //    ONLY block an EXPLICIT uninstall confirmation popup sentence targeting AdminHub!
         if (isLauncher(lower)) {
-            if (targetsSentinel && hasLauncherDestructiveMenu) {
+            val hasExplicitUninstallPrompt = LAUNCHER_UNINSTALL_CONFIRM_PHRASES.any { screenText.contains(it) }
+            if (targetsSentinel && hasExplicitUninstallPrompt) {
                 ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
                 return true
             }
@@ -789,6 +794,10 @@ class SentinelAccessibilityService : AccessibilityService() {
             while (queue.isNotEmpty() && visited < 48 && textsFound < maxTexts) {
                 val n = queue.removeFirst()
                 visited++
+                if (n !== root && !n.isVisibleToUser) {
+                    try { n.recycle() } catch (_: Throwable) {}
+                    continue
+                }
                 val nodeCls = n.className?.toString()?.lowercase(Locale.US).orEmpty()
                 // Skip scrollable app lists & editable search boxes so list items never masquerade as page titles!
                 if (nodeCls.contains("recyclerview") || nodeCls.contains("listview") || nodeCls.contains("edittext")) {
@@ -955,6 +964,11 @@ class SentinelAccessibilityService : AccessibilityService() {
             while (queue.isNotEmpty() && visited < maxNodes) {
                 val n = queue.removeFirst()
                 visited++
+                // v35.1: Skip invisible / off-screen views (e.g., MIUI Launcher's hidden DeleteZone or background fragments!)
+                if (n !== root && !n.isVisibleToUser) {
+                    try { n.recycle() } catch (_: Throwable) {}
+                    continue
+                }
                 val t = n.text?.toString()?.trim()
                 if (!t.isNullOrEmpty() && t.length <= 160) {
                     sb.append(t.lowercase(Locale.FRENCH)).append(' ')
@@ -1124,6 +1138,13 @@ class SentinelAccessibilityService : AccessibilityService() {
             "com.opera.mini.native",
             "com.sec.android.app.sbrowser",
             "com.duckduckgo.mobile.android"
+        )
+
+        private val LAUNCHER_UNINSTALL_CONFIRM_PHRASES = listOf(
+            "voulez-vous désinstaller", "do you want to uninstall",
+            "désinstaller adminhub", "uninstall adminhub",
+            "désinstaller cette application", "uninstall this app",
+            "supprimer définitivement adminhub"
         )
 
         private val LAUNCHER_DESTRUCTIVE_TERMS = listOf(

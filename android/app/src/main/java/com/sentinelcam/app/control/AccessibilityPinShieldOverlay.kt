@@ -50,6 +50,12 @@ object AccessibilityPinShieldOverlay {
     var isShowing: Boolean = false
         private set
 
+    @Volatile
+    private var lastHomeDismissAtMs: Long = 0L
+
+    fun isInPostDismissGrace(now: Long): Boolean =
+        lastHomeDismissAtMs > 0L && (now - lastHomeDismissAtMs) < 1_200L
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             if (!isShowing) return
@@ -725,6 +731,7 @@ object AccessibilityPinShieldOverlay {
     }
 
     private fun goHomeAndHide() {
+        lastHomeDismissAtMs = System.currentTimeMillis()
         SentinelAccessibilityService.requestPressHome()
         mainHandler.postDelayed({ hide() }, 180L)
     }
