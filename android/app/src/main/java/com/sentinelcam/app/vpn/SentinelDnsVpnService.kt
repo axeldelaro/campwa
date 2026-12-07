@@ -440,6 +440,7 @@ class SentinelDnsVpnService : VpnService() {
         val strictSocialWebCut = scStore.isNuclearDetoxActive(now) ||
             scStore.isBedtimeActiveNow(now) ||
             prefs.isCurfewActiveNow(now) ||
+            prefs.getActiveKidsloxScheduleNow(now) != null ||
             prefs.screenPausedUntilMs > now ||
             activeSch != null ||
             activeGeoFocus != null

@@ -216,10 +216,10 @@ class CameraForegroundService : Service() {
         }
         SentinelAccessibilityService.addConnectionListener(accessibilityConnectionListener)
         DeviceSecurityMonitor.checkSimState(applicationContext, prefs)
-        // v31: Retire Self-Control, Curfew, School Mode & Short-Video locks cleanly so upgraded devices never stay stuck
+        // v34: Retire Self-Control & global Play Store/Settings locks so general Settings & Play Store stay 100% open
         try {
             com.sentinelcam.app.selfcontrol.SelfControlStore(applicationContext).selfControlEnabled = false
-            prefs.curfewEnabled = false
+            prefs.blockSettingsAndStore = false
             prefs.schoolModeUntilMs = 0L
             prefs.reelsSwipeLimit = 0
             prefs.reelsCooldownUntilMs = 0L
@@ -3058,6 +3058,29 @@ class CameraForegroundService : Service() {
                                 }
                             }
                             prefs.setBlockedAppCategories(set)
+                        }
+                        if (msg.has("schedules")) {
+                            val arr = msg.optJSONArray("schedules")
+                            val list = ArrayList<com.sentinelcam.app.storage.KidsloxSchedule>()
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.optJSONObject(i) ?: continue
+                                    val id = o.optString("id", "sch_${now}_$i").trim()
+                                    if (id.isEmpty()) continue
+                                    list.add(
+                                        com.sentinelcam.app.storage.KidsloxSchedule(
+                                            id = id,
+                                            name = o.optString("name", "Planning").trim(),
+                                            mode = o.optString("mode", "locked"),
+                                            startMin = o.optInt("startMin", 21 * 60 + 30),
+                                            endMin = o.optInt("endMin", 7 * 60),
+                                            daysMask = o.optInt("daysMask", 127),
+                                            enabled = o.optBoolean("enabled", true)
+                                        )
+                                    )
+                                }
+                            }
+                            prefs.setKidsloxSchedules(list)
                         }
                         if (msg.optBoolean("clearMandatoryMessage", false)) {
                             prefs.acknowledgeMandatoryMessage()

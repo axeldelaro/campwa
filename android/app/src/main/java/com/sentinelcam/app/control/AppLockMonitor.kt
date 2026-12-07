@@ -132,10 +132,12 @@ class AppLockMonitor(
             prefs.clearTimedFreeMode()
         }
 
-        val antiBypass = prefs.blockSettingsAndStore
         val pausedUntil = prefs.screenPausedUntilMs.takeIf { it > now } ?: 0L
         val curfewConfigured = prefs.curfewEnabled
         val curfewActive = prefs.isCurfewActiveNow(now)
+        val kidsloxSchedules = prefs.getKidsloxSchedules()
+        val hasEnabledSchedules = kidsloxSchedules.any { it.enabled }
+        val activeKidsloxSchedule = prefs.getActiveKidsloxScheduleNow(now)
         val schoolUntil = prefs.schoolModeUntilMs.takeIf { it > now } ?: 0L
         val reelsCooldownUntil = prefs.reelsCooldownUntilMs.takeIf { it > now } ?: 0L
         val globalCapMin = prefs.globalDailyLimitMinutes
@@ -168,8 +170,8 @@ class AppLockMonitor(
                 scStore.getWeeklySchedules().isNotEmpty()
             )
 
-        if (!lostEnabled && !mandatoryPending && !antiBypass && !(!a11yActive && prefs.surgicalSettingsPinEnabled) &&
-            pausedUntil == 0L && !curfewConfigured &&
+        if (!lostEnabled && !mandatoryPending &&
+            pausedUntil == 0L && !curfewConfigured && !hasEnabledSchedules &&
             schoolUntil == 0L && reelsCooldownUntil == 0L && globalCapMin == 0 && blockedCats.isEmpty() &&
             rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !drivingActive && !scHasAnyWork
         ) {
@@ -228,41 +230,12 @@ class AppLockMonitor(
         }
 
         var nextQuotaDeadlineMs: Long? = null
-        val surgicalSettingsHandledByA11y = a11yActive && prefs.surgicalSettingsPinEnabled
 
         for (fgPkg in candidates) {
-            // 1. Clean Separation:
-            //    - Play Store / App Markets are ONLY blocked when the Parent explicitly turned ON `blockSettingsAndStore`!
-            //    - Android Settings is guarded surgically by Accessibility when active, or by AppLockMonitor fallback if Accessibility is off.
-            val pkgLower = fgPkg.lowercase(Locale.US)
-            val isAppStore = pkgLower == "com.android.vending" ||
-                pkgLower.contains("galaxyapps") ||
-                pkgLower.contains("appmarket") ||
-                pkgLower.contains("xiaomi.market") ||
-                pkgLower.contains("heytap.market")
-            val shouldBlockPlayStore = isAppStore && antiBypass && prefs.settingsUnlockUntilMs <= now
-            val shouldBlockSettingsFallback = !isAppStore &&
-                ScreenTimeHelper.isSettingsOrStorePackage(fgPkg) &&
-                !surgicalSettingsHandledByA11y &&
-                (antiBypass || prefs.surgicalSettingsPinEnabled) &&
-                prefs.settingsUnlockUntilMs <= now
-            if (shouldBlockPlayStore || shouldBlockSettingsFallback) {
-                logBlockedOnce(
-                    fgPkg,
-                    "bypass",
-                    if (isAppStore) "Play Store verrouillé par l’administrateur" else "Paramètres protégés",
-                    fgPkg
-                )
-                launchShield(
-                    mode = AppBlockActivity.MODE_BYPASS,
-                    pkg = fgPkg,
-                    appName = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg),
-                    untilMs = now + 3_600_000L
-                )
-                break
-            }
-
+            // v34: NEVER globally block Android Settings or Play Store!
+            // Surgical Accessibility guards ONLY AdminHub settings & the Device Admin ("Administrateur") tab!
             if (ScreenTimeHelper.isProtectedSystemPackage(appContext, fgPkg)) continue
+            if (ScreenTimeHelper.isSettingsOrStorePackage(fgPkg)) continue
 
             // === v28 SELF-CONTROL GEO-VAULT ENFORCEMENT ===
             if (scOn) {
@@ -396,7 +369,18 @@ class AppLockMonitor(
                 break
             }
 
-            // 3. Scheduled Night Curfew
+            // 3. Kidslox Scheduled Time Blocks (Bedtime / School / Homework / Custom)
+            if (activeKidsloxSchedule != null) {
+                launchShield(
+                    mode = AppBlockActivity.MODE_SCHEDULE,
+                    pkg = fgPkg,
+                    appName = activeKidsloxSchedule.name,
+                    untilMs = prefs.getKidsloxScheduleEndTimestampMs(activeKidsloxSchedule, now)
+                )
+                break
+            }
+
+            // 3b. Legacy Scheduled Night Curfew
             if (curfewActive) {
                 launchShield(
                     mode = AppBlockActivity.MODE_CURFEW,
@@ -571,11 +555,11 @@ class AppLockMonitor(
 
         // Event-driven eco cadence: 18s safety net when Accessibility gives instant 0ms window triggers!
         val nextDelay = when {
-            !lostEnabled && !antiBypass && pausedUntil == 0L &&
-                !curfewActive && schoolUntil == 0L && reelsCooldownUntil == 0L &&
-                rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && curfewConfigured -> 45_000L
+            !lostEnabled && pausedUntil == 0L &&
+                !curfewActive && activeKidsloxSchedule == null && schoolUntil == 0L && reelsCooldownUntil == 0L &&
+                rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && (curfewConfigured || hasEnabledSchedules) -> 30_000L
             a11yActive -> 18_000L
-            !lostEnabled && pausedUntil == 0L && !curfewActive && schoolUntil == 0L && rules.isEmpty() -> 3_500L
+            !lostEnabled && pausedUntil == 0L && !curfewActive && activeKidsloxSchedule == null && schoolUntil == 0L && rules.isEmpty() -> 3_500L
             else -> POLL_INTERVAL_MS
         }
         handler.removeCallbacks(pollRunnable)

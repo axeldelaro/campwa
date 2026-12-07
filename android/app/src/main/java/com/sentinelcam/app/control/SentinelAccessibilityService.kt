@@ -98,6 +98,12 @@ class SentinelAccessibilityService : AccessibilityService() {
                 val visiblePkgs = collectVisiblePackages()
                 lastVisiblePackages = visiblePkgs
                 inspectAllVisibleWindowsForTamper(now)
+                val topPkg = visiblePkgs.firstOrNull().orEmpty()
+                if (topPkg.isNotEmpty()) {
+                    for (l in windowListeners) {
+                        try { l.onWindowChanged(topPkg) } catch (_: Throwable) {}
+                    }
+                }
             }
 
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -135,8 +141,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                 }
             }
 
-            AccessibilityEvent.TYPE_VIEW_CLICKED,
-            AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 if (pkg.isNotEmpty()) {
                     val lower = pkg.lowercase(Locale.US)
                     if (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower)) {
@@ -249,6 +254,7 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         val strictLockActive = prefs.lostModeEnabled ||
             prefs.screenPausedUntilMs > now ||
+            prefs.getActiveKidsloxScheduleNow(now) != null ||
             prefs.isCurfewActiveNow(now) ||
             prefs.schoolModeUntilMs > now ||
             prefs.readOnlyUntilMs > now
@@ -297,7 +303,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
         val managedOrSelf = prefs.parentManaged || (sc?.selfControlEnabled == true)
-        if (!managedOrSelf || prefs.parentFreeModeUntilMs > now) return
+        if (!managedOrSelf || prefs.getEffectiveFreeModeUntilMs(now) > now) return
         if (prefs.reelsSwipeLimit <= 0) return
 
         val signals = collectScreenSignals(maxNodes = 40)
@@ -355,7 +361,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
         val managedOrSelf = prefs.parentManaged || (sc?.selfControlEnabled == true)
-        if (!managedOrSelf || prefs.parentFreeModeUntilMs > now) return
+        if (!managedOrSelf || prefs.getEffectiveFreeModeUntilMs(now) > now) return
         if (prefs.reelsSwipeLimit <= 0) return
 
         // If YouTube or Instagram, verify user is actually inside full-screen Shorts / Reels player
@@ -400,42 +406,39 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Pre-emptively intercepts clicks on protected rows/buttons inside Settings, Installer, or Play Store! */
+    /**
+     * Surgical, Total Pre-Emptive Click Guard (v34):
+     * - NEVER blocks general Settings or Play Store for other apps!
+     * - ONLY intercepts clicks targeting AdminHub/SentinelCam OR the Device Admin ("Administrateur") tab!
+     */
     private fun checkPreemptiveClickGuard(pkg: String, lower: String, event: AccessibilityEvent, now: Long) {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
-        val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
-        val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
-        // v32: Anti-uninstall & critical tamper protection ALWAYS stays active on managed devices (even during 314 Free Mode!)
-        val parentActive = prefs.parentManaged
-        if (!parentActive && !selfControlLocked) return
-        val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
-        if (settingsUnlocked) return
+        if (!prefs.parentManaged) return
+        if (prefs.settingsUnlockUntilMs > now) return
 
-        val clickedText = buildString {
-            event.text?.forEach { append(it.toString().lowercase(Locale.FRENCH)).append(' ') }
-            event.contentDescription?.let { append(it.toString().lowercase(Locale.FRENCH)).append(' ') }
+        val clickedText = cleanUiText(buildString {
+            event.text?.forEach { append(it.toString()).append(' ') }
+            event.contentDescription?.let { append(it.toString()).append(' ') }
             try {
                 val src = event.source
                 if (src != null) {
-                    src.text?.let { append(it.toString().lowercase(Locale.FRENCH)).append(' ') }
-                    src.contentDescription?.let { append(it.toString().lowercase(Locale.FRENCH)).append(' ') }
+                    src.text?.let { append(it.toString()).append(' ') }
+                    src.contentDescription?.let { append(it.toString()).append(' ') }
                     src.recycle()
                 }
             } catch (_: Throwable) {}
-        }
+        })
         if (clickedText.isBlank()) return
 
-        val hitsSentinelClick = mentionsManagedApp(clickedText)
-        val hitsDestructiveClick = SETTINGS_DESTRUCTIVE_TERMS.any { clickedText.contains(it) } ||
-            CRITICAL_SETTINGS_HEADER_TERMS.any { clickedText.contains(it) } ||
-            (selfControlLocked && SELF_CONTROL_HEADER_TERMS.any { clickedText.contains(it) })
+        val hitsManagedAppClick = mentionsManagedApp(clickedText)
+        val hitsDeviceAdminClick = DEVICE_ADMIN_TERMS.any { clickedText.contains(it) }
+        val hitsDestructiveClick = SETTINGS_DESTRUCTIVE_TERMS.any { clickedText.contains(it) }
 
         if (isAppStorePkg(lower)) {
             if (hitsDestructiveClick) {
-                val fullText = collectCompactScreenText(maxNodes = 40)
+                val fullText = collectCompactScreenText(maxNodes = 44)
                 if (mentionsManagedApp(fullText)) {
-                    if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, "Play Store (AdminHub)", now)
-                    else ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
+                    ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
                 }
             }
             return
@@ -443,33 +446,33 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         if (isLauncher(lower)) {
             if (LAUNCHER_DESTRUCTIVE_TERMS.any { clickedText.contains(it) }) {
-                val fullText = collectCompactScreenText(maxNodes = 32)
+                val fullText = collectCompactScreenText(maxNodes = 36)
                 if (mentionsManagedApp(fullText)) {
-                    if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, "AdminHub", now)
-                    else ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
+                    ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
                 }
             }
             return
         }
 
-        if (hitsSentinelClick || ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && hitsDestructiveClick)) {
-            val label = if (hitsSentinelClick) "AdminHub (Paramètres)" else "Réglage système protégé"
-            if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, label, now)
-            else ejectAndRequirePin(prefs, pkg, label, now)
+        // In Settings / PackageInstaller / OEM Security Center:
+        // Block ONLY clicks on AdminHub/SentinelCam OR on the Device Admin ("Administrateur") tab!
+        if (hitsManagedAppClick) {
+            ejectAndRequirePin(prefs, pkg, "Réglages AdminHub protégés", now)
+        } else if (hitsDeviceAdminClick) {
+            ejectAndRequirePin(prefs, pkg, "Administrateur de l’appareil", now)
+        } else if (hitsDestructiveClick) {
+            val fullText = collectCompactScreenText(maxNodes = 44)
+            if (mentionsManagedApp(fullText) || DEVICE_ADMIN_TERMS.any { fullText.contains(it) }) {
+                ejectAndRequirePin(prefs, pkg, "Protection AdminHub", now)
+            }
         }
     }
 
     /** #59 Multi-Window Tamper Inspection: scans ALL visible windows (Split-Screen / Floating Pop-Up)! */
     private fun inspectAllVisibleWindowsForTamper(now: Long) {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
-        if (!prefs.multiWindowGuardEnabled) return
-        val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
-        val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
-        // v32: Keep AdminHub anti-tamper active even during 314 Free Mode (only Admin PIN unlocks!)
-        val parentActive = prefs.parentManaged
-        if (!parentActive && !selfControlLocked) return
-        val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
-        if (settingsUnlocked) return
+        if (!prefs.parentManaged || !prefs.multiWindowGuardEnabled) return
+        if (prefs.settingsUnlockUntilMs > now) return
 
         try {
             val winList = windows ?: return
@@ -480,24 +483,23 @@ class SentinelAccessibilityService : AccessibilityService() {
                     val wPkg = root.packageName?.toString()?.trim().orEmpty()
                     val lower = wPkg.lowercase(Locale.US)
                     if (isAppStorePkg(lower)) {
-                        // Play Store multi-window guard: ONLY protect AdminHub's own Uninstall button!
-                        // Never interfere with other apps in Play Store when Play Store is unlocked.
-                        val txt = collectCompactTextFromRoot(root, maxNodes = 36)
-                        val targetsSentinel = mentionsManagedApp(txt)
-                        val hasDestructive = SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }
-                        if (targetsSentinel && hasDestructive) {
-                            if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, wPkg, "Play Store (AdminHub)", now)
-                            else ejectAndRequirePin(prefs, wPkg, "Protection Play Store (AdminHub)", now)
+                        val txt = collectCompactTextFromRoot(root, maxNodes = 40)
+                        if (mentionsManagedApp(txt) && SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }) {
+                            ejectAndRequirePin(prefs, wPkg, "Protection Play Store (AdminHub)", now)
                             return
                         }
                     } else if (isSettingsOrInstaller(lower)) {
-                        val txt = collectCompactTextFromRoot(root, maxNodes = 36)
-                        val targetsSentinel = mentionsManagedApp(txt)
-                        val hitsCritical = CRITICAL_ACTION_BODY_TERMS.any { txt.contains(it) } ||
-                            SETTINGS_DESTRUCTIVE_TERMS.any { txt.contains(it) }
-                        if (targetsSentinel || ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && hitsCritical)) {
-                            if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, wPkg, "Fenêtre protégée ($wPkg)", now)
-                            else ejectAndRequirePin(prefs, wPkg, "Protection multi-fenêtre", now)
+                        val txt = collectCompactTextFromRoot(root, maxNodes = 44)
+                        val targetsApp = mentionsManagedApp(txt) &&
+                            (lower.contains("packageinstaller") || MANAGED_APP_SETTINGS_CONTEXT_TERMS.any { txt.contains(it) })
+                        val isDeviceAdmin = DEVICE_ADMIN_TERMS.any { txt.contains(it) }
+                        if (targetsApp || isDeviceAdmin) {
+                            ejectAndRequirePin(
+                                prefs,
+                                wPkg,
+                                if (isDeviceAdmin) "Administrateur de l’appareil" else "Réglages AdminHub protégés",
+                                now
+                            )
                             return
                         }
                     }
@@ -509,95 +511,87 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** #58 Surgical Settings PIN + #68 Backdoor Guard + #11 Browser Incognito & Keyword! */
+    /**
+     * Surgical, Total Accessibility Protection (v34):
+     * - Leaves general Settings (Wi-Fi, Sound, Display, Battery, other apps) and Play Store 100% OPEN!
+     * - Strictly blocks ONLY:
+     *   1) Settings / App Info / Accessibility / VPN / Usage / Overlay / Uninstall screens targeting AdminHub.
+     *   2) The "Administrateur de l’appareil" (Device Admin) tab in Settings.
+     *   3) Incognito / Private browser tabs when enabled (paused during Free Mode).
+     */
     private fun inspectActiveWindowForGuards(pkg: String, event: AccessibilityEvent, now: Long) {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
-        val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
+        if (!prefs.parentManaged) return
         val lower = pkg.lowercase(Locale.US)
+        val freeModeActive = prefs.getEffectiveFreeModeUntilMs(now) > now
+        val parentActive = !freeModeActive
+        val settingsUnlocked = prefs.settingsUnlockUntilMs > now
 
-        val selfControlLocked = sc != null && sc.isSettingsProtectedNow(now)
-        val freeModeActive = prefs.parentManaged && prefs.getEffectiveFreeModeUntilMs(now) > now
-        // Anti-uninstall / critical Settings tamper protection ALWAYS stays active on managed devices!
-        val tamperGuardActive = prefs.parentManaged
-        // Usage restrictions (Browser Incognito & Keyword guard) pause cleanly during timed Free Mode!
-        val parentActive = prefs.parentManaged && !freeModeActive
-        if (!tamperGuardActive && !selfControlLocked) return
-
-        val settingsUnlocked = !selfControlLocked && prefs.settingsUnlockUntilMs > now
-
-        // 1) #58 & #68 + v31 Zero-Hole Anti-Tamper (App-Info / Play Store / Settings Search / VPN / Private DNS / A11y / Admin / Dev / Date-Time / Uninstall)
+        // 1) Surgical Anti-Tamper (AdminHub settings & Device Admin tab ONLY — never locks general Settings or Play Store!)
         if (!settingsUnlocked && (isSettingsOrInstaller(lower) || isAppStorePkg(lower) || isLauncher(lower))) {
-            val screenText = collectCompactScreenText(maxNodes = 48)
+            val screenText = collectCompactScreenText(maxNodes = 56)
             if (screenText.isNotEmpty()) {
                 val targetsSentinel = mentionsManagedApp(screenText)
                 val hasLauncherDestructiveMenu = LAUNCHER_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
                 val hasSettingsDestructiveAction = SETTINGS_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
 
-                // Play Store / OEM Store guard: NEVER allow viewing/tapping Uninstall on AdminHub!
+                // Play Store / OEM Store: 100% OPEN — ONLY block uninstalling AdminHub itself!
                 if (isAppStorePkg(lower)) {
                     if (targetsSentinel && hasSettingsDestructiveAction) {
-                        if (selfControlLocked && !parentActive) {
-                            ejectGeoSealed(sc!!, pkg, "Play Store (AdminHub)", now)
-                        } else {
-                            ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
-                        }
-                        return
+                        ejectAndRequirePin(prefs, pkg, "Protection Play Store (AdminHub)", now)
                     }
                     return
                 }
 
-                // #68 Backdoor Guard: NEVER fire on the home screen just because the AdminHub icon is visible!
-                if ((prefs.backdoorGuardEnabled || selfControlLocked) && targetsSentinel && (
-                        (isLauncher(lower) && hasLauncherDestructiveMenu) ||
-                            lower.contains("packageinstaller") ||
-                            (isSettingsOrInstaller(lower) && hasSettingsDestructiveAction)
-                        )
-                ) {
-                    if (selfControlLocked && !parentActive) {
-                        ejectGeoSealed(sc!!, pkg, "AdminHub", now)
-                    } else {
+                // Launcher: ONLY block long-press Uninstall / App Info targeting AdminHub!
+                if (isLauncher(lower)) {
+                    if (targetsSentinel && hasLauncherDestructiveMenu) {
                         ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
                     }
                     return
                 }
 
-                // #58 Truly Surgical Settings PIN
-                if ((prefs.surgicalSettingsPinEnabled || selfControlLocked) && isSettingsOrInstaller(lower)) {
-                    val clsLower = event.className?.toString()?.lowercase(Locale.US).orEmpty()
-                    val isSettingsHomepage = isSettingsDashboardClass(clsLower)
+                // PackageInstaller: ONLY block uninstalling AdminHub itself!
+                if (lower.contains("packageinstaller")) {
                     if (targetsSentinel) {
-                        val label = "AdminHub (Paramètres)"
-                        if (selfControlLocked && !parentActive) ejectGeoSealed(sc!!, pkg, label, now)
-                        else ejectAndRequirePin(prefs, pkg, label, now)
-                        return
+                        ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
                     }
-                    if (!isSettingsHomepage) {
-                        val headerText = collectHeaderText(maxNodes = 6)
-                        val hitsClass = CRITICAL_SETTINGS_CLASS_HINTS.any { clsLower.contains(it) } ||
-                            (selfControlLocked && SELF_CONTROL_CLASS_HINTS.any { clsLower.contains(it) })
-                        val hitsHeader = headerText.isNotEmpty() && (
-                            CRITICAL_SETTINGS_HEADER_TERMS.any { headerText.contains(it) } ||
-                                (selfControlLocked && SELF_CONTROL_HEADER_TERMS.any { headerText.contains(it) })
-                            )
-                        val hitsDangerousAction = CRITICAL_ACTION_BODY_TERMS.any { screenText.contains(it) }
-                        val shouldShieldGeneric = prefs.surgicalSettingsPinEnabled || selfControlLocked
+                    return
+                }
 
-                        if (shouldShieldGeneric && (hitsClass || hitsHeader || hitsDangerousAction)) {
-                            val label = "Réglage système protégé"
-                            if (selfControlLocked && !parentActive) {
-                                ejectGeoSealed(sc!!, pkg, label, now)
-                            } else {
-                                ejectAndRequirePin(prefs, pkg, label, now)
-                            }
-                            return
-                        }
+                // Android Settings / OEM Security Center:
+                // Leave Wi-Fi, Bluetooth, Sound, Display, Battery, and ALL other apps 100% OPEN!
+                // Block ONLY: (A) Device Admin ("Administrateur") tab, or (B) AdminHub's own settings/permissions/toggle pages!
+                val clsLower = event.className?.toString()?.lowercase(Locale.US).orEmpty()
+                val isSettingsHomepage = isSettingsDashboardClass(clsLower)
+                val headerText = collectHeaderText(maxNodes = 6)
+
+                // (A) Device Admin ("Administrateur de l’appareil") tab / screen
+                val isDeviceAdminClass = DEVICE_ADMIN_CLASS_HINTS.any { clsLower.contains(it) }
+                val isDeviceAdminHeader = !isSettingsHomepage && headerText.isNotEmpty() &&
+                    DEVICE_ADMIN_TERMS.any { headerText.contains(it) }
+                val isDeviceAdminDeactivateBody = DEVICE_ADMIN_BODY_TERMS.any { screenText.contains(it) }
+                if (isDeviceAdminClass || isDeviceAdminHeader || isDeviceAdminDeactivateBody) {
+                    ejectAndRequirePin(prefs, pkg, "Administrateur de l’appareil", now)
+                    return
+                }
+
+                // (B) Any Settings page / sub-page / dialog targeting AdminHub itself (App Info, Accessibility, Usage, Overlay, VPN, Battery, Permissions)
+                // Does NOT false-trigger when merely scrolling past "AdminHub" in the A-Z All Apps list!
+                if (targetsSentinel && !isSettingsHomepage) {
+                    val headerMentionsApp = mentionsManagedApp(headerText)
+                    val isManagedControlPage = MANAGED_APP_SETTINGS_CONTEXT_TERMS.any { screenText.contains(it) } ||
+                        MANAGED_APP_SETTINGS_CLASS_HINTS.any { clsLower.contains(it) }
+                    if (headerMentionsApp || isManagedControlPage) {
+                        ejectAndRequirePin(prefs, pkg, "Réglages AdminHub protégés", now)
+                        return
                     }
                 }
             }
         }
 
-        // 2) #11: Browser Incognito Blocker & Sensitive Web Keyword Inspector
-        val incognitoActive = (parentActive && prefs.incognitoBlockEnabled) || selfControlLocked
+        // 2) #11: Browser Incognito Blocker & Sensitive Web Keyword Inspector (paused during Free Mode)
+        val incognitoActive = parentActive && prefs.incognitoBlockEnabled
         if (isKnownBrowser(lower) && (incognitoActive || (parentActive && prefs.webKeywordGuardEnabled))) {
             val browserSignals = collectScreenSignals(maxNodes = 44)
             if (browserSignals.isNotEmpty()) {
@@ -611,7 +605,6 @@ class SentinelAccessibilityService : AccessibilityService() {
                             title = "Navigation privée bloquée",
                             detail = "Onglet incognito détecté et fermé dans ${ScreenTimeHelper.resolveAppName(packageManager, pkg)}."
                         )
-                        sc?.recordReclaimedAction(pkg, "incognito_blocked", estimatedSavedMin = 5)
                         CameraForegroundService.notifySecurityEventExternal()
                         try {
                             performGlobalAction(GLOBAL_ACTION_BACK)
@@ -732,7 +725,7 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
             try { root.recycle() } catch (_: Throwable) {}
         }
-        return sb.toString()
+        return cleanUiText(sb.toString())
     }
 
     private fun ejectGeoSealed(sc: SelfControlStore, pkg: String, label: String, now: Long) {
@@ -878,8 +871,14 @@ class SentinelAccessibilityService : AccessibilityService() {
                 if (rem !== root) try { rem.recycle() } catch (_: Throwable) {}
             }
         }
-        return sb.toString()
+        return cleanUiText(sb.toString())
     }
+
+    private fun cleanUiText(raw: String): String =
+        raw.lowercase(Locale.FRENCH)
+            .replace('\u2019', '\'')
+            .replace('\u2018', '\'')
+            .replace('\u02BC', '\'')
 
     private fun mentionsManagedApp(text: String): Boolean =
         text.contains("adminhub") || text.contains("sentinelcam") || text.contains("com.sentinelcam")
@@ -926,8 +925,7 @@ class SentinelAccessibilityService : AccessibilityService() {
             val prefs = PortalPreferences(applicationContext)
             val sc = SelfControlStore(applicationContext)
             val now = System.currentTimeMillis()
-            val protectedNow = (prefs.parentManaged && prefs.settingsUnlockUntilMs <= now && prefs.parentFreeModeUntilMs <= now) ||
-                sc.isSettingsProtectedNow(now)
+            val protectedNow = prefs.parentManaged && prefs.settingsUnlockUntilMs <= now
             if (protectedNow) {
                 ScreenTimeHelper.lockScreenNow(applicationContext)
                 prefs.appendSecurityEvent(
@@ -1026,37 +1024,42 @@ class SentinelAccessibilityService : AccessibilityService() {
             "désactiver l'appli", "disable app", "désactiver cette appli"
         )
 
-        private val CRITICAL_SETTINGS_CLASS_HINTS = listOf(
-            "accessibility", "deviceadmin", "developmentsettings", "masterclear",
-            "resetdashboard", "datetimesettings", "usersettings", "usageaccess",
-            "notificationaccess", "installedappdetails"
+        /** Strictly matches ONLY the Device Admin ("Administrateur de l'appareil") Settings tab/screens. */
+        private val DEVICE_ADMIN_CLASS_HINTS = listOf(
+            "deviceadmin", "deviceadminsettings", "deviceadminadd"
         )
 
-        private val SELF_CONTROL_CLASS_HINTS = listOf(
-            "vpnsettings", "privatedns", "drawoverlay"
+        private val DEVICE_ADMIN_TERMS = listOf(
+            "administrateur de l'appareil", "administrateurs de l'appareil",
+            "applications d'administration", "applis d'administration",
+            "application d'administration", "admin. de l'appareil",
+            "device admin", "device administrators", "admin apps",
+            "désactiver cette application d'administration",
+            "deactivate this device admin",
+            "désactiver l'appli d'administration"
         )
 
-        private val CRITICAL_SETTINGS_HEADER_TERMS = listOf(
-            "accessibilité", "accessibility",
-            "administrateur de l'appareil", "device admin", "applications d'administration",
-            "options pour les développeurs", "developer options",
-            "réinitialiser", "factory reset", "rétablir la configuration",
-            "date et heure", "date & time", "régler la date",
-            "second espace", "second space", "espace privé", "private space", "dossier sécurisé",
-            "utilisateurs multiples", "multiple users",
+        private val DEVICE_ADMIN_BODY_TERMS = listOf(
+            "désactiver cette application d'administration",
+            "deactivate this device admin",
+            "désactiver l'application d'administration",
+            "remove active admin"
+        )
+
+        /** Settings sub-pages / actions ONLY blocked when AdminHub/SentinelCam itself is on screen. */
+        private val MANAGED_APP_SETTINGS_CLASS_HINTS = listOf(
+            "installedappdetails", "accessibility", "usageaccess", "drawoverlay",
+            "vpnsettings", "appnotificationsettings", "managepermissions"
+        )
+
+        private val MANAGED_APP_SETTINGS_CONTEXT_TERMS = listOf(
+            "désinstaller", "uninstall", "forcer l'arrêt", "force stop",
+            "effacer les données", "clear storage", "clear data",
+            "désactiver", "disable", "autorisations", "permissions",
+            "accessibilité", "accessibility", "utiliser adminhub", "raccourci adminhub",
             "accès aux données d'utilisation", "usage access",
-            "accès aux notifications", "notification access"
-        )
-
-        private val SELF_CONTROL_HEADER_TERMS = listOf(
-            "vpn", "dns privé", "private dns", "position fictive", "mock location",
-            "superposition", "draw over other apps"
-        )
-
-        private val CRITICAL_ACTION_BODY_TERMS = listOf(
-            "rétablir la configuration d'usine", "erase all data", "factory data reset",
-            "désactiver cette application d'administration", "deactivate this device admin",
-            "débogage usb", "usb debugging"
+            "superposition", "draw over other apps", "afficher par-dessus",
+            "vpn", "batterie", "battery", "stockage", "storage", "notifications"
         )
 
         private val INCOGNITO_STRICT_SIGNALS = listOf(

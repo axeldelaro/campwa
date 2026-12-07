@@ -359,7 +359,7 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   if (!hasAccessibility) {
     missingOsSteps.push({
       key: 'accessibility',
-      label: 'Service d’accessibilité AdminHub',
+      label: 'Service d’accessibilité total (AdminHub & Admin)',
       essential: true,
       icon: Sparkles,
       action: () => runAction(() => SentinelNative.requestAccessibilityPermission()),
@@ -1151,9 +1151,16 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                   Filtre DNS actif
                 </span>
               )}
-              {st?.blockSettingsAndStore && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
-                  Play Store verrouillé
+              {st?.activeScheduleName && (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2.5 py-1 font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                  <Clock className="h-3.5 w-3.5" />
+                  Planning : {st.activeScheduleName}
+                </span>
+              )}
+              {(st?.schedules ?? []).filter((s) => s.enabled).length > 0 && !st?.activeScheduleName && (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                  <Clock className="h-3.5 w-3.5" />
+                  {(st?.schedules ?? []).filter((s) => s.enabled).length} planning(s) actif(s)
                 </span>
               )}
             </div>

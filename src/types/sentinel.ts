@@ -786,6 +786,8 @@ export interface DataScreenTimeMsg {
   globalDailyCapExceeded?: boolean;
   parentQuarantineNewApps?: boolean;
   blockedAppCategories?: string[];
+  schedules?: KidsloxScheduleItem[];
+  activeScheduleName?: string | null;
   mandatoryMessageText?: string;
   mandatoryMessageSentAtMs?: number;
   mandatoryMessageAckAtMs?: number;
@@ -1402,6 +1404,16 @@ export type MdmRestrictionTarget =
   | 'disable_keyguard'
   | 'keep_screen_on_plugged';
 
+export interface KidsloxScheduleItem {
+  id: string;
+  name: string;
+  mode: 'locked' | 'child';
+  startMin: number;
+  endMin: number;
+  daysMask: number;
+  enabled: boolean;
+}
+
 export interface CmdSetAdvancedControlsMsg {
   type: 'CMD_SET_ADVANCED_CONTROLS';
   requestId: string;
@@ -1430,6 +1442,7 @@ export interface CmdSetAdvancedControlsMsg {
   globalDailyBonusDelta?: number;
   parentQuarantineNewApps?: boolean;
   blockedAppCategories?: string[];
+  schedules?: KidsloxScheduleItem[];
   mandatoryMessageText?: string;
   clearMandatoryMessage?: boolean;
   ts: number;

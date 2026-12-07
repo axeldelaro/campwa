@@ -45,6 +45,7 @@ import type {
   GpsTrackPoint,
   HelloAckMsg,
   IceCandidateMsg,
+  KidsloxScheduleItem,
   LocationHistoryBundle,
   MediaSourceMode,
   PortalOperationalState,
@@ -1247,6 +1248,7 @@ export class SentinelWebRtcController {
     globalDailyBonusDelta?: number;
     parentQuarantineNewApps?: boolean;
     blockedAppCategories?: string[];
+    schedules?: KidsloxScheduleItem[];
     mandatoryMessageText?: string;
     clearMandatoryMessage?: boolean;
   }): Promise<{ queued: boolean }> {

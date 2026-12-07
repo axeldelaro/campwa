@@ -38,6 +38,16 @@ data class AppGroupQuota(
     val dailyLimitMinutes: Int
 )
 
+data class KidsloxSchedule(
+    val id: String,
+    val name: String,
+    val mode: String, // "locked" | "child"
+    val startMin: Int,
+    val endMin: Int,
+    val daysMask: Int, // bit 0 = Mon .. bit 6 = Sun (127 = every day)
+    val enabled: Boolean
+)
+
 data class GeofenceZone(
     val id: String,
     val name: String,
@@ -548,6 +558,99 @@ class PortalPreferences(context: Context) {
         set(value) {
             prefs.edit().putLong(KEY_CURFEW_BYPASS_UNTIL, value).commit()
         }
+
+    /* ==================== V34 KIDSLOX MULTI-SCHEDULES (BEDTIME / SCHOOL / HOMEWORK / CUSTOM) ==================== */
+
+    fun getKidsloxSchedules(): List<KidsloxSchedule> {
+        synchronized(LOCK) {
+            val raw = prefs.getString(KEY_KIDSLOX_SCHEDULES, null) ?: return emptyList()
+            return try {
+                val arr = JSONArray(raw)
+                val out = ArrayList<KidsloxSchedule>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    out.add(
+                        KidsloxSchedule(
+                            id = id,
+                            name = o.optString("name", "Planning").trim().ifEmpty { "Planning" },
+                            mode = if (o.optString("mode", "locked") == "child") "child" else "locked",
+                            startMin = o.optInt("startMin", 21 * 60 + 30).coerceIn(0, 1439),
+                            endMin = o.optInt("endMin", 7 * 60).coerceIn(0, 1439),
+                            daysMask = o.optInt("daysMask", 127) and 127,
+                            enabled = o.optBoolean("enabled", true)
+                        )
+                    )
+                }
+                out
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+    }
+
+    fun setKidsloxSchedules(schedules: List<KidsloxSchedule>) {
+        synchronized(LOCK) {
+            val arr = JSONArray()
+            for (s in schedules.take(16)) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", s.id.trim().ifEmpty { "sch_${System.currentTimeMillis()}" })
+                        put("name", s.name.trim().take(48).ifEmpty { "Planning" })
+                        put("mode", if (s.mode == "child") "child" else "locked")
+                        put("startMin", s.startMin.coerceIn(0, 1439))
+                        put("endMin", s.endMin.coerceIn(0, 1439))
+                        put("daysMask", s.daysMask and 127)
+                        put("enabled", s.enabled)
+                    }
+                )
+            }
+            prefs.edit().putString(KEY_KIDSLOX_SCHEDULES, arr.toString()).commit()
+        }
+    }
+
+    private fun isScheduleSlotActiveAt(s: KidsloxSchedule, nowMs: Long): Boolean {
+        if (!s.enabled || s.daysMask == 0) return false
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val todayBit = calendarDayToBit(cal.get(Calendar.DAY_OF_WEEK))
+        return if (s.startMin < s.endMin) {
+            (s.daysMask and todayBit) != 0 && nowMin in s.startMin until s.endMin
+        } else if (s.startMin > s.endMin) {
+            if (nowMin >= s.startMin) {
+                (s.daysMask and todayBit) != 0
+            } else if (nowMin < s.endMin) {
+                val yest = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+                val yestBit = calendarDayToBit(yest.get(Calendar.DAY_OF_WEEK))
+                (s.daysMask and yestBit) != 0
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    fun getActiveKidsloxScheduleNow(nowMs: Long = System.currentTimeMillis()): KidsloxSchedule? {
+        val list = getKidsloxSchedules()
+        return list.firstOrNull { it.mode == "locked" && isScheduleSlotActiveAt(it, nowMs) }
+    }
+
+    fun getKidsloxScheduleEndTimestampMs(s: KidsloxSchedule, nowMs: Long = System.currentTimeMillis()): Long {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val endH = s.endMin / 60
+        val endM = s.endMin % 60
+        if (s.startMin > s.endMin && nowMin >= s.startMin) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        cal.set(Calendar.HOUR_OF_DAY, endH)
+        cal.set(Calendar.MINUTE, endM)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis.coerceAtLeast(nowMs + 60_000L)
+    }
 
     fun isCurfewActiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!curfewEnabled) return false
@@ -1486,6 +1589,7 @@ class PortalPreferences(context: Context) {
                 .remove(KEY_APP_BONUS_TODAY)
                 .putBoolean(KEY_CURFEW_ENABLED, false)
                 .putLong(KEY_CURFEW_BYPASS_UNTIL, 0L)
+                .remove(KEY_KIDSLOX_SCHEDULES)
                 .putBoolean(KEY_LOST_MODE_ENABLED, false)
                 .remove(KEY_LOST_MODE_MSG)
                 .remove(KEY_LOST_MODE_PHONE)
@@ -1839,5 +1943,6 @@ class PortalPreferences(context: Context) {
         private const val KEY_MANDATORY_MSG_TEXT = "mandatory_msg_text_v29"
         private const val KEY_MANDATORY_MSG_SENT_AT = "mandatory_msg_sent_at_v29"
         private const val KEY_MANDATORY_MSG_ACK_AT = "mandatory_msg_ack_at_v29"
+        private const val KEY_KIDSLOX_SCHEDULES = "kidslox_schedules_v34"
     }
 }

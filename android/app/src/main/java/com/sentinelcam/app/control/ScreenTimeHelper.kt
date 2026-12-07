@@ -713,8 +713,32 @@ object ScreenTimeHelper {
             put("backdoorGuardEnabled", prefs.backdoorGuardEnabled)
             put("globalDailyLimitMinutes", prefs.globalDailyLimitMinutes)
             put("globalDailyBonusMinutes", prefs.getGlobalDailyBonusMinutes())
+            put(
+                "globalDailyEffectiveMinutes",
+                if (prefs.globalDailyLimitMinutes > 0) {
+                    (prefs.globalDailyLimitMinutes + prefs.getGlobalDailyBonusMinutes()).coerceAtLeast(5)
+                } else {
+                    0
+                }
+            )
             put("parentQuarantineNewApps", prefs.parentQuarantineNewApps)
             put("blockedAppCategories", JSONArray(prefs.getBlockedAppCategories().toList()))
+            val schedulesArr = JSONArray()
+            for (s in prefs.getKidsloxSchedules()) {
+                schedulesArr.put(
+                    JSONObject().apply {
+                        put("id", s.id)
+                        put("name", s.name)
+                        put("mode", s.mode)
+                        put("startMin", s.startMin)
+                        put("endMin", s.endMin)
+                        put("daysMask", s.daysMask)
+                        put("enabled", s.enabled)
+                    }
+                )
+            }
+            put("schedules", schedulesArr)
+            put("activeScheduleName", prefs.getActiveKidsloxScheduleNow(now)?.name ?: JSONObject.NULL)
             put("mandatoryMessagePending", prefs.isMandatoryMessagePending())
             put("mandatoryMessageText", prefs.mandatoryMessageText)
             put("mandatoryMessageAckAtMs", prefs.mandatoryMessageAckAtMs)

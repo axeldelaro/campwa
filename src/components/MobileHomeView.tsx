@@ -2,16 +2,14 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
+  CalendarClock,
   Check,
-  ChevronDown,
-  ChevronUp,
   CloudOff,
+  Gift,
   Image as ImageIcon,
-  KeyRound,
   Lock,
   Power,
   RefreshCw,
-  Search,
   ShieldCheck,
   Snowflake,
   Unlink,
@@ -19,7 +17,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AppUsageEntry,
   DataScreenTimeMsg,
   DeviceTelemetry,
   PortalOperationalState,
@@ -33,20 +30,13 @@ interface MobileHomeViewProps {
   screenTimeLoading: boolean;
   nowMs: number;
   offlineQueueCount: number;
-  feedback: { ok: boolean; text: string } | null;
-  onDismissFeedback: () => void;
   onRefresh: () => Promise<void>;
-  onSelectMode: (mode: 'locked' | 'child' | 'parent') => Promise<void>;
+  onSelectMode: (mode: 'locked' | 'child' | 'parent', durationMin?: number) => Promise<void>;
   onToggleReadOnly: (minutes: number) => Promise<void>;
   onLockScreenNow: () => Promise<void>;
   onRingDevice: () => Promise<void>;
   onFlashText: (text: string, durationSec: number) => Promise<void>;
   onFlashImage: (base64Jpeg: string, durationSec: number, caption: string) => Promise<void>;
-  onApplyAppLock: (app: AppUsageEntry, minutes: number, explicitUntilMs?: number) => Promise<void>;
-  onClearAllAppLocks: () => Promise<void>;
-  onSetAppQuota: (app: AppUsageEntry, dailyLimitMinutes: number) => Promise<void>;
-  onSetPlayStoreLock: (enabled: boolean) => Promise<void>;
-  onSetAdminPin: (pin: string) => Promise<void>;
   onRespondTimeRequest: (
     timeRequestId: string,
     approve: boolean,
@@ -54,17 +44,11 @@ interface MobileHomeViewProps {
   ) => Promise<void>;
   onRespondUnpair: (approve: boolean) => Promise<void>;
   onUpdateAdvanced: (opts: {
-    globalDailyLimitMinutes?: number;
     globalDailyBonusDelta?: number;
-    surgicalSettingsPinEnabled?: boolean;
-    backdoorGuardEnabled?: boolean;
-    multiWindowGuardEnabled?: boolean;
-    quickSettingsGuardEnabled?: boolean;
-    incognitoBlockEnabled?: boolean;
-    parentQuarantineNewApps?: boolean;
     mandatoryMessageText?: string;
     clearMandatoryMessage?: boolean;
   }) => Promise<void>;
+  onNavigateTab: (tab: 'time' | 'apps') => void;
 }
 
 function formatDuration(totalSec: number): string {
@@ -85,10 +69,11 @@ function formatRemaining(untilMs: number | undefined, nowMs: number): string | n
   return `${Math.max(1, m)} min`;
 }
 
-function getUntilMidnightMs(): number {
-  const d = new Date();
-  d.setHours(23, 59, 59, 999);
-  return d.getTime();
+function getMinutesUntilMidnight(): number {
+  const now = new Date();
+  const midnight = new Date(now);
+  midnight.setHours(23, 59, 59, 999);
+  return Math.max(15, Math.ceil((midnight.getTime() - now.getTime()) / 60_000));
 }
 
 export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
@@ -98,8 +83,6 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   screenTimeLoading,
   nowMs,
   offlineQueueCount,
-  feedback,
-  onDismissFeedback,
   onRefresh,
   onSelectMode,
   onToggleReadOnly,
@@ -107,27 +90,22 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   onRingDevice,
   onFlashText,
   onFlashImage,
-  onApplyAppLock,
-  onClearAllAppLocks,
-  onSetAppQuota,
-  onSetPlayStoreLock,
-  onSetAdminPin,
   onRespondTimeRequest,
   onRespondUnpair,
   onUpdateAdvanced,
+  onNavigateTab,
 }) => {
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'freeze' | 'overlay'>('none');
-  const [appSearch, setAppSearch] = useState('');
-  const [expandedPkg, setExpandedPkg] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [newPin, setNewPin] = useState('');
+  const [modeDurationMin, setModeDurationMin] = useState<number>(60);
 
   const pausedUntil = screenTime?.screenPausedUntilMs ?? telemetry?.screenPausedUntilMs ?? 0;
   const parentFreeUntil = screenTime?.parentFreeModeUntilMs ?? 0;
   const readOnlyUntil = screenTime?.readOnlyUntilMs ?? 0;
+  const activeScheduleName = screenTime?.activeScheduleName ?? null;
 
   const isLockedMode = pausedUntil > nowMs;
   const isParentMode = !isLockedMode && parentFreeUntil > nowMs;
+  const isScheduleLocked = !isLockedMode && !isParentMode && Boolean(activeScheduleName);
   const activeMode: 'locked' | 'child' | 'parent' = isLockedMode
     ? 'locked'
     : isParentMode
@@ -137,45 +115,24 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   const isReadOnly = readOnlyUntil > nowMs;
   const isOnline = portalState !== 'offline' && portalState !== 'connecting';
   const pendingReqs = screenTime?.pendingRequests ?? [];
-  const apps = screenTime?.apps ?? [];
-  const blockedApps = apps.filter((a) => a.blockedUntilMs > nowMs || a.quotaExceeded);
+  const enabledSchedulesCount = (screenTime?.schedules ?? []).filter((s) => s.enabled).length;
+  const blockedAppsCount = (screenTime?.apps ?? []).filter(
+    (a) => a.blockedUntilMs > nowMs || a.quotaExceeded
+  ).length;
 
   const globalDailyLimit = screenTime?.globalDailyLimitMinutes ?? 0;
-  const globalDailyEffective = screenTime?.globalDailyEffectiveMinutes ?? globalDailyLimit;
   const globalDailyBonus = screenTime?.globalDailyBonusMinutes ?? 0;
+  const globalDailyEffective =
+    screenTime?.globalDailyEffectiveMinutes ??
+    (globalDailyLimit > 0 ? Math.max(5, globalDailyLimit + globalDailyBonus) : 0);
   const usedTodayMin = Math.floor((screenTime?.totalScreenTimeSec ?? 0) / 60);
   const capPct =
-    globalDailyEffective > 0 ? Math.min(100, Math.round((usedTodayMin / globalDailyEffective) * 100)) : 0;
-
-  const playStoreLocked = Boolean(screenTime?.blockSettingsAndStore);
-  const surgicalPinOn = screenTime?.surgicalSettingsPinEnabled ?? true;
-  const backdoorOn = screenTime?.backdoorGuardEnabled ?? true;
-  const incognitoOn = screenTime?.incognitoBlockEnabled ?? true;
-  const quarantineOn = screenTime?.parentQuarantineNewApps ?? false;
-
-  const filteredApps = apps.filter((a) => {
-    const q = appSearch.trim().toLowerCase();
-    return !q || a.appName.toLowerCase().includes(q) || a.packageName.toLowerCase().includes(q);
-  });
+    globalDailyEffective > 0
+      ? Math.min(100, Math.round((usedTodayMin / globalDailyEffective) * 100))
+      : 0;
 
   return (
     <div className="space-y-4">
-      {/* Feedback Banner */}
-      {feedback && (
-        <div
-          className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
-            feedback.ok
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
-              : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button type="button" onClick={onDismissFeedback} className="shrink-0 opacity-70 hover:opacity-100">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Offline Queue Notice */}
       {offlineQueueCount > 0 && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
@@ -194,7 +151,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                 Demande de retrait de gestion
               </div>
               <p className="mt-0.5 text-rose-700 dark:text-rose-200/80">
-                L’appareil demande l’autorisation de retirer l’administration.
+                L’appareil demande l’autorisation de retirer le contrôle.
               </p>
             </div>
           </div>
@@ -217,11 +174,11 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
         </div>
       )}
 
-      {/* Pending Extension Requests */}
+      {/* Pending Time Extension Requests */}
       {pendingReqs.length > 0 && (
         <div className="sc-card space-y-2.5 border-blue-200 bg-blue-50/60 p-4 dark:border-blue-500/30 dark:bg-blue-500/10">
           <div className="text-xs font-semibold text-blue-900 dark:text-blue-100">
-            Demandes en attente ({pendingReqs.length})
+            Demandes de temps ({pendingReqs.length})
           </div>
           {pendingReqs.map((req) => (
             <div key={req.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -252,30 +209,71 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
         </div>
       )}
 
-      {/* ==================== CARD 1: CONTROL MODES & 4 DIRECT ACTIONS ==================== */}
-      <div className="sc-card space-y-4 p-4">
-        <div className="flex items-center justify-between gap-2">
-          <span className="sc-section-label">Mode de contrôle</span>
-          <span className="sc-tabular text-xs font-medium text-gray-600 dark:text-gray-300">
-            {activeMode === 'locked'
-              ? `Verrouillé${formatRemaining(pausedUntil, nowMs) ? ` · ${formatRemaining(pausedUntil, nowMs)}` : ''}`
-              : activeMode === 'parent'
-                ? `Libre${formatRemaining(parentFreeUntil, nowMs) ? ` · ${formatRemaining(parentFreeUntil, nowMs)}` : ''}`
-                : isOnline
-                  ? 'Règles actives'
-                  : 'Hors ligne'}
-          </span>
+      {/* ==================== CARD 1: ICONIC KIDSLOX 3-MODE SWITCHER ==================== */}
+      <div className="sc-card space-y-4 p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div
+              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-white sc-solid-white shadow-sm transition-colors ${
+                isLockedMode || isScheduleLocked
+                  ? 'bg-rose-600'
+                  : isParentMode
+                    ? 'bg-blue-600'
+                    : 'bg-teal-600'
+              }`}
+            >
+              {isLockedMode || isScheduleLocked ? (
+                <Lock className="h-6 w-6" />
+              ) : isParentMode ? (
+                <Unlock className="h-6 w-6" />
+              ) : (
+                <ShieldCheck className="h-6 w-6" />
+              )}
+            </div>
+            <div>
+              <div className="text-sm font-bold text-gray-900 dark:text-white">
+                {isLockedMode
+                  ? 'Mode Verrouillé'
+                  : isScheduleLocked
+                    ? `Planning · ${activeScheduleName}`
+                    : isParentMode
+                      ? 'Mode Parent (Libre)'
+                      : 'Mode Enfant'}
+              </div>
+              <div className="sc-tabular text-xs text-gray-500 dark:text-gray-400">
+                {isLockedMode
+                  ? `Temps restant : ${formatRemaining(pausedUntil, nowMs) || 'Actif'}`
+                  : isParentMode
+                    ? `Accès libre : ${formatRemaining(parentFreeUntil, nowMs) || 'Actif'}`
+                    : isScheduleLocked
+                      ? 'Verrouillage planifié en cours'
+                      : isOnline
+                        ? 'Règles, limites & filtres actifs'
+                        : 'Appareil hors ligne'}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={screenTimeLoading}
+            onClick={() => void onRefresh()}
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-500 transition hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300"
+            aria-label="Actualiser"
+          >
+            <RefreshCw className={`h-4 w-4 ${screenTimeLoading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
 
-        {/* Clean 3-Mode Switch */}
+        {/* 3-Way Kidslox Pill */}
         <div className="sc-segment grid-cols-3">
           <button
             type="button"
-            onClick={() => void onSelectMode('locked')}
+            onClick={() => void onSelectMode('locked', modeDurationMin)}
             className={`flex items-center justify-center gap-1.5 rounded-[10px] py-3 text-xs font-semibold transition ${
               activeMode === 'locked'
                 ? 'bg-rose-600 text-white sc-solid-white shadow-sm'
-                : 'text-gray-600 dark:text-gray-300'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
             }`}
           >
             <Lock className="h-4 w-4 shrink-0" />
@@ -286,32 +284,160 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
             onClick={() => void onSelectMode('child')}
             className={`flex items-center justify-center gap-1.5 rounded-[10px] py-3 text-xs font-semibold transition ${
               activeMode === 'child'
-                ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-                : 'text-gray-600 dark:text-gray-300'
+                ? 'bg-teal-600 text-white sc-solid-white shadow-sm'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
             }`}
           >
-            <ShieldCheck
-              className={`h-4 w-4 shrink-0 ${
-                activeMode === 'child' ? 'text-emerald-600 dark:text-emerald-400' : ''
-              }`}
-            />
-            <span>Géré</span>
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <span>Enfant</span>
           </button>
           <button
             type="button"
-            onClick={() => void onSelectMode('parent')}
+            onClick={() => void onSelectMode('parent', modeDurationMin)}
             className={`flex items-center justify-center gap-1.5 rounded-[10px] py-3 text-xs font-semibold transition ${
               activeMode === 'parent'
                 ? 'bg-blue-600 text-white sc-solid-white shadow-sm'
-                : 'text-gray-600 dark:text-gray-300'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
             }`}
           >
             <Unlock className="h-4 w-4 shrink-0" />
-            <span>Libre</span>
+            <span>Parent</span>
           </button>
         </div>
 
-        {/* Spacious 2x2 Thumb-Friendly Direct Actions */}
+        {/* Duration Selector for Lock / Parent Mode */}
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+            Durée (Verrouillé / Parent)
+          </span>
+          <div className="flex items-center gap-1">
+            {[
+              { min: 30, label: '30m' },
+              { min: 60, label: '1h' },
+              { min: 120, label: '2h' },
+              { min: 240, label: '4h' },
+              { min: getMinutesUntilMidnight(), label: 'Minuit' },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                onClick={() => {
+                  setModeDurationMin(opt.min);
+                  if (activeMode === 'locked' || activeMode === 'parent') {
+                    void onSelectMode(activeMode, opt.min);
+                  }
+                }}
+                className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                  modeDurationMin === opt.min
+                    ? 'bg-slate-900 text-white sc-solid-white dark:bg-white/20'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/[0.05] dark:text-gray-300'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* ==================== CARD 2: SCREEN TIME SUMMARY & KIDSLOX REWARDS ==================== */}
+      <div className="sc-card space-y-3.5 p-4">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
+              Temps d’écran aujourd’hui
+            </div>
+            <div className="sc-tabular mt-1 text-3xl font-bold tracking-tight text-gray-900 dark:text-white">
+              {formatDuration(screenTime?.totalScreenTimeSec ?? 0)}
+            </div>
+            <div className="mt-1 flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  screenTime?.currentAppName ? 'bg-emerald-500' : 'bg-gray-400'
+                }`}
+              />
+              <span className="truncate">
+                {screenTime?.currentAppName ? `Sur ${screenTime.currentAppName}` : 'En veille'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('time')}
+              className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+            >
+              <CalendarClock className="h-3 w-3 text-indigo-500" />
+              <span>{enabledSchedulesCount} planning(s)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('apps')}
+              className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+            >
+              <Lock className="h-3 w-3 text-rose-500" />
+              <span>{blockedAppsCount} appli(s) bloquée(s)</span>
+            </button>
+          </div>
+        </div>
+
+        {globalDailyLimit > 0 && (
+          <div className="space-y-1.5">
+            <div className="sc-tabular flex justify-between text-[11px] text-gray-500 dark:text-gray-400">
+              <span>
+                Limite : {usedTodayMin} / {globalDailyEffective} min
+                {globalDailyBonus !== 0
+                  ? ` (${globalDailyBonus > 0 ? `+${globalDailyBonus}` : globalDailyBonus}m)`
+                  : ''}
+              </span>
+              <span className="font-semibold">{capPct}%</span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  capPct >= 100 ? 'bg-rose-600' : capPct >= 80 ? 'bg-amber-500' : 'bg-teal-500'
+                }`}
+                style={{ width: `${Math.max(4, capPct)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Kidslox Quick Time Rewards */}
+        <div className="border-t border-gray-100 pt-3 dark:border-white/[0.06]">
+          <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-gray-600 dark:text-gray-300">
+            <Gift className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+            <span>Récompenses & ajustement rapide</span>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {[
+              { delta: -15, label: '-15m', neg: true },
+              { delta: 15, label: '+15m', neg: false },
+              { delta: 30, label: '+30m', neg: false },
+              { delta: 60, label: '+1h', neg: false },
+            ].map((r) => (
+              <button
+                key={r.delta}
+                type="button"
+                onClick={() => void onUpdateAdvanced({ globalDailyBonusDelta: r.delta })}
+                className={`sc-tabular rounded-xl border py-2 text-xs font-semibold transition ${
+                  r.neg
+                    ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
+                    : 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-300'
+                }`}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* ==================== CARD 3: 4 DIRECT ACTIONS ==================== */}
+      <div className="sc-card space-y-3 p-4">
+        <span className="sc-section-label">Actions directes</span>
+
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
@@ -344,7 +470,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
             <div className="min-w-0">
               <div className="truncate">Image / Message</div>
               <div className="text-[11px] font-normal text-gray-500 dark:text-gray-400">
-                Imposer à l’écran
+                Afficher à l’écran
               </div>
             </div>
           </button>
@@ -360,8 +486,10 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           >
             <BellRing className="h-4 w-4 shrink-0 text-gray-500 dark:text-gray-400" />
             <div className="min-w-0">
-              <div className="truncate">{telemetry?.ringingActive ? 'Arrêter sonnerie' : 'Faire sonner'}</div>
-              <div className="text-[11px] font-normal opacity-70">Alerte sonore</div>
+              <div className="truncate">
+                {telemetry?.ringingActive ? 'Arrêter sonnerie' : 'Faire sonner'}
+              </div>
+              <div className="text-[11px] font-normal opacity-70">Localiser au son</div>
             </div>
           </button>
 
@@ -373,12 +501,14 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
             <Power className="h-4 w-4 shrink-0 text-gray-500 dark:text-gray-400" />
             <div className="min-w-0">
               <div className="truncate">Éteindre écran</div>
-              <div className="text-[11px] font-normal text-gray-500 dark:text-gray-400">Mise en veille</div>
+              <div className="text-[11px] font-normal text-gray-500 dark:text-gray-400">
+                Verrou immédiat
+              </div>
             </div>
           </button>
         </div>
 
-        {/* Inline Clean Freeze Drawer */}
+        {/* Inline Freeze Drawer */}
         {activeDrawer === 'freeze' && (
           <div className="space-y-2.5 rounded-xl border border-gray-200 bg-gray-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.03]">
             <div className="flex items-center justify-between text-xs">
@@ -420,7 +550,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           </div>
         )}
 
-        {/* Inline Clean Imposed Image / Flash / Mandatory Message Drawer */}
+        {/* Inline Imposed Image / Flash / Mandatory Message Drawer */}
         {activeDrawer === 'overlay' && (
           <div className="rounded-xl border border-gray-200 bg-gray-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.03]">
             <ScreenFlashCard
@@ -442,458 +572,6 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
         )}
       </div>
 
-      {/* ==================== CARD 2: SCREEN TIME + 7-DAY CHART + DAILY CAP ==================== */}
-      <div className="sc-card space-y-4 p-4">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
-              Temps d’écran aujourd’hui
-            </div>
-            <div className="sc-tabular mt-1 text-3xl font-bold tracking-tight text-gray-900 dark:text-white">
-              {formatDuration(screenTime?.totalScreenTimeSec ?? 0)}
-            </div>
-            <div className="mt-1 flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  screenTime?.currentAppName ? 'bg-emerald-500' : 'bg-gray-400'
-                }`}
-              />
-              <span className="truncate">
-                {screenTime?.currentAppName ? `Sur ${screenTime.currentAppName}` : 'En veille'}
-              </span>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={screenTimeLoading}
-            onClick={() => void onRefresh()}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 dark:border-white/10 dark:bg-white/[0.04]"
-            aria-label="Actualiser temps d'écran"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${screenTimeLoading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-
-        {/* Clean 7-Day Mini Bars */}
-        {screenTime?.weeklyHistory && screenTime.weeklyHistory.length > 0 && (
-          <div className="grid grid-cols-7 items-end gap-1.5 pt-1">
-            {(() => {
-              const maxSec = Math.max(1800, ...screenTime.weeklyHistory.map((d) => d.totalSeconds));
-              return screenTime.weeklyHistory.map((day) => {
-                const pct = Math.max(8, Math.round((day.totalSeconds / maxSec) * 100));
-                return (
-                  <div key={day.dateKey} className="flex flex-col items-center gap-1">
-                    <span className="sc-tabular text-[10px] text-gray-500">
-                      {day.totalSeconds >= 3600
-                        ? `${(day.totalSeconds / 3600).toFixed(1)}h`
-                        : `${Math.round(day.totalSeconds / 60)}m`}
-                    </span>
-                    <div className="flex h-12 w-full items-end rounded-md bg-gray-100 p-0.5 dark:bg-white/[0.05]">
-                      <div
-                        className={`w-full rounded ${
-                          day.isToday ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600'
-                        }`}
-                        style={{ height: `${pct}%` }}
-                      />
-                    </div>
-                    <span
-                      className={`text-[10px] ${
-                        day.isToday ? 'font-semibold text-gray-900 dark:text-white' : 'text-gray-500'
-                      }`}
-                    >
-                      {day.dayLabel}
-                    </span>
-                  </div>
-                );
-              });
-            })()}
-          </div>
-        )}
-
-        {/* Daily Global Cap */}
-        <div className="space-y-2.5 border-t border-gray-100 pt-3.5 dark:border-white/[0.06]">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-gray-900 dark:text-white">
-              Limite quotidienne
-            </span>
-            {globalDailyLimit > 0 && (
-              <div className="flex items-center gap-1">
-                {[-15, 15, 30].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => void onUpdateAdvanced({ globalDailyBonusDelta: d })}
-                    className={`sc-tabular rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                      d < 0
-                        ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
-                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
-                    }`}
-                  >
-                    {d > 0 ? `+${d}m` : `${d}m`}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="sc-segment grid-cols-5">
-            {[
-              { min: 0, label: 'Libre' },
-              { min: 60, label: '1h' },
-              { min: 120, label: '2h' },
-              { min: 180, label: '3h' },
-              { min: 240, label: '4h' },
-            ].map((opt) => (
-              <button
-                key={opt.min}
-                type="button"
-                onClick={() => void onUpdateAdvanced({ globalDailyLimitMinutes: opt.min })}
-                className={`rounded-lg py-2 text-xs font-medium transition ${
-                  globalDailyLimit === opt.min
-                    ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-                    : 'text-gray-500 dark:text-gray-400'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {globalDailyLimit > 0 && (
-            <div className="space-y-1">
-              <div className="sc-tabular flex justify-between text-[11px] text-gray-500 dark:text-gray-400">
-                <span>
-                  Utilisé : {usedTodayMin} / {globalDailyEffective} min
-                  {globalDailyBonus !== 0
-                    ? ` (${globalDailyBonus > 0 ? `+${globalDailyBonus}` : globalDailyBonus}m)`
-                    : ''}
-                </span>
-                <span>{capPct}%</span>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
-                <div
-                  className={`h-full rounded-full ${
-                    capPct >= 100 ? 'bg-rose-600' : capPct >= 80 ? 'bg-amber-500' : 'bg-blue-600'
-                  }`}
-                  style={{ width: `${Math.max(4, capPct)}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* ==================== CARD 3: APPLICATIONS & QUOTAS ==================== */}
-      <div className="sc-card p-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
-            Applications ({apps.length})
-          </h2>
-          {blockedApps.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void onClearAllAppLocks()}
-              className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
-            >
-              Tout débloquer ({blockedApps.length})
-            </button>
-          )}
-        </div>
-
-        <div className="relative mt-3">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-          <input
-            type="text"
-            value={appSearch}
-            onChange={(e) => setAppSearch(e.target.value)}
-            placeholder="Rechercher une application…"
-            className="w-full rounded-xl border border-gray-200 bg-gray-50 py-2.5 pl-9 pr-3 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-          />
-        </div>
-
-        {screenTimeLoading && !screenTime ? (
-          <div className="flex items-center justify-center py-8 text-xs text-gray-500">
-            <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-            Chargement…
-          </div>
-        ) : (
-          <div className="mt-3 max-h-[380px] divide-y divide-gray-100 overflow-y-auto rounded-xl border border-gray-200 bg-white dark:divide-white/[0.06] dark:border-white/[0.08] dark:bg-white/[0.02]">
-            {filteredApps.map((app) => {
-              const isTimedBlocked = app.blockedUntilMs > nowMs;
-              const isQuotaHit = Boolean(app.quotaExceeded);
-              const isBlocked = isTimedBlocked || isQuotaHit;
-              const hasQuota = (app.dailyLimitMinutes ?? 0) > 0;
-              const isOpen = expandedPkg === app.packageName;
-
-              return (
-                <div key={app.packageName} className="px-3.5 py-3">
-                  <div className="flex items-center justify-between gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedPkg(isOpen ? null : app.packageName)}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-xs font-semibold text-gray-900 dark:text-white">
-                          {app.appName}
-                        </span>
-                        {isBlocked && (
-                          <span className="shrink-0 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-                            {isTimedBlocked ? formatRemaining(app.blockedUntilMs, nowMs) || 'Bloqué' : 'Quota'}
-                          </span>
-                        )}
-                      </div>
-                      <div className="sc-tabular mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                        {formatDuration(app.usageSecondsToday)}
-                        {hasQuota ? ` · Limite ${app.dailyLimitMinutes} min/j` : ''}
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onApplyAppLock(
-                          app,
-                          isTimedBlocked ? 0 : 1440,
-                          isTimedBlocked ? undefined : getUntilMidnightMs()
-                        )
-                      }
-                      className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                        isTimedBlocked
-                          ? 'bg-emerald-600 text-white sc-solid-white'
-                          : 'border border-gray-200 bg-gray-50 text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-gray-100'
-                      }`}
-                    >
-                      {isTimedBlocked ? 'Débloquer' : 'Bloquer'}
-                    </button>
-                  </div>
-
-                  {isOpen && (
-                    <div className="mt-3 space-y-2.5 border-t border-gray-100 pt-2.5 dark:border-white/[0.06]">
-                      <div>
-                        <div className="mb-1.5 text-[11px] font-medium text-gray-500">
-                          Bloquer temporairement :
-                        </div>
-                        <div className="grid grid-cols-4 gap-1.5">
-                          {[
-                            { min: 30, label: '30m' },
-                            { min: 60, label: '1h' },
-                            { min: 180, label: '3h' },
-                            { min: 0, label: 'Minuit', midnight: true },
-                          ].map((opt) => (
-                            <button
-                              key={opt.label}
-                              type="button"
-                              onClick={() =>
-                                void onApplyAppLock(
-                                  app,
-                                  opt.midnight ? 1440 : opt.min,
-                                  opt.midnight ? getUntilMidnightMs() : undefined
-                                )
-                              }
-                              className="rounded-lg border border-gray-200 bg-gray-50 py-1.5 text-xs font-medium text-gray-800 dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-200"
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="mb-1.5 text-[11px] font-medium text-gray-500">
-                          Quota journalier :
-                        </div>
-                        <div className="grid grid-cols-5 gap-1.5">
-                          {[
-                            { min: 0, label: 'Libre' },
-                            { min: 15, label: '15m' },
-                            { min: 30, label: '30m' },
-                            { min: 60, label: '1h' },
-                            { min: 120, label: '2h' },
-                          ].map((q) => (
-                            <button
-                              key={q.min}
-                              type="button"
-                              onClick={() => void onSetAppQuota(app, q.min)}
-                              className={`rounded-lg border py-1.5 text-xs font-medium ${
-                                (app.dailyLimitMinutes ?? 0) === q.min
-                                  ? 'border-blue-600 bg-blue-600 text-white sc-solid-white'
-                                  : 'border-gray-200 bg-gray-50 text-gray-800 dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-200'
-                              }`}
-                            >
-                              {q.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* ==================== CARD 4: PLAY STORE & SECURITY (CLEAN COLLAPSIBLE ACCORDION) ==================== */}
-      <div className="sc-card overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setSettingsOpen((v) => !v)}
-          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-gray-50 dark:hover:bg-white/[0.02]"
-        >
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            <div>
-              <div className="text-sm font-semibold text-gray-900 dark:text-white">
-                Play Store & Sécurité
-              </div>
-              <div className="text-xs text-gray-500 dark:text-gray-400">
-                Play Store, Anti-désinstallation, Quarantaine, Navigation privée, PIN
-              </div>
-            </div>
-          </div>
-          {settingsOpen ? (
-            <ChevronUp className="h-4 w-4 text-gray-400" />
-          ) : (
-            <ChevronDown className="h-4 w-4 text-gray-400" />
-          )}
-        </button>
-
-        {settingsOpen && (
-          <div className="divide-y divide-gray-100 border-t border-gray-100 dark:divide-white/[0.06] dark:border-white/[0.06]">
-            {/* Play Store Lock — Independent & Clear */}
-            <button
-              type="button"
-              onClick={() => void onSetPlayStoreLock(!playStoreLocked)}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
-            >
-              <div>
-                <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                  Verrouiller le Play Store
-                </div>
-                <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Bloque l’ouverture du Play Store (indépendant de la protection AdminHub)
-                </div>
-              </div>
-              <span
-                className="sc-switch"
-                data-variant="danger"
-                data-checked={playStoreLocked ? 'true' : 'false'}
-              >
-                <span className="sc-switch-thumb" />
-              </span>
-            </button>
-
-            {/* Anti-Uninstall Core Switches */}
-            <button
-              type="button"
-              onClick={() => void onUpdateAdvanced({ surgicalSettingsPinEnabled: !surgicalPinOn })}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
-            >
-              <div>
-                <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                  Verrou Paramètres sensibles
-                </div>
-                <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Laisse Wi-Fi/Son libres mais bloque Admin, Accessibilité, Date et Reset
-                </div>
-              </div>
-              <span className="sc-switch" data-checked={surgicalPinOn ? 'true' : 'false'}>
-                <span className="sc-switch-thumb" />
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void onUpdateAdvanced({ backdoorGuardEnabled: !backdoorOn })}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
-            >
-              <div>
-                <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                  Protection anti-désinstallation
-                </div>
-                <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Empêche de désinstaller AdminHub via Paramètres, Lanceur ou Play Store
-                </div>
-              </div>
-              <span className="sc-switch" data-checked={backdoorOn ? 'true' : 'false'}>
-                <span className="sc-switch-thumb" />
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void onUpdateAdvanced({ parentQuarantineNewApps: !quarantineOn })}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
-            >
-              <div>
-                <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                  Quarantaine des nouvelles applis
-                </div>
-                <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Bloque toute nouvelle appli installée jusqu’à validation de l’administrateur
-                </div>
-              </div>
-              <span className="sc-switch" data-checked={quarantineOn ? 'true' : 'false'}>
-                <span className="sc-switch-thumb" />
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void onUpdateAdvanced({ incognitoBlockEnabled: !incognitoOn })}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
-            >
-              <div>
-                <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                  Bloquer la navigation privée
-                </div>
-                <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Ferme les onglets Incognito dans les navigateurs
-                </div>
-              </div>
-              <span className="sc-switch" data-checked={incognitoOn ? 'true' : 'false'}>
-                <span className="sc-switch-thumb" />
-              </span>
-            </button>
-
-            {/* Admin PIN */}
-            <div className="p-4">
-              <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
-                <KeyRound className="h-4 w-4 text-gray-500" />
-                <span>Code PIN administrateur</span>
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (newPin.trim().length < 4) return;
-                  void onSetAdminPin(newPin.trim());
-                  setNewPin('');
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  type="password"
-                  maxLength={12}
-                  value={newPin}
-                  onChange={(e) => setNewPin(e.target.value)}
-                  placeholder="Nouveau PIN (4 à 12 car.)"
-                  className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={newPin.trim().length < 4}
-                  className="shrink-0 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white disabled:opacity-35 dark:bg-blue-600"
-                >
-                  Enregistrer
-                </button>
-              </form>
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* Permissions Health Strip (only if missing permissions) */}
       {telemetry?.permissionsHealth &&
         (!telemetry.permissionsHealth.usageAccess ||
@@ -903,8 +581,9 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div>
-              <strong>Autorisation manquante sur l’appareil géré</strong> — ouvrez AdminHub sur
-              l’appareil pour finaliser l’accès Temps d’écran, Superposition, Accessibilité ou Admin.
+              <strong>Autorisation manquante sur l’appareil</strong> — ouvrez AdminHub sur
+              l’appareil pour activer le Service d’accessibilité, Données d’utilisation,
+              Superposition ou Administrateur.
             </div>
           </div>
         )}

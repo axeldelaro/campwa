@@ -79,7 +79,15 @@ class AppBlockActivity : AppCompatActivity() {
                         false
                     }
                 }
-                MODE_SCHEDULE -> scStore.getActiveScheduleNow(now) != null || scStore.getActiveFocusGeofenceMode(now) != null
+                MODE_SCHEDULE -> {
+                    val activeKidslox = prefs.getActiveKidsloxScheduleNow(now)
+                    if (prefs.getEffectiveFreeModeUntilMs(now) <= now && activeKidslox != null) {
+                        blockedUntilMs = prefs.getKidsloxScheduleEndTimestampMs(activeKidslox, now)
+                        true
+                    } else {
+                        scStore.getActiveScheduleNow(now) != null || scStore.getActiveFocusGeofenceMode(now) != null
+                    }
+                }
                 MODE_LOST -> prefs.lostModeEnabled
                 MODE_MANDATORY_MSG -> prefs.isMandatoryMessagePending()
                 MODE_CATEGORY -> {
@@ -98,21 +106,8 @@ class AppBlockActivity : AppCompatActivity() {
                     }
                 }
                 MODE_BYPASS -> {
-                    val lowerPkg = blockedPackage.lowercase(java.util.Locale.US)
-                    val isStorePkg = lowerPkg == "com.android.vending" ||
-                        lowerPkg.contains("galaxyapps") ||
-                        lowerPkg.contains("appmarket") ||
-                        lowerPkg.contains("xiaomi.market") ||
-                        lowerPkg.contains("heytap.market")
-                    if (isStorePkg) {
-                        prefs.blockSettingsAndStore &&
-                            prefs.settingsUnlockUntilMs <= now &&
-                            prefs.getEffectiveFreeModeUntilMs(now) <= now
-                    } else {
-                        // Anti-uninstall & critical Settings tamper shield remains active even during 314 Free Mode!
-                        (prefs.blockSettingsAndStore || prefs.surgicalSettingsPinEnabled || prefs.backdoorGuardEnabled) &&
-                            prefs.settingsUnlockUntilMs <= now
-                    }
+                    // Anti-uninstall & Device Admin surgical shield remains active until unlocked via Admin PIN!
+                    prefs.settingsUnlockUntilMs <= now
                 }
                 MODE_REELS -> {
                     blockedUntilMs = prefs.reelsCooldownUntilMs
@@ -177,7 +172,7 @@ class AppBlockActivity : AppCompatActivity() {
             }
 
             if (blockMode == MODE_LOST || blockMode == MODE_MANDATORY_MSG || blockMode == MODE_BYPASS || blockMode == MODE_GEO_SEALED ||
-                blockMode == MODE_QUARANTINE || blockMode == MODE_MORNING_STEPS || blockMode == MODE_SCHEDULE || blockMode == MODE_CATEGORY
+                blockMode == MODE_QUARANTINE || blockMode == MODE_MORNING_STEPS || blockMode == MODE_CATEGORY
             ) {
                 countdownView.visibility = View.GONE
             } else {

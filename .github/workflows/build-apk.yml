@@ -145,21 +145,20 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v33.0.${{ github.run_number }}
-          name: "AdminHub v33.0.${{ github.run_number }} (Édition Épurée Pro — Sans MDM, Sans SMS, Contacts & Interface Refondue)"
+          tag_name: v34.0.${{ github.run_number }}
+          name: "AdminHub v34.0.${{ github.run_number }} (Édition Kidslox Complète + Accessibilité Chirurgicale Paramètres/Play Store Ouverts)"
           body: |
-            ### AdminHub v33.0 (`v33.0.${{ github.run_number }}`)
+            ### AdminHub v34.0 (`v34.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Interface professionnelle épurée de bout en bout** :
-              - Harmonie claire / sombre native sur 100 % des écrans (connexion, liste d’appareils, contrôle, DNS, position, contacts, photos et caméra).
-              - 5 onglets directs et lisibles sans empilement : **Contrôle** · **DNS** · **Position** · **Contacts** · **Médias**.
-            - **Suppression complète du MDM et du contrôle SMS** :
-              - Association ultra-simple par **code à 6 caractères** uniquement (suppression de l’enrôlement QR MDM, des politiques Device Owner et des permissions SMS/appels).
-              - Migration propre au premier lancement pour lever automatiquement d’éventuelles anciennes restrictions MDM sur les appareils mis à jour.
-            - **Essentiel conservé et fiabilisé** :
-              - Modes **Verrouillé / Géré / Libre**, **Écran gelé**, **Image / Message imposé**, **Temps d’écran & quotas**, **Pare-feu DNS / VPN**, **Position GPS (Ping)**, **Répertoire Contacts**, **Galerie Photos & Caméra en direct**, et **Accès libre temporaire via le logo + code `314`**.
+            - **Interface & fonctionnalités complètes façon Kidslox (contrôle Web gratuit & transparent)** :
+              - 5 onglets Kidslox : **Accueil** (3 modes Verrouillé / Enfant / Parent avec durées, récompenses rapides `+15m / +30m / +1h / -15m`, Écran gelé, Image/Message imposé), **Temps** (limite quotidienne, graphique 7 jours et **Plannings horaires** Coucher / École / Devoirs / Repas / personnalisés), **Applis** (blocage par catégories, quarantaine nouvelles applis, blocages & quotas individuels), **Web** (navigation privée + Pare-feu DNS/SafeSearch), **Plus** (Position GPS Ping, Contacts, Médias Photos/Caméra, Sécurité & PIN).
+            - **Service d’accessibilité total et chirurgical** :
+              - **Paramètres Android généraux** (Wi-Fi, Bluetooth, Son, Écran, autres applis) et **Play Store** restent **100 % accessibles** sans jamais être verrouillés.
+              - Bloque uniquement par code PIN les **réglages liés à AdminHub** (Infos appli, Accessibilité, Superposition, VPN, Données d’utilisation, désinstallation) et l’**onglet Administrateur de l’appareil** dans les paramètres (y compris en écran scindé / multi-fenêtre).
+            - **Transparence & accès libre temporaire** :
+              - Application clairement visible (icône, notification et gestion affichées sur l’appareil) avec accès libre temporaire par logo + code `314`.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false
