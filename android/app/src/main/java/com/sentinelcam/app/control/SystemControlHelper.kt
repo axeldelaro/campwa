@@ -21,7 +21,6 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.UserManager
 import android.provider.Settings
-import com.sentinelcam.app.receiver.MdmAutoUpdater
 import com.sentinelcam.app.receiver.SentinelDeviceAdminReceiver
 import com.sentinelcam.app.storage.PortalPreferences
 import org.json.JSONArray
@@ -167,10 +166,8 @@ object SystemControlHelper {
             put("mdmKeepScreenOnPlugged", mdmState.optBoolean("keepScreenOnPlugged", false))
             put("mdmLockScreenMessage", mdmState.optString("lockScreenMessage", ""))
             put("mdmKioskPackage", mdmState.optString("kioskPackage", ""))
-            put("otaStatus", MdmAutoUpdater.readOtaStatusJson(appCtx))
             put("shieldScore", computeShieldScore(appCtx, PortalPreferences(appCtx)))
             put("mdmSuspendMessage", getMdmSuspendMessage(appCtx))
-            put("drivingSafety", DrivingSafetyController.readStateJson(appCtx))
             put("installedApps", appsArr)
         }
     }
@@ -984,29 +981,11 @@ object SystemControlHelper {
         }
     }
 
-    /** v29: Configure Managed Device Owner Automatic Update & Enforced Post-Update Reboot Policy. */
-    fun mdmSetOtaPolicy(context: Context, autoOtaEnabled: Boolean, forceRebootOnUpdate: Boolean): Pair<Boolean, String?> {
-        val appCtx = context.applicationContext
-        MdmAutoUpdater.setAutoOtaEnabled(appCtx, autoOtaEnabled)
-        MdmAutoUpdater.setForceRebootEnabled(appCtx, forceRebootOnUpdate)
-        val summary = buildString {
-            append(if (autoOtaEnabled) "Mises à jour auto MDM activées" else "Mises à jour auto MDM désactivées")
-            append(" · ")
-            append(if (forceRebootOnUpdate) "redémarrage imposé actif." else "sans redémarrage auto.")
-        }
-        return Pair(true, summary)
-    }
+    fun mdmSetOtaPolicy(context: Context, autoOtaEnabled: Boolean, forceRebootOnUpdate: Boolean): Pair<Boolean, String?> =
+        Pair(false, "Mode MDM retiré.")
 
-    /** v29: Trigger immediate GitHub Release check or silent MDM install + forced reboot. */
-    fun mdmCheckOrInstallOta(context: Context, installIfAvailable: Boolean, forceInstall: Boolean): Pair<Boolean, String?> {
-        val (ok, msg) = MdmAutoUpdater.checkAndUpdateSync(
-            context = context.applicationContext,
-            trigger = if (installIfAvailable) "parent_force" else "parent_check",
-            installIfAvailable = installIfAvailable,
-            forceInstall = forceInstall
-        )
-        return Pair(ok, msg)
-    }
+    fun mdmCheckOrInstallOta(context: Context, installIfAvailable: Boolean, forceInstall: Boolean): Pair<Boolean, String?> =
+        Pair(false, "Mode MDM retiré.")
 
     /** v31: Set custom Device Owner lock-screen disclosure banner (e.g. "Appareil géré par l’administrateur"). */
     fun mdmSetLockScreenMessage(context: Context, rawMessage: String): Pair<Boolean, String?> {
@@ -1129,7 +1108,6 @@ object SystemControlHelper {
             }
         } catch (_: Throwable) {
         }
-        DrivingSafetyController.disengageAndResetOnUnpair(appCtx)
 
         // Release ALL MDM locks cleanly on unpair
         val allRestrictions = listOf(
@@ -1499,8 +1477,7 @@ object SystemControlHelper {
                 if (r.getBoolean(UserManager.DISALLOW_ADD_USER, false)) score += 2
             } catch (_: Throwable) {}
         } else {
-            if (prefs.quickSettingsGuardEnabled) score += 5
-            if (SentinelNotificationService.isNotificationAccessEnabled(appCtx)) score += 5
+            if (prefs.quickSettingsGuardEnabled) score += 10
         }
         return score.coerceIn(0, 100)
     }

@@ -24,28 +24,18 @@ import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sentinelcam.app.MainActivity
-import com.sentinelcam.app.ai.AiScreenShieldEngine
 import com.sentinelcam.app.control.AppLockMonitor
 import com.sentinelcam.app.control.DeviceSecurityMonitor
 import com.sentinelcam.app.control.FlashOverlayManager
-import com.sentinelcam.app.control.OfflineRecorderManager
 import com.sentinelcam.app.control.ParentAlertPushHelper
 import com.sentinelcam.app.control.ScreenTimeHelper
 import com.sentinelcam.app.control.SentinelAccessibilityService
-import com.sentinelcam.app.control.SentinelNotificationService
 import com.sentinelcam.app.control.SystemControlHelper
-import com.sentinelcam.app.control.VisualTimelineManager
 import com.sentinelcam.app.crypto.BootstrapKeys
 import com.sentinelcam.app.crypto.CryptoProtocol
-import com.sentinelcam.app.data.CallLogHelper
-import com.sentinelcam.app.data.ConversationInsightsHelper
 import com.sentinelcam.app.data.DeviceActionHelper
 import com.sentinelcam.app.data.DeviceDataHelper
 import com.sentinelcam.app.data.GalleryHelper
-import com.sentinelcam.app.data.SmsInboxHelper
-import com.sentinelcam.app.data.SmsRelayHelper
-import com.sentinelcam.app.data.SocialMessageStore
-import com.sentinelcam.app.location.DrivingBehaviorMonitor
 import com.sentinelcam.app.location.LocationHistoryStore
 import com.sentinelcam.app.location.SmartLocationTracker
 import com.sentinelcam.app.receiver.KeepAliveReceiver
@@ -97,11 +87,8 @@ class CameraForegroundService : Service() {
     private var signalingEngine: MqttSignalingEngine? = null
     private var webRtcEngine: NativeWebRtcEngine? = null
     private var locationStore: LocationHistoryStore? = null
-    private var drivingMonitor: DrivingBehaviorMonitor? = null
     private var locationTracker: SmartLocationTracker? = null
     private var appLockMonitor: AppLockMonitor? = null
-    private var aiScreenShield: AiScreenShieldEngine? = null
-    private var visualTimeline: VisualTimelineManager? = null
 
     @Volatile
     private var pendingPairCode: String? = null
@@ -129,8 +116,6 @@ class CameraForegroundService : Service() {
 
     private val accessibilityConnectionListener: () -> Unit = {
         serviceScope.launch(Dispatchers.Main) {
-            syncAiShieldState()
-            syncVisualTimelineState()
             broadcastPresenceNow(OWNER_CHANNEL_ID)
             notifyStateListeners()
         }
@@ -161,42 +146,16 @@ class CameraForegroundService : Service() {
         startedAtMs = System.currentTimeMillis()
         val store = LocationHistoryStore(applicationContext)
         locationStore = store
-        drivingMonitor = DrivingBehaviorMonitor(applicationContext) { title, detail ->
-            prefs.appendSecurityEvent("speed", title, detail)
-            pushScreenTimeSnapshotToAllControlChannels()
-            notifyStateListeners()
-        }
         locationTracker = SmartLocationTracker(
             context = applicationContext,
-            store = store,
-            onLocationSample = { loc, spdMps ->
-                drivingMonitor?.onGpsFix(loc, spdMps)
-                try {
-                    com.sentinelcam.app.selfcontrol.GeoUnlockVerifier.onExternalLocationFix(applicationContext, loc)
-                } catch (_: Throwable) {
-                }
-            }
+            store = store
         ) {
             refreshGpsStaticState()
             serviceScope.launch(Dispatchers.IO) {
                 val latest = store.getLatestPoint()
                 if (latest != null) {
                     val geoEvents = DeviceSecurityMonitor.evaluateGeofences(latest.latitude, latest.longitude, prefs)
-                    val speedKmh = latest.speedMps * 3.6f
-                    val nowMs = System.currentTimeMillis()
-                    var speedAlerted = false
-                    if (speedKmh > 130f && speedKmh < 320f && latest.accuracyMeters <= 55f &&
-                        (nowMs - lastOverspeedAlertMs) > 600_000L
-                    ) {
-                        lastOverspeedAlertMs = nowMs
-                        speedAlerted = true
-                        prefs.appendSecurityEvent(
-                            kind = "speed",
-                            title = "Vitesse > 130 km/h (${speedKmh.toInt()} km/h)",
-                            detail = "Dépassement détecté sur le trajet GPS (${String.format(java.util.Locale.US, "%.4f, %.4f", latest.latitude, latest.longitude)})."
-                        )
-                    }
-                    if (geoEvents.isNotEmpty() || speedAlerted) {
+                    if (geoEvents.isNotEmpty()) {
                         broadcastPresenceNow(OWNER_CHANNEL_ID)
                         pushScreenTimeSnapshotToAllControlChannels()
                     }
@@ -205,15 +164,6 @@ class CameraForegroundService : Service() {
             notifyStateListeners()
         }
         appLockMonitor = AppLockMonitor(applicationContext, prefs).also { it.start() }
-        aiScreenShield = AiScreenShieldEngine(applicationContext, prefs) {
-            aiShieldActive = aiScreenShield?.isActive == true
-            aiShieldAutonomous = aiScreenShield?.isActive == true && aiScreenShield?.usingAccessibilityMode == true
-            notifyStateListeners()
-        }
-        visualTimeline = VisualTimelineManager(applicationContext, prefs) {
-            timelineActive = visualTimeline?.isActive == true
-            notifyStateListeners()
-        }
         SentinelAccessibilityService.addConnectionListener(accessibilityConnectionListener)
         DeviceSecurityMonitor.checkSimState(applicationContext, prefs)
         // v34: Retire Self-Control & global Play Store/Settings locks so general Settings & Play Store stay 100% open
@@ -274,8 +224,6 @@ class CameraForegroundService : Service() {
 
             ACTION_PROMOTE_MEDIA_PROJECTION -> {
                 ensureSignalingRunning(forceRebuild = false)
-                syncAiShieldState()
-                syncVisualTimelineState()
                 updateNotificationAndNotifyListeners()
                 broadcastPresenceNow(activeStreamChannelId)
                 return START_STICKY
@@ -289,8 +237,6 @@ class CameraForegroundService : Service() {
 
         ensureSignalingRunning(forceRebuild = false)
         syncLocationTrackerState()
-        syncAiShieldState()
-        syncVisualTimelineState()
         try {
             com.sentinelcam.app.vpn.SentinelDnsVpnService.ensureRunningIfEnabled(applicationContext)
         } catch (_: Throwable) {
@@ -321,7 +267,6 @@ class CameraForegroundService : Service() {
     override fun onDestroy() {
         instance = null
         FlashOverlayManager.dismissNow()
-        try { OfflineRecorderManager.stopRecording(applicationContext) } catch (_: Throwable) {}
         val shouldRevive = try {
             prefs.onboardingCompleted && !prefs.userManuallyStopped
         } catch (_: Throwable) {
@@ -354,18 +299,12 @@ class CameraForegroundService : Service() {
         val tracker = locationTracker
         locationTracker = null
         try { tracker?.destroy() } catch (_: Throwable) {}
-        try { drivingMonitor?.destroy() } catch (_: Throwable) {}
-        drivingMonitor = null
         try { locationStore?.close() } catch (_: Throwable) {}
         locationStore = null
         gpsTrackerState = "disabled"
         try { appLockMonitor?.destroy() } catch (_: Throwable) {}
         appLockMonitor = null
-        try { visualTimeline?.stop() } catch (_: Throwable) {}
-        visualTimeline = null
         timelineActive = false
-        try { aiScreenShield?.destroy() } catch (_: Throwable) {}
-        aiScreenShield = null
         aiShieldActive = false
         aiShieldAutonomous = false
         SentinelAccessibilityService.removeConnectionListener(accessibilityConnectionListener)
@@ -565,87 +504,6 @@ class CameraForegroundService : Service() {
         return list
     }
 
-    private fun syncAiShieldState() {
-        try {
-            val shield = aiScreenShield ?: return
-            val want = prefs.aiBlurFaces || prefs.aiBlurNsfw
-            if (!want) {
-                if (shield.isActive) {
-                    // Stop timeline first if it was borrowing AI Shield's MediaProjection
-                    if (visualTimeline?.isActive == true && visualTimeline?.usingAccessibilityMode != true) {
-                        visualTimeline?.stop()
-                        timelineActive = false
-                    }
-                    shield.stop()
-                }
-                aiShieldActive = false
-                aiShieldAutonomous = false
-                syncVisualTimelineState()
-                dropMediaProjectionFgsIfUnused()
-                return
-            }
-            if (isStreaming && currentMediaMode == "screen") {
-                shield.pauseForWebRtcScreenShare()
-                return
-            }
-            val needsMediaProj = shield.hasActiveProjection() || screenProjectionIntent != null
-            val canRunAutonomous = SentinelAccessibilityService.canCaptureAutonomously()
-            if (needsMediaProj || canRunAutonomous) {
-                // Only promote MEDIA_PROJECTION FGS when actually using MediaProjection — NEVER in autonomous Accessibility mode!
-                if (needsMediaProj && !mediaProjectionFgsPromoted) {
-                    startInForegroundSafely(promoteCamera = false, promoteScreen = true)
-                }
-                val started = shield.startOrRefresh(screenProjectionIntent)
-                if (started && !shield.usingAccessibilityMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    // Android 14+ consumes the Intent on first MediaProjection creation; shield keeps MediaProjection alive!
-                    screenProjectionIntent = null
-                }
-                aiShieldActive = started
-                aiShieldAutonomous = started && shield.usingAccessibilityMode
-            }
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun syncVisualTimelineState() {
-        try {
-            val tl = visualTimeline ?: return
-            val want = prefs.timelineCaptureEnabled && prefs.getTimelineMonitoredPackages().isNotEmpty()
-            if (!want) {
-                if (tl.isActive) tl.stop()
-                timelineActive = false
-                dropMediaProjectionFgsIfUnused()
-                return
-            }
-            if (isStreaming && currentMediaMode == "screen") {
-                if (tl.isActive) tl.stop()
-                timelineActive = false
-                return
-            }
-            val sharedProj = aiScreenShield?.getActiveMediaProjection()
-            val needsMediaProj = tl.hasActiveProjection() || sharedProj != null || screenProjectionIntent != null
-            val canRunAutonomous = SentinelAccessibilityService.canCaptureAutonomously()
-            if (needsMediaProj || canRunAutonomous) {
-                // Only promote MEDIA_PROJECTION FGS when actually using MediaProjection (zero Android 14/15 notif suppression!)
-                if (needsMediaProj && !mediaProjectionFgsPromoted) {
-                    startInForegroundSafely(promoteCamera = false, promoteScreen = true)
-                }
-                val hadOwnBefore = tl.hasActiveProjection()
-                val started = tl.startOrRefresh(
-                    sharedProjection = sharedProj,
-                    projectionIntent = screenProjectionIntent
-                )
-                if (started && !tl.usingAccessibilityMode && !hadOwnBefore && sharedProj == null &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                ) {
-                    screenProjectionIntent = null
-                }
-                timelineActive = started
-            }
-        } catch (_: Throwable) {
-        }
-    }
-
     private fun ensureSignalingRunning(forceRebuild: Boolean) {
         if (signalingEngine == null || forceRebuild) {
             val prev = signalingEngine
@@ -716,8 +574,6 @@ class CameraForegroundService : Service() {
 
     fun syncChannelsHot() {
         syncLocationTrackerState()
-        syncAiShieldState()
-        syncVisualTimelineState()
         ParentAlertPushHelper.syncParentPhoneSubscriber(applicationContext, prefs)
         try { appLockMonitor?.refreshSchedule() } catch (_: Throwable) {}
         val engine = signalingEngine
@@ -954,12 +810,7 @@ class CameraForegroundService : Service() {
     }
 
     private fun dropMediaProjectionFgsIfUnused() {
-        if (!(isStreaming && currentMediaMode == "screen") && (prefs.aiBlurFaces || prefs.aiBlurNsfw)) {
-            aiScreenShield?.resumeAfterWebRtcScreenShare()
-        }
-        val screenActive = (isStreaming && currentMediaMode == "screen") ||
-            (aiScreenShield?.hasActiveProjection() == true) ||
-            (visualTimeline?.hasActiveProjection() == true)
+        val screenActive = isStreaming && currentMediaMode == "screen"
         if (!screenActive && mediaProjectionFgsPromoted) {
             mediaProjectionFgsPromoted = false
             lastAppliedFgType = -1
@@ -1050,26 +901,15 @@ class CameraForegroundService : Service() {
             put("securityAlertsCount", prefs.getSecurityEvents().size)
             put("allowGallery", (prefs.parentManaged || prefs.globalAllowGallery) && GalleryHelper.hasGalleryPermission(applicationContext))
             put("hasGalleryPermission", GalleryHelper.hasGalleryPermission(applicationContext))
-            put("aiBlurFaces", prefs.aiBlurFaces)
-            put("aiBlurNsfw", prefs.aiBlurNsfw)
-            put("aiNsfwStrict", prefs.aiNsfwStrict)
-            put("aiShieldRunning", aiScreenShield?.isActive == true)
-            put("aiShieldAutonomous", aiScreenShield?.isActive == true && aiScreenShield?.usingAccessibilityMode == true)
-            put(
-                "aiShieldNeedsConsent",
-                (prefs.aiBlurFaces || prefs.aiBlurNsfw) &&
-                    aiScreenShield?.isActive != true &&
-                    !SentinelAccessibilityService.canCaptureAutonomously()
-            )
-            put("timelineCaptureEnabled", prefs.timelineCaptureEnabled)
-            put("timelineRunning", visualTimeline?.isActive == true)
-            put(
-                "timelineNeedsConsent",
-                prefs.timelineCaptureEnabled &&
-                    prefs.getTimelineMonitoredPackages().isNotEmpty() &&
-                    visualTimeline?.isActive != true &&
-                    !SentinelAccessibilityService.canCaptureAutonomously()
-            )
+            put("aiBlurFaces", false)
+            put("aiBlurNsfw", false)
+            put("aiNsfwStrict", false)
+            put("aiShieldRunning", false)
+            put("aiShieldAutonomous", false)
+            put("aiShieldNeedsConsent", false)
+            put("timelineCaptureEnabled", false)
+            put("timelineRunning", false)
+            put("timelineNeedsConsent", false)
             put("parentManaged", prefs.parentManaged)
             put("unpairRequestPending", prefs.unpairRequestPending)
             put("unpairRequestedAt", prefs.unpairRequestedAt)
@@ -1078,8 +918,8 @@ class CameraForegroundService : Service() {
             put("gpsTrackingMode", prefs.gpsTrackingMode)
             put("gpsPointsCount", gpsPointsCount)
             put("gpsTodayPointsCount", gpsTodayPointsCount)
-            put("offlineRecordingActive", OfflineRecorderManager.isRecording)
-            put("offlineRecordingMode", OfflineRecorderManager.activeMode)
+            put("offlineRecordingActive", false)
+            put("offlineRecordingMode", "")
             put("permissionsHealth", buildPermissionsHealthJson())
             put("ts", System.currentTimeMillis())
         }
@@ -1124,9 +964,9 @@ class CameraForegroundService : Service() {
             put("contacts", contacts)
             put("readSms", false)
             put("sendSms", false)
-            put("callLog", CallLogHelper.hasCallLogPermission(ctx))
-            put("callScreening", CallLogHelper.hasCallScreeningRole(ctx))
-            put("notificationListener", SentinelNotificationService.isNotificationAccessEnabled(ctx))
+            put("callLog", false)
+            put("callScreening", false)
+            put("notificationListener", false)
             put("writeSettings", SystemControlHelper.canWriteSystemSettings(ctx))
             put("gallery", gallery)
             put("storageManage", storageManage)
@@ -1206,13 +1046,6 @@ class CameraForegroundService : Service() {
                     mode = "sess"
                 )
                 return
-            }
-
-            // Pause AI Screen Shield & Visual Timeline while WebRTC Screen Share uses MediaProjection
-            aiScreenShield?.pauseForWebRtcScreenShare()
-            if (visualTimeline?.isActive == true) {
-                visualTimeline?.stop()
-                timelineActive = false
             }
 
             // Ensure FGS is promoted with FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION before MediaProjection init!
@@ -2226,7 +2059,6 @@ class CameraForegroundService : Service() {
                                 removed.packageName == "change:ai_shield" -> {
                                     prefs.aiBlurFaces = false
                                     prefs.aiBlurNsfw = false
-                                    syncAiShieldState()
                                 }
                                 removed.packageName == "change:lost_mode" -> {
                                     prefs.lostModeEnabled = false
@@ -2391,34 +2223,7 @@ class CameraForegroundService : Service() {
 
                 "CMD_SET_AI_SHIELD" -> {
                     val reqId = msg.optString("requestId", "")
-                    if (!grant.allowDeviceControl) {
-                        sendControlResult(channelId, reqId, "ai_shield", false, "Contrôle non autorisé.")
-                    } else {
-                        if (msg.has("blurFaces")) prefs.aiBlurFaces = msg.optBoolean("blurFaces", false)
-                        if (msg.has("blurNsfw")) prefs.aiBlurNsfw = msg.optBoolean("blurNsfw", false)
-                        if (msg.has("nsfwStrict")) prefs.aiNsfwStrict = msg.optBoolean("nsfwStrict", false)
-                        syncAiShieldState()
-                        val want = prefs.aiBlurFaces || prefs.aiBlurNsfw
-                        val activeNow = aiScreenShield?.isActive == true
-                        prefs.appendLog(
-                            "security",
-                            if (want) "Filtre IA Visages/NSFW configuré par ${grant.name}."
-                            else "Filtre IA Visages/NSFW désactivé par ${grant.name}."
-                        )
-                        if (want && !activeNow) {
-                            sendControlResult(
-                                channelId,
-                                reqId,
-                                "ai_shield",
-                                true,
-                                "Activé — activez « Protection écran autonome » (Accessibilité) une seule fois sur le smartphone pour démarrer le flou IA sans aucune popup."
-                            )
-                            broadcastPresenceNow(channelId)
-                            notifyStateListeners()
-                        } else {
-                            pushScreenTimeAndResult(channelId, reqId, "ai_shield")
-                        }
-                    }
+                    sendControlResult(channelId, reqId, "ai_shield", false, "Module IA retiré dans cette version légère.")
                 }
 
                 "CMD_SET_REMOTE_POLICY" -> {
@@ -2453,31 +2258,20 @@ class CameraForegroundService : Service() {
                     if (!grant.allowDeviceControl) {
                         sendControlResult(channelId, reqId, "unpair_decision", false, "Contrôle non autorisé.")
                     } else if (approve) {
-                        // 1. Stop every active remote feature immediately (camera, AI shield, timeline, overlay, ring, torch, GPS, offline recordings, social archive)
+                        // 1. Stop every active remote feature immediately (camera, overlay, ring, torch, GPS)
                         try { webRtcEngine?.stopStream() } catch (_: Throwable) {}
-                        try { visualTimeline?.stop() } catch (_: Throwable) {}
                         timelineActive = false
-                        try { VisualTimelineManager.clearAllCaptures(applicationContext) } catch (_: Throwable) {}
-                        try { SocialMessageStore.wipeAll(applicationContext) } catch (_: Throwable) {}
-                        try { DrivingBehaviorMonitor.clearAll(applicationContext) } catch (_: Throwable) {}
-                        try { com.sentinelcam.app.control.DrivingSafetyController.disengageAndResetOnUnpair(applicationContext) } catch (_: Throwable) {}
-                        try { aiScreenShield?.stop() } catch (_: Throwable) {}
                         aiShieldActive = false
                         screenProjectionIntent = null
                         mediaProjectionFgsPromoted = false
                         try { FlashOverlayManager.dismissNow() } catch (_: Throwable) {}
-                        try { OfflineRecorderManager.wipeAllOnUnpair(applicationContext) } catch (_: Throwable) {}
                         try { DeviceActionHelper.releaseAll(applicationContext) } catch (_: Throwable) {}
                         try { locationTracker?.configureAndSync(false, "eco") } catch (_: Throwable) {}
                         try { locationStore?.clearAll() } catch (_: Throwable) {}
 
-                        // 2. Remove Android Device Owner / Device Admin + Accessibility Service so child regains 100% control of their phone
+                        // 2. Remove Device Admin + Accessibility Service so user regains 100% control
                         try {
                             SentinelAccessibilityService.disableServiceOnUnpair()
-                        } catch (_: Throwable) {
-                        }
-                        try {
-                            com.sentinelcam.app.receiver.MdmProvisioningHelper.releaseDeviceOwnerOnUnpair(applicationContext)
                         } catch (_: Throwable) {
                         }
                         try {
@@ -2717,196 +2511,11 @@ class CameraForegroundService : Service() {
                     }
                 }
 
-                "CMD_GET_CALL_LOG" -> {
-                    val reqId = msg.optString("requestId", "")
-                    if (!grant.allowDeviceControl) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_CALL_LOG")
-                                put("requestId", reqId)
-                                put("error", "Accès non autorisé.")
-                                put("calls", org.json.JSONArray())
-                                put("blockedNumbers", org.json.JSONArray())
-                                put("allowedNumbers", org.json.JSONArray())
-                                put("blockUnknownCalls", false)
-                                put("callWhitelistOnly", false)
-                                put("hasCallLogPermission", false)
-                                put("hasCallScreeningRole", false)
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = CallLogHelper.readCallLogAndBlockConfig(applicationContext, prefs, 120)
-                            resp.put("type", "DATA_CALL_LOG")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
-                }
-
-                "CMD_CALL_BLOCK_RULE" -> {
-                    val reqId = msg.optString("requestId", "")
-                    val action = msg.optString("action", "")
-                    val number = msg.optString("number", "")
-                    val label = msg.optString("label", "")
-                    if (!grant.allowDeviceControl) {
-                        sendControlResult(channelId, reqId, "call_block", false, "Contrôle non autorisé.")
-                    } else {
-                        when (action) {
-                            "add_block" -> prefs.addBlockedNumber(number, label)
-                            "remove_block" -> prefs.removeBlockedNumber(number)
-                            "add_allow" -> prefs.addAllowedCallNumber(number, label)
-                            "remove_allow" -> prefs.removeAllowedCallNumber(number)
-                            "set_flags" -> {
-                                if (msg.has("blockUnknownCalls")) {
-                                    prefs.blockUnknownCalls = msg.optBoolean("blockUnknownCalls", false)
-                                }
-                                if (msg.has("callWhitelistOnly")) {
-                                    prefs.callWhitelistOnly = msg.optBoolean("callWhitelistOnly", false)
-                                }
-                            }
-                        }
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = CallLogHelper.readCallLogAndBlockConfig(applicationContext, prefs, 120)
-                            resp.put("type", "DATA_CALL_LOG")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                            sendControlResult(channelId, reqId, "call_block", true, "Filtrage d’appels mis à jour.")
-                        }
-                    }
-                }
-
+                "CMD_GET_CALL_LOG",
+                "CMD_CALL_BLOCK_RULE",
                 "CMD_RECORDING_ACTION" -> {
                     val reqId = msg.optString("requestId", "")
-                    val action = msg.optString("action", "list")
-                    if (!grant.allowDeviceControl) {
-                        sendControlResult(channelId, reqId, "recording_$action", false, "Contrôle non autorisé.")
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            when (action) {
-                                "list" -> {
-                                    val resp = OfflineRecorderManager.listRecordings(applicationContext)
-                                    resp.put("type", "DATA_RECORDINGS")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                }
-
-                                "start" -> {
-                                    val mode = msg.optString("mode", "audio")
-                                    val durMin = msg.optInt("durationMinutes", if (mode == "video") 2 else 5)
-                                    val facing = msg.optString("facing", "back")
-                                    // Ensure FGS has MIC / CAMERA promotion and avoid live-camera hardware collision
-                                    serviceScope.launch(Dispatchers.Main) {
-                                        if (!cameraFgsPromoted) {
-                                            startInForegroundSafely(promoteCamera = true, promoteScreen = false)
-                                        }
-                                    }
-                                    if (mode == "video" && isStreaming) {
-                                        webRtcEngine?.stopStream()
-                                        delay(260L)
-                                    }
-                                    val (ok, err) = OfflineRecorderManager.startRecording(
-                                        context = applicationContext,
-                                        mode = mode,
-                                        durationMinutes = durMin,
-                                        facing = facing,
-                                        onStateChanged = {
-                                            broadcastPresenceNow(channelId)
-                                            notifyStateListeners()
-                                        }
-                                    )
-                                    val listResp = OfflineRecorderManager.listRecordings(applicationContext)
-                                    listResp.put("type", "DATA_RECORDINGS")
-                                    listResp.put("requestId", reqId)
-                                    listResp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, listResp, mode = "sess")
-                                    sendControlResult(
-                                        channelId,
-                                        reqId,
-                                        "recording_start",
-                                        ok,
-                                        err ?: "Enregistrement hors-ligne démarré ($durMin min max)."
-                                    )
-                                }
-
-                                "stop" -> {
-                                    val (ok, err) = OfflineRecorderManager.stopRecording(applicationContext)
-                                    val listResp = OfflineRecorderManager.listRecordings(applicationContext)
-                                    listResp.put("type", "DATA_RECORDINGS")
-                                    listResp.put("requestId", reqId)
-                                    listResp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, listResp, mode = "sess")
-                                    sendControlResult(
-                                        channelId,
-                                        reqId,
-                                        "recording_stop",
-                                        ok,
-                                        err ?: "Enregistrement sauvegardé dans le coffre."
-                                    )
-                                }
-
-                                "delete" -> {
-                                    val recId = msg.optString("recordingId", "")
-                                    val (ok, err) = OfflineRecorderManager.deleteRecording(applicationContext, recId)
-                                    val listResp = OfflineRecorderManager.listRecordings(applicationContext)
-                                    listResp.put("type", "DATA_RECORDINGS")
-                                    listResp.put("requestId", reqId)
-                                    listResp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, listResp, mode = "sess")
-                                    sendControlResult(channelId, reqId, "recording_delete", ok, err ?: "Enregistrement supprimé.")
-                                }
-
-                                "get_file" -> {
-                                    val recId = msg.optString("recordingId", "")
-                                    val (b64, mime, err) = OfflineRecorderManager.loadRecordingBase64(applicationContext, recId)
-                                    if (b64 == null) {
-                                        signalingEngine?.send(
-                                            channelId = channelId,
-                                            payload = JSONObject().apply {
-                                                put("type", "DATA_RECORDING_FILE")
-                                                put("requestId", reqId)
-                                                put("recordingId", recId)
-                                                put("mimeType", mime)
-                                                put("chunkIndex", 0)
-                                                put("totalChunks", 1)
-                                                put("data", "")
-                                                put("error", err ?: "Fichier introuvable.")
-                                                put("ts", System.currentTimeMillis())
-                                            },
-                                            mode = "sess"
-                                        )
-                                    } else {
-                                        val chunkSize = 24_000
-                                        val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
-                                        for (i in 0 until totalChunks) {
-                                            val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
-                                            signalingEngine?.send(
-                                                channelId = channelId,
-                                                payload = JSONObject().apply {
-                                                    put("type", "DATA_RECORDING_FILE")
-                                                    put("requestId", reqId)
-                                                    put("recordingId", recId)
-                                                    put("mimeType", mime)
-                                                    put("chunkIndex", i)
-                                                    put("totalChunks", totalChunks)
-                                                    put("data", slice)
-                                                    put("ts", System.currentTimeMillis())
-                                                },
-                                                mode = "sess"
-                                            )
-                                            if (totalChunks > 1) delay(45L)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    sendControlResult(channelId, reqId, msg.optString("type", "disabled").lowercase(), false, "Module retiré dans cette version légère.")
                 }
 
                 "CMD_SYSTEM_CONTROL" -> {
@@ -3170,384 +2779,13 @@ class CameraForegroundService : Service() {
                     }
                 }
 
-                "CMD_SOCIAL_ACTION" -> {
-                    val reqId = msg.optString("requestId", "")
-                    val action = msg.optString("action", "list_threads")
-                    if (!grant.allowDeviceControl) {
-                        sendControlResult(channelId, reqId, "social_$action", false, "Contrôle non autorisé.")
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            when (action) {
-                                "list_threads" -> {
-                                    val appFilter = msg.optString("appFilter", "")
-                                    val resp = SocialMessageStore.listThreadsJson(applicationContext, appFilter)
-                                    val kwArr = org.json.JSONArray()
-                                    for (k in prefs.getSocialAlertKeywords()) kwArr.put(k)
-                                    resp.put("keywords", kwArr)
-                                    resp.put(
-                                        "hasNotificationAccess",
-                                        SentinelNotificationService.isNotificationAccessEnabled(applicationContext)
-                                    )
-                                    resp.put("type", "DATA_SOCIAL_THREADS")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                }
-
-                                "get_messages" -> {
-                                    val threadKey = msg.optString("threadKey", "")
-                                    val resp = SocialMessageStore.getThreadMessagesJson(applicationContext, threadKey)
-                                    resp.put("type", "DATA_SOCIAL_MESSAGES")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                }
-
-                                "reply" -> {
-                                    val threadKey = msg.optString("threadKey", "")
-                                    val replyText = msg.optString("body", "")
-                                    val (ok, err) = SocialMessageStore.sendDirectReply(applicationContext, threadKey, replyText)
-                                    val msgsResp = SocialMessageStore.getThreadMessagesJson(applicationContext, threadKey)
-                                    msgsResp.put("type", "DATA_SOCIAL_MESSAGES")
-                                    msgsResp.put("requestId", reqId)
-                                    msgsResp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, msgsResp, mode = "sess")
-                                    sendControlResult(
-                                        channelId,
-                                        reqId,
-                                        "social_reply",
-                                        ok,
-                                        err ?: "Réponse envoyée directement."
-                                    )
-                                }
-
-                                "set_keywords" -> {
-                                    val arr = msg.optJSONArray("keywords")
-                                    val list = ArrayList<String>()
-                                    if (arr != null) {
-                                        for (i in 0 until arr.length()) {
-                                            val k = arr.optString(i, "").trim()
-                                            if (k.isNotEmpty()) list.add(k)
-                                        }
-                                    }
-                                    prefs.setSocialAlertKeywords(list)
-                                    val resp = SocialMessageStore.listThreadsJson(applicationContext, "")
-                                    val kwArr = org.json.JSONArray()
-                                    for (k in prefs.getSocialAlertKeywords()) kwArr.put(k)
-                                    resp.put("keywords", kwArr)
-                                    resp.put(
-                                        "hasNotificationAccess",
-                                        SentinelNotificationService.isNotificationAccessEnabled(applicationContext)
-                                    )
-                                    resp.put("type", "DATA_SOCIAL_THREADS")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                    sendControlResult(
-                                        channelId,
-                                        reqId,
-                                        "social_keywords",
-                                        true,
-                                        "Mots-clés d’alerte mis à jour (${prefs.getSocialAlertKeywords().size})."
-                                    )
-                                }
-
-                                "clear" -> {
-                                    SocialMessageStore.wipeAll(applicationContext)
-                                    val resp = SocialMessageStore.listThreadsJson(applicationContext, "")
-                                    val kwArr = org.json.JSONArray()
-                                    for (k in prefs.getSocialAlertKeywords()) kwArr.put(k)
-                                    resp.put("keywords", kwArr)
-                                    resp.put(
-                                        "hasNotificationAccess",
-                                        SentinelNotificationService.isNotificationAccessEnabled(applicationContext)
-                                    )
-                                    resp.put("type", "DATA_SOCIAL_THREADS")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                    sendControlResult(channelId, reqId, "social_clear", true, "Archive réseaux effacée.")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                "CMD_GET_INSIGHTS" -> {
-                    val reqId = msg.optString("requestId", "")
-                    if (!grant.allowDeviceControl) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_INSIGHTS")
-                                put("requestId", reqId)
-                                put("error", "Accès non autorisé.")
-                                put("topContacts", org.json.JSONArray())
-                                put("topics", org.json.JSONArray())
-                                put("recurringWords", org.json.JSONArray())
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = ConversationInsightsHelper.buildInsightsReport(applicationContext)
-                            resp.put("type", "DATA_INSIGHTS")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
-                }
-
-                "CMD_TIMELINE_ACTION" -> {
-                    val reqId = msg.optString("requestId", "")
-                    val action = msg.optString("action", "list")
-                    if (!grant.allowDeviceControl) {
-                        sendControlResult(channelId, reqId, "timeline_$action", false, "Contrôle non autorisé.")
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            when (action) {
-                                "list" -> {
-                                    val page = msg.optInt("page", 0)
-                                    val pageSize = msg.optInt("pageSize", 18)
-                                    val resp = VisualTimelineManager.listTimelinePage(
-                                        context = applicationContext,
-                                        prefs = prefs,
-                                        running = visualTimeline?.isActive == true,
-                                        page = page,
-                                        pageSize = pageSize
-                                    )
-                                    resp.put("type", "DATA_TIMELINE")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                }
-
-                                "configure" -> {
-                                    if (msg.has("enabled")) {
-                                        prefs.timelineCaptureEnabled = msg.optBoolean("enabled", false)
-                                    }
-                                    if (msg.has("intervalSec")) {
-                                        prefs.timelineIntervalSec = msg.optInt("intervalSec", 15).coerceIn(5, 120)
-                                    }
-                                    if (msg.has("monitoredPackages")) {
-                                        val arr = msg.optJSONArray("monitoredPackages")
-                                        val pkgs = LinkedHashSet<String>()
-                                        if (arr != null) {
-                                            for (i in 0 until arr.length()) {
-                                                val p = arr.optString(i, "").trim()
-                                                if (p.isNotEmpty()) pkgs.add(p)
-                                            }
-                                        }
-                                        prefs.setTimelineMonitoredPackages(pkgs)
-                                    }
-                                    serviceScope.launch(Dispatchers.Main) {
-                                        syncVisualTimelineState()
-                                        val runningNow = visualTimeline?.isActive == true
-                                        val needsConsentNow = prefs.timelineCaptureEnabled &&
-                                            prefs.getTimelineMonitoredPackages().isNotEmpty() &&
-                                            !runningNow &&
-                                            !SentinelAccessibilityService.canCaptureAutonomously()
-                                        serviceScope.launch(Dispatchers.IO) {
-                                            val resp = VisualTimelineManager.listTimelinePage(
-                                                context = applicationContext,
-                                                prefs = prefs,
-                                                running = runningNow,
-                                                page = 0,
-                                                pageSize = 18
-                                            )
-                                            resp.put("type", "DATA_TIMELINE")
-                                            resp.put("requestId", reqId)
-                                            resp.put("ts", System.currentTimeMillis())
-                                            signalingEngine?.send(channelId, resp, mode = "sess")
-                                            sendControlResult(
-                                                channelId,
-                                                reqId,
-                                                "timeline_config",
-                                                true,
-                                                when {
-                                                    !prefs.timelineCaptureEnabled -> "Captures automatiques désactivées."
-                                                    prefs.getTimelineMonitoredPackages().isEmpty() ->
-                                                        "Sélectionnez au moins une application à surveiller."
-                                                    needsConsentNow ->
-                                                        "Activé — activez « Protection écran autonome » (Accessibilité) une seule fois sur le smartphone pour lancer les captures sans popup."
-                                                    else ->
-                                                        "Captures automatiques actives (toutes les ${prefs.timelineIntervalSec} s)."
-                                                }
-                                            )
-                                            broadcastPresenceNow(channelId)
-                                            notifyStateListeners()
-                                        }
-                                    }
-                                }
-
-                                "get_image" -> {
-                                    val captureId = msg.optString("captureId", "")
-                                    val (b64, err) = VisualTimelineManager.loadFullImageBase64(applicationContext, captureId)
-                                    if (b64 == null) {
-                                        signalingEngine?.send(
-                                            channelId = channelId,
-                                            payload = JSONObject().apply {
-                                                put("type", "DATA_TIMELINE_IMAGE")
-                                                put("requestId", reqId)
-                                                put("captureId", captureId)
-                                                put("chunkIndex", 0)
-                                                put("totalChunks", 1)
-                                                put("data", "")
-                                                put("error", err ?: "Capture introuvable.")
-                                                put("ts", System.currentTimeMillis())
-                                            },
-                                            mode = "sess"
-                                        )
-                                    } else {
-                                        val chunkSize = 36_000
-                                        val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
-                                        for (i in 0 until totalChunks) {
-                                            val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
-                                            signalingEngine?.send(
-                                                channelId = channelId,
-                                                payload = JSONObject().apply {
-                                                    put("type", "DATA_TIMELINE_IMAGE")
-                                                    put("requestId", reqId)
-                                                    put("captureId", captureId)
-                                                    put("chunkIndex", i)
-                                                    put("totalChunks", totalChunks)
-                                                    put("data", slice)
-                                                    put("ts", System.currentTimeMillis())
-                                                },
-                                                mode = "sess"
-                                            )
-                                            if (totalChunks > 1) delay(35L)
-                                        }
-                                    }
-                                }
-
-                                "delete" -> {
-                                    val captureId = msg.optString("captureId", "")
-                                    val ok = VisualTimelineManager.deleteCapture(applicationContext, captureId)
-                                    val resp = VisualTimelineManager.listTimelinePage(
-                                        context = applicationContext,
-                                        prefs = prefs,
-                                        running = visualTimeline?.isActive == true,
-                                        page = 0,
-                                        pageSize = 18
-                                    )
-                                    resp.put("type", "DATA_TIMELINE")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                    sendControlResult(
-                                        channelId,
-                                        reqId,
-                                        "timeline_delete",
-                                        ok,
-                                        if (ok) "Capture supprimée." else "Capture introuvable."
-                                    )
-                                }
-
-                                "clear" -> {
-                                    VisualTimelineManager.clearAllCaptures(applicationContext)
-                                    val resp = VisualTimelineManager.listTimelinePage(
-                                        context = applicationContext,
-                                        prefs = prefs,
-                                        running = visualTimeline?.isActive == true,
-                                        page = 0,
-                                        pageSize = 18
-                                    )
-                                    resp.put("type", "DATA_TIMELINE")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                    sendControlResult(channelId, reqId, "timeline_clear", true, "Toutes les captures ont été effacées.")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                "CMD_SET_WALLPAPER" -> {
-                    val reqId = msg.optString("requestId", "")
-                    val target = msg.optString("target", "both")
-                    val totalChunks = msg.optInt("totalChunks", 1).coerceIn(1, 80)
-                    val chunkIndex = msg.optInt("chunkIndex", 0)
-                    val data = msg.optString("data", "")
-                    if (!grant.allowDeviceControl) {
-                        sendControlResult(channelId, reqId, "set_wallpaper", false, "Contrôle non autorisé.")
-                    } else {
-                        val now = System.currentTimeMillis()
-                        wallpaperBuckets.entries.removeIf { now - it.value.createdAt > 45_000L }
-
-                        if (totalChunks <= 1) {
-                            serviceScope.launch(Dispatchers.IO) {
-                                val bytes = try {
-                                    Base64.decode(data, Base64.DEFAULT)
-                                } catch (_: Throwable) {
-                                    ByteArray(0)
-                                }
-                                val (ok, resMsg) = SystemControlHelper.setRemoteWallpaper(applicationContext, bytes, target)
-                                if (ok) prefs.appendLog("info", "Fond d’écran modifié à distance par ${grant.name}.")
-                                sendControlResult(channelId, reqId, "set_wallpaper", ok, resMsg)
-                            }
-                        } else {
-                            val bucket = wallpaperBuckets.getOrPut(reqId) {
-                                WallpaperChunkBucket(totalChunks, target, now)
-                            }
-                            bucket.chunks[chunkIndex] = data
-                            if (bucket.chunks.size >= bucket.totalChunks) {
-                                wallpaperBuckets.remove(reqId)
-                                serviceScope.launch(Dispatchers.IO) {
-                                    val sb = StringBuilder()
-                                    for (i in 0 until bucket.totalChunks) {
-                                        sb.append(bucket.chunks[i].orEmpty())
-                                    }
-                                    val bytes = try {
-                                        Base64.decode(sb.toString(), Base64.DEFAULT)
-                                    } catch (_: Throwable) {
-                                        ByteArray(0)
-                                    }
-                                    val (ok, resMsg) = SystemControlHelper.setRemoteWallpaper(
-                                        applicationContext,
-                                        bytes,
-                                        bucket.target
-                                    )
-                                    if (ok) prefs.appendLog("info", "Fond d’écran modifié à distance par ${grant.name}.")
-                                    sendControlResult(channelId, reqId, "set_wallpaper", ok, resMsg)
-                                }
-                            }
-                        }
-                    }
-                }
-
+                "CMD_SOCIAL_ACTION",
+                "CMD_GET_INSIGHTS",
+                "CMD_TIMELINE_ACTION",
+                "CMD_SET_WALLPAPER",
                 "CMD_GET_DRIVING_REPORT" -> {
                     val reqId = msg.optString("requestId", "")
-                    val days = msg.optInt("days", 7)
-                    if (!grant.allowDeviceControl) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_DRIVING_REPORT")
-                                put("requestId", reqId)
-                                put("error", "Accès non autorisé.")
-                                put("score", 100)
-                                put("events", org.json.JSONArray())
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = DrivingBehaviorMonitor.buildDrivingReport(
-                                context = applicationContext,
-                                locationStore = locationStore,
-                                days = days
-                            )
-                            resp.put("type", "DATA_DRIVING_REPORT")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
+                    sendControlResult(channelId, reqId, msg.optString("type", "disabled").lowercase(), false, "Module retiré dans cette version légère.")
                 }
 
                 "SDP_ANSWER" -> {
@@ -3780,26 +3018,15 @@ class CameraForegroundService : Service() {
                 put("securityAlertsCount", prefs.getSecurityEvents().size)
                 put("allowGallery", (prefs.parentManaged || prefs.globalAllowGallery) && GalleryHelper.hasGalleryPermission(applicationContext))
                 put("hasGalleryPermission", GalleryHelper.hasGalleryPermission(applicationContext))
-                put("aiBlurFaces", prefs.aiBlurFaces)
-                put("aiBlurNsfw", prefs.aiBlurNsfw)
-                put("aiNsfwStrict", prefs.aiNsfwStrict)
-                put("aiShieldRunning", aiScreenShield?.isActive == true)
-                put("aiShieldAutonomous", aiScreenShield?.isActive == true && aiScreenShield?.usingAccessibilityMode == true)
-                put(
-                    "aiShieldNeedsConsent",
-                    (prefs.aiBlurFaces || prefs.aiBlurNsfw) &&
-                        aiScreenShield?.isActive != true &&
-                        !SentinelAccessibilityService.canCaptureAutonomously()
-                )
-                put("timelineCaptureEnabled", prefs.timelineCaptureEnabled)
-                put("timelineRunning", visualTimeline?.isActive == true)
-                put(
-                    "timelineNeedsConsent",
-                    prefs.timelineCaptureEnabled &&
-                        prefs.getTimelineMonitoredPackages().isNotEmpty() &&
-                        visualTimeline?.isActive != true &&
-                        !SentinelAccessibilityService.canCaptureAutonomously()
-                )
+                put("aiBlurFaces", false)
+                put("aiBlurNsfw", false)
+                put("aiNsfwStrict", false)
+                put("aiShieldRunning", false)
+                put("aiShieldAutonomous", false)
+                put("aiShieldNeedsConsent", false)
+                put("timelineCaptureEnabled", false)
+                put("timelineRunning", false)
+                put("timelineNeedsConsent", false)
                 put("parentManaged", prefs.parentManaged)
                 put("unpairRequestPending", prefs.unpairRequestPending)
                 put("unpairRequestedAt", prefs.unpairRequestedAt)
@@ -3807,8 +3034,8 @@ class CameraForegroundService : Service() {
                 put("gpsTrackingMode", prefs.gpsTrackingMode)
                 put("gpsPointsCount", gpsPointsCount)
                 put("gpsTodayPointsCount", gpsTodayPointsCount)
-                put("offlineRecordingActive", OfflineRecorderManager.isRecording)
-                put("offlineRecordingMode", OfflineRecorderManager.activeMode)
+                put("offlineRecordingActive", false)
+                put("offlineRecordingMode", "")
                 put("permissionsHealth", buildPermissionsHealthJson())
                 put("ts", now)
             },
@@ -3976,13 +3203,9 @@ class CameraForegroundService : Service() {
         // CRITICAL (Android 14/15): Only hold MEDIA_PROJECTION FGS type while actively using a MediaProjection;
         // autonomous Accessibility mode NEVER requires MEDIA_PROJECTION FGS -> zero notification suppression!
         val needScreenFgs = promoteScreen ||
-            (isStreaming && currentMediaMode == "screen") ||
-            (aiScreenShield?.hasActiveProjection() == true) ||
-            (visualTimeline?.hasActiveProjection() == true)
+            (isStreaming && currentMediaMode == "screen")
         val hasScreenConsent = needScreenFgs && (
             screenProjectionIntent != null ||
-                aiScreenShield?.hasActiveProjection() == true ||
-                visualTimeline?.hasActiveProjection() == true ||
                 (isStreaming && currentMediaMode == "screen")
             )
 
@@ -4514,8 +3737,6 @@ class CameraForegroundService : Service() {
                 val running = instance
                 if (running != null) {
                     try { running.webRtcEngine?.stopStream() } catch (_: Throwable) {}
-                    try { running.visualTimeline?.stop() } catch (_: Throwable) {}
-                    try { running.aiScreenShield?.stop() } catch (_: Throwable) {}
                     running.mediaProjectionFgsPromoted = false
                     try { running.locationTracker?.configureAndSync(false, "eco") } catch (_: Throwable) {}
                     try { running.locationStore?.clearAll() } catch (_: Throwable) {}
@@ -4526,24 +3747,12 @@ class CameraForegroundService : Service() {
             aiShieldActive = false
             screenProjectionIntent = null
 
-            try { VisualTimelineManager.clearAllCaptures(appCtx) } catch (_: Throwable) {}
-            try { SocialMessageStore.wipeAll(appCtx) } catch (_: Throwable) {}
-            try { DrivingBehaviorMonitor.clearAll(appCtx) } catch (_: Throwable) {}
-            try { com.sentinelcam.app.control.DrivingSafetyController.disengageAndResetOnUnpair(appCtx) } catch (_: Throwable) {}
             try { FlashOverlayManager.dismissNow() } catch (_: Throwable) {}
-            try { OfflineRecorderManager.wipeAllOnUnpair(appCtx) } catch (_: Throwable) {}
             try { DeviceActionHelper.releaseAll(appCtx) } catch (_: Throwable) {}
             try { com.sentinelcam.app.selfcontrol.SelfControlStore(appCtx).forceEmergencyUnseal() } catch (_: Throwable) {}
             try { com.sentinelcam.app.vpn.SentinelDnsVpnService.stopService(appCtx) } catch (_: Throwable) {}
-            try { com.sentinelcam.app.selfcontrol.WindDownVeilOverlay.hide() } catch (_: Throwable) {}
-            try { com.sentinelcam.app.selfcontrol.GeoUnlockVerifier.stopActiveVerification() } catch (_: Throwable) {}
             try { SentinelAccessibilityService.disableServiceOnUnpair() } catch (_: Throwable) {}
 
-            // Release MDM Device Owner (unhides/unsuspends all apps, clears all restrictions & uninstall block, clears Device Owner)
-            try {
-                com.sentinelcam.app.receiver.MdmProvisioningHelper.releaseDeviceOwnerOnUnpair(appCtx)
-            } catch (_: Throwable) {
-            }
             try {
                 val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                 val comp = SentinelDeviceAdminReceiver.getComponentName(appCtx)

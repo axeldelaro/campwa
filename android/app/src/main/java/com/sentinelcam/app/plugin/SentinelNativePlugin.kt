@@ -31,15 +31,11 @@ import com.getcapacitor.annotation.PermissionCallback
 import com.sentinelcam.app.control.ParentAlertPushHelper
 import com.sentinelcam.app.control.ScreenTimeHelper
 import com.sentinelcam.app.control.SentinelAccessibilityService
-import com.sentinelcam.app.control.SentinelNotificationService
 import com.sentinelcam.app.control.SystemControlHelper
 import com.sentinelcam.app.crypto.CryptoProtocol
 import com.sentinelcam.app.crypto.KeystoreVault
-import com.sentinelcam.app.data.CallLogHelper
 import com.sentinelcam.app.data.GalleryHelper
-import com.sentinelcam.app.location.DrivingBehaviorMonitor
 import com.sentinelcam.app.receiver.SentinelDeviceAdminReceiver
-import com.sentinelcam.app.selfcontrol.GeoUnlockVerifier
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.service.CameraForegroundService
 import com.sentinelcam.app.storage.PortalPreferences
@@ -124,7 +120,6 @@ class SentinelNativePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        GeoUnlockVerifier.stopActiveVerification()
         CameraForegroundService.removeStateListener(serviceStateListener)
         super.handleOnDestroy()
     }
@@ -811,10 +806,6 @@ class SentinelNativePlugin : Plugin() {
                     report.put("systemStatus", SystemControlHelper.readSystemSnapshot(context))
                 } catch (_: Throwable) {
                 }
-                try {
-                    report.put("drivingReport", DrivingBehaviorMonitor.buildDrivingReport(context, null, 7))
-                } catch (_: Throwable) {
-                }
                 call.resolve(JSObject(report.toString()))
             } catch (t: Throwable) {
                 call.reject(t.message ?: "Lecture impossible.")
@@ -1190,8 +1181,7 @@ class SentinelNativePlugin : Plugin() {
     private fun buildSelfControlStateJs(): JSObject {
         scStore.checkAndAnchorMonotonicClock()
         val json = scStore.toJson(
-            vpnActive = SentinelDnsVpnService.isVpnActive,
-            geoSnapshot = GeoUnlockVerifier.latestSnapshot
+            vpnActive = SentinelDnsVpnService.isVpnActive
         )
         json.put("vpnConsented", SentinelDnsVpnService.hasVpnConsent(context))
         return JSObject(json.toString())
@@ -1282,20 +1272,11 @@ class SentinelNativePlugin : Plugin() {
 
     @PluginMethod
     fun startGeoUnlockWatch(call: PluginCall) {
-        GeoUnlockVerifier.startActiveVerification(context) {
-            activity?.runOnUiThread {
-                try {
-                    notifyListeners("selfControlStateChanged", buildSelfControlStateJs())
-                } catch (_: Throwable) {
-                }
-            }
-        }
         call.resolve(buildSelfControlStateJs())
     }
 
     @PluginMethod
     fun stopGeoUnlockWatch(call: PluginCall) {
-        GeoUnlockVerifier.stopActiveVerification()
         call.resolve(buildSelfControlStateJs())
     }
 
@@ -1523,15 +1504,6 @@ class SentinelNativePlugin : Plugin() {
             locationGranted
         }
 
-        val smsGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.SEND_SMS
-        ) == PackageManager.PERMISSION_GRANTED
-        val readSmsGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_SMS
-        ) == PackageManager.PERMISSION_GRANTED
-
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val batteryIgnored = pm.isIgnoringBatteryOptimizations(context.packageName)
 
@@ -1548,7 +1520,7 @@ class SentinelNativePlugin : Plugin() {
             put("callLog", false)
             put("callScreening", false)
             put("writeSettings", SystemControlHelper.canWriteSystemSettings(context))
-            put("notificationListener", SentinelNotificationService.isNotificationAccessEnabled(context))
+            put("notificationListener", false)
             put("gallery", GalleryHelper.hasGalleryPermission(context))
             put("storageManage", GalleryHelper.hasStorageManagePermission(context))
             put("usageAccess", ScreenTimeHelper.hasUsageAccess(context))

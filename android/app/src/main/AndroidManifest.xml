@@ -30,7 +30,6 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-    <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -53,7 +52,6 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
 
     <application
         android:name=".SentinelApplication"
@@ -94,14 +92,6 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:showWhenLocked="true"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
-
-        <!-- Conscious Mindful Friction Pause Activity (Anti-Addiction Breathing Screen) -->
-        <activity
-            android:name=".selfcontrol.MindfulFrictionActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTask"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
         <!-- Zero-Server Local Always-On DNS / VPN Firewall Service -->
@@ -157,27 +147,6 @@
             android:enabled="true"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-
-        <!-- Native Android Call Blocker / Screening Service (Parent-Managed Blacklist & Whitelist) -->
-        <service
-            android:name=".control.SentinelCallScreeningService"
-            android:exported="true"
-            android:permission="android.permission.BIND_SCREENING_SERVICE">
-            <intent-filter>
-                <action android:name="android.telecom.CallScreeningService" />
-            </intent-filter>
-        </service>
-
-        <!-- Passive Notification Reader for Social Messages (WhatsApp/Insta/Snap/Discord) & Direct Reply -->
-        <service
-            android:name=".control.SentinelNotificationService"
-            android:exported="true"
-            android:label="AdminHub Messages"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
 
         <!-- Crash-Free Broadcast Receiver for Notification Stop / Sleep Buttons -->
         <receiver

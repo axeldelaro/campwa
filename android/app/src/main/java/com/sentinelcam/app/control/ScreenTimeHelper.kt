@@ -922,8 +922,6 @@ object ScreenTimeHelper {
             put("compulsionLabel", compulsionLabel)
         }
 
-        // Build Hour-by-Hour Visual Timeline linked with VisualTimelineManager captures!
-        val capturesByHour = VisualTimelineManager.countCapturesByHourToday(context)
         val timelineArr = JSONArray()
         for (h in 0 until 24) {
             val topAppsArr = JSONArray()
@@ -944,7 +942,7 @@ object ScreenTimeHelper {
                     put("unlocks", unlocksByHour[h])
                     put("isNight", h >= 22 || h < 6)
                     put("isSchoolHour", h in 8..11 || h in 14..16)
-                    put("captureCount", capturesByHour[h])
+                    put("captureCount", 0)
                     put("topApps", topAppsArr)
                 }
             )

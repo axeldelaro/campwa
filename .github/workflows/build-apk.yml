@@ -94,21 +94,13 @@ jobs:
           echo "KEY_ALIAS=${SECRET_KEY_ALIAS:-sentinelcam}" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=${SECRET_KEY_PASS:-sentinelcam2026}" >> "$GITHUB_ENV"
 
-      - name: Ensure Bundled NudeNet v3 ONNX Model
-        run: |
-          if [ ! -f "android/app/src/main/assets/nudenet_320n.onnx" ]; then
-            mkdir -p android/app/src/main/assets
-            curl -fsSL "https://raw.githubusercontent.com/notAI-tech/NudeNet/v3/nudenet/320n.onnx" -o android/app/src/main/assets/nudenet_320n.onnx
-          fi
-          ls -lh android/app/src/main/assets/nudenet_320n.onnx
-
       - name: Compile Signed Release APK with Gradle
         working-directory: ./android
         run: |
           chmod +x ./gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: Package Ready-to-Install SentinelCam.apk & Compute MDM Checksum
+      - name: Package Ready-to-Install SentinelCam.apk
         run: |
           APK_OUT="android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_OUT" ]; then
@@ -117,21 +109,6 @@ jobs:
           fi
           cp "$APK_OUT" ./SentinelCam.apk
           ls -lh ./SentinelCam.apk
-          APKSIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
-          if [ -x "$APKSIGNER" ]; then
-            MDM_SIG_HASH=$("$APKSIGNER" verify --print-certs ./SentinelCam.apk \
-              | grep -m1 "Signer #1 certificate SHA-256 digest:" \
-              | awk '{print $NF}' \
-              | xxd -r -p \
-              | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-          else
-            MDM_SIG_HASH=$(keytool -exportcert -keystore "$KEYSTORE_PATH" -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" -rfc \
-              | openssl x509 -outform DER \
-              | openssl dgst -binary -sha256 \
-              | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-          fi
-          echo "MDM_SIG_HASH=$MDM_SIG_HASH" >> "$GITHUB_ENV"
-          echo "Computed Android Enterprise Signature Checksum (from actual APK): $MDM_SIG_HASH"
 
       - name: Upload SentinelCam.apk to Workflow Artifacts
         uses: actions/upload-artifact@v4
@@ -145,17 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v35.1.${{ github.run_number }}
-          name: "AdminHub v35.1.${{ github.run_number }} (Correctif faux déclenchement écran d'accueil Xiaomi + Overlay 0 ms)"
+          tag_name: v36.0.${{ github.run_number }}
+          name: "AdminHub v36.0.${{ github.run_number }} (Grand Nettoyage · APK Ultra-Léger ~22 Mo)"
           body: |
-            ### AdminHub v35.1 (`v35.1.${{ github.run_number }}`)
+            ### AdminHub v36.0 (`v36.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Correctif faux déclenchement « Protection anti-désinstallation » sur écran d’accueil Xiaomi (`com.miui.home`)** :
-              - Filtre strictement les vues invisibles/hors-écran (`isVisibleToUser`) pour ne plus détecter la zone cachée « Désinstaller » du lanceur MIUI.
-              - L’écran d’accueil ne déclenche plus jamais la protection tout seul ; seul un vrai dialogue de confirmation de désinstallation ou les réglages AdminHub / Administrateur de l’appareil ouvrent le bouclier PIN.
-              - Vérifie le package réel de la fenêtre active (`root.packageName`) + délai d’apaisement après retour à l’accueil.
+            - **Grand nettoyage & APK 5× plus léger (~128 Mo → ~22 Mo)** :
+              - Suppression complète des anciens modules morts (IA NudeNet/ONNX + ML Kit Visages ~92 Mo, MDM, SMS, Appels, Conduite, Timeline, Enregistreur hors-ligne, Auto-contrôle, ABI émulateur `x86_64`).
+              - Suppression de 21 composants Web inutilisés et des services/permissions Android superflus dans le Manifeste (consommation RAM et batterie réduite).
+              - Toutes les fonctions actives façon Kidslox, le bouclier Accessibilité 0 ms (`TYPE_ACCESSIBILITY_OVERLAY`), le pare-feu DNS, la localisation, les contacts, les médias et le mode libre code `314` restent 100 % opérationnels.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

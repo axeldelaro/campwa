@@ -1228,8 +1228,7 @@ class SelfControlStore(context: Context) {
     }
 
     fun toJson(
-        vpnActive: Boolean,
-        geoSnapshot: GeoUnlockVerifier.GeoStatusSnapshot?
+        vpnActive: Boolean
     ): JSONObject {
         val now = System.currentTimeMillis()
         val canWeaken = canWeakenRulesNow(now)
@@ -1319,24 +1318,6 @@ class SelfControlStore(context: Context) {
             put("hasQrSecret", qrSecretHash.isNotEmpty())
             put("partnerAlertTopic", partnerAlertTopic)
             put("clockTamperDetected", clockTamperDetected)
-
-            // Live Geo-Unlock presence snapshot
-            if (geoSnapshot != null) {
-                put("geoStatus", JSONObject().apply {
-                    put("hasFix", geoSnapshot.hasFix)
-                    put("currentLat", geoSnapshot.currentLat)
-                    put("currentLng", geoSnapshot.currentLng)
-                    put("accuracyM", geoSnapshot.accuracyM)
-                    put("distanceM", geoSnapshot.distanceM)
-                    put("insideZone", geoSnapshot.insideZone)
-                    put("dwellSeconds", geoSnapshot.dwellSeconds)
-                    put("requiredDwellSec", unlockDwellSec)
-                    put("mockDetected", geoSnapshot.mockDetected)
-                    put("mockReason", geoSnapshot.mockReason)
-                    put("provider", geoSnapshot.provider)
-                    put("updatedAt", geoSnapshot.updatedAt)
-                })
-            }
 
             // DNS/VPN Firewall
             put("dnsVpnEnabled", dnsVpnEnabled)

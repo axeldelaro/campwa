@@ -7,10 +7,7 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import com.sentinelcam.app.selfcontrol.HabitSensorMonitor
-import com.sentinelcam.app.selfcontrol.MindfulFrictionActivity
 import com.sentinelcam.app.selfcontrol.SelfControlStore
-import com.sentinelcam.app.selfcontrol.WindDownVeilOverlay
 import com.sentinelcam.app.storage.PortalPreferences
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -37,9 +34,6 @@ class AppLockMonitor(
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val handler = Handler(Looper.getMainLooper())
     private val scStore = SelfControlStore(appContext)
-    private val habitSensors = HabitSensorMonitor(appContext) {
-        handler.post { evaluateNow() }
-    }
 
     @Volatile
     private var started = false
@@ -87,8 +81,6 @@ class AppLockMonitor(
                     lastObservedFgPkg = null
                     activeSessionPkg = null
                     activeSessionStartMs = 0L
-                    habitSensors.syncSensors(screenInteractive = false)
-                    WindDownVeilOverlay.hide()
                     AccessibilityPinShieldOverlay.hide()
                     ScreenTimeHelper.notifyScreenOff()
                     handler.removeCallbacks(pollRunnable)
@@ -97,7 +89,6 @@ class AppLockMonitor(
 
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenInteractive = true
-                    habitSensors.syncSensors(screenInteractive = true)
                     refreshSchedule()
                 }
             }
@@ -114,10 +105,8 @@ class AppLockMonitor(
         if (!started || !screenInteractive) return
 
         val now = System.currentTimeMillis()
-        // #31 Read-Only Screen Freeze overlay sync & v28 Wind-Down Sleep Veil sync
+        // #31 Read-Only Screen Freeze overlay sync
         ReadOnlyScreenOverlay.syncWithUntilMs(appContext, prefs.readOnlyUntilMs)
-        WindDownVeilOverlay.sync(appContext, scStore.selfControlEnabled && scStore.isWindDownWindowNow(now))
-        habitSensors.syncSensors(screenInteractive = true)
 
         val lostEnabled = prefs.lostModeEnabled
         val mandatoryPending = prefs.isMandatoryMessagePending()
@@ -146,7 +135,6 @@ class AppLockMonitor(
         val rules = prefs.getActiveAppLockRules(now)
         val quotas = prefs.getAppQuotas()
         val groupQuotas = prefs.getAppGroupQuotas()
-        val drivingActive = DrivingSafetyController.isActive && DrivingSafetyController.isSuspendAppsEnabled(appContext)
         val a11yActive = SentinelAccessibilityService.isActiveNow()
 
         // v28 Self-Control Geo-Vault rules
@@ -174,7 +162,7 @@ class AppLockMonitor(
         if (!lostEnabled && !mandatoryPending &&
             pausedUntil == 0L && !curfewConfigured && !hasEnabledSchedules &&
             schoolUntil == 0L && reelsCooldownUntil == 0L && globalCapMin == 0 && blockedCats.isEmpty() &&
-            rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !drivingActive && !scHasAnyWork
+            rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !scHasAnyWork
         ) {
             return // 0% CPU idle
         }
@@ -348,15 +336,6 @@ class AppLockMonitor(
                         nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, remMs)
                     }
                 }
-
-                // K. Conscious Friction Pause Screen (Breathing 15-60s before tempting app opens)
-                if (scFrictionPkgs.contains(fgPkg) &&
-                    fgPkg != lastObservedFgPkg &&
-                    !scStore.hasActiveFrictionPass(fgPkg, now)
-                ) {
-                    launchFrictionPause(fgPkg, fgLabel, scStore.frictionDelaySec)
-                    break
-                }
             }
 
             // 2. Global Pause (Kidslox Locked Mode)
@@ -467,18 +446,6 @@ class AppLockMonitor(
                     pkg = hit.packageName,
                     appName = hit.appName,
                     untilMs = hit.blockedUntilMs
-                )
-                break
-            }
-
-            // 7. Driving Safety Mode fallback
-            if (drivingActive && DrivingSafetyController.isPackageBlockedByDriving(appContext, fgPkg)) {
-                val thr = DrivingSafetyController.getThresholdKmh(appContext)
-                launchShield(
-                    mode = AppBlockActivity.MODE_APP_LOCK,
-                    pkg = fgPkg,
-                    appName = "Mode Trajet (> $thr km/h)",
-                    untilMs = now + 60_000L
                 )
                 break
             }
@@ -619,8 +586,6 @@ class AppLockMonitor(
             prefs.getAppQuotas().isNotEmpty() ||
             prefs.getAppGroupQuotas().isNotEmpty() ||
             scStore.selfControlEnabled
-        habitSensors.syncSensors(screenInteractive = true)
-        WindDownVeilOverlay.sync(appContext, scStore.selfControlEnabled && scStore.isWindDownWindowNow(now))
         if (hasWork) {
             handler.post(pollRunnable)
         }
@@ -631,8 +596,7 @@ class AppLockMonitor(
         handler.removeCallbacks(pollRunnable)
         handler.removeCallbacks(quotaDeadlineRunnable)
         ReadOnlyScreenOverlay.hide()
-        WindDownVeilOverlay.hide()
-        habitSensors.destroy()
+        AccessibilityPinShieldOverlay.hide()
         if (a11yListenerRegistered) {
             SentinelAccessibilityService.removeWindowListener(a11yWindowListener)
             a11yListenerRegistered = false
@@ -662,26 +626,6 @@ class AppLockMonitor(
         if (now - prev < 60_000L) return
         lastAttemptLogByPkg[key] = now
         scStore.recordReclaimedAction(pkg, reason, estimatedSavedMin = 8)
-    }
-
-    private fun launchFrictionPause(pkg: String, appName: String, delaySec: Int) {
-        val now = System.currentTimeMillis()
-        if (now - lastFrictionLaunchMs < 2_500L) return
-        lastFrictionLaunchMs = now
-        try {
-            val intent = Intent(appContext, MindfulFrictionActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP
-                )
-                putExtra(MindfulFrictionActivity.EXTRA_PACKAGE, pkg)
-                putExtra(MindfulFrictionActivity.EXTRA_APP_NAME, appName)
-                putExtra(MindfulFrictionActivity.EXTRA_DELAY_SEC, delaySec)
-            }
-            appContext.startActivity(intent)
-        } catch (_: Throwable) {
-        }
     }
 
     private fun launchShield(mode: String, pkg: String, appName: String, untilMs: Long) {

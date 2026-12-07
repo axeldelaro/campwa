@@ -16,7 +16,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.sentinelcam.app.receiver.KeepAliveReceiver
 import com.sentinelcam.app.selfcontrol.SelfControlStore
-import com.sentinelcam.app.selfcontrol.WindDownVeilOverlay
 import com.sentinelcam.app.service.CameraForegroundService
 import com.sentinelcam.app.storage.PortalPreferences
 import com.sentinelcam.app.vpn.SentinelDnsVpnService
@@ -74,7 +73,6 @@ class SentinelAccessibilityService : AccessibilityService() {
             if (sc.dnsVpnEnabled) {
                 SentinelDnsVpnService.ensureRunningIfEnabled(applicationContext)
             }
-            WindDownVeilOverlay.sync(applicationContext, sc.isWindDownWindowNow())
         } catch (_: Throwable) {
         }
     }
