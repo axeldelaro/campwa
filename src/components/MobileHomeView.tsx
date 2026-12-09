@@ -404,33 +404,49 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           </div>
         )}
 
-        {/* Kidslox Quick Time Rewards */}
+        {/* Kidslox Quick Time Rewards (when daily cap active) or 1-tap shortcut */}
         <div className="border-t border-gray-100 pt-3 dark:border-white/[0.06]">
-          <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-gray-600 dark:text-gray-300">
-            <Gift className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-            <span>Récompenses & ajustement rapide</span>
-          </div>
-          <div className="grid grid-cols-4 gap-1.5">
-            {[
-              { delta: -15, label: '-15m', neg: true },
-              { delta: 15, label: '+15m', neg: false },
-              { delta: 30, label: '+30m', neg: false },
-              { delta: 60, label: '+1h', neg: false },
-            ].map((r) => (
-              <button
-                key={r.delta}
-                type="button"
-                onClick={() => void onUpdateAdvanced({ globalDailyBonusDelta: r.delta })}
-                className={`sc-tabular rounded-xl border py-2 text-xs font-semibold transition ${
-                  r.neg
-                    ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
-                    : 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-300'
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
+          {globalDailyLimit > 0 ? (
+            <>
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-gray-600 dark:text-gray-300">
+                <Gift className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                <span>Récompenses & ajustement rapide</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { delta: -15, label: '-15m', neg: true },
+                  { delta: 15, label: '+15m', neg: false },
+                  { delta: 30, label: '+30m', neg: false },
+                  { delta: 60, label: '+1h', neg: false },
+                ].map((r) => (
+                  <button
+                    key={r.delta}
+                    type="button"
+                    onClick={() => void onUpdateAdvanced({ globalDailyBonusDelta: r.delta })}
+                    className={`sc-tabular rounded-xl border py-2 text-xs font-semibold transition ${
+                      r.neg
+                        ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
+                        : 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-300'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('time')}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Gift className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                <span>Aucune limite quotidienne définie</span>
+              </span>
+              <span className="font-semibold text-blue-600 dark:text-blue-400">Configurer →</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -484,7 +500,11 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                 : 'border-gray-200 bg-white text-gray-800 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.03] dark:text-gray-100'
             }`}
           >
-            <BellRing className="h-4 w-4 shrink-0 text-gray-500 dark:text-gray-400" />
+            <BellRing
+              className={`h-4 w-4 shrink-0 ${
+                telemetry?.ringingActive ? 'text-white' : 'text-gray-500 dark:text-gray-400'
+              }`}
+            />
             <div className="min-w-0">
               <div className="truncate">
                 {telemetry?.ringingActive ? 'Arrêter sonnerie' : 'Faire sonner'}

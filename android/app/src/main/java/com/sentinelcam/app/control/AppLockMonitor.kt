@@ -577,6 +577,7 @@ class AppLockMonitor(
             prefs.surgicalSettingsPinEnabled ||
             prefs.screenPausedUntilMs > now ||
             prefs.curfewEnabled ||
+            prefs.getKidsloxSchedules().any { it.enabled } ||
             prefs.schoolModeUntilMs > now ||
             prefs.reelsCooldownUntilMs > now ||
             prefs.globalDailyLimitMinutes > 0 ||
@@ -639,7 +640,6 @@ class AppLockMonitor(
         // schedules, daily limits and pause work 100% reliably on every phone!
         val useOverlayPrimary = SentinelAccessibilityService.isActiveNow() &&
             mode != AppBlockActivity.MODE_LOST &&
-            mode != AppBlockActivity.MODE_MANDATORY_MSG &&
             !mode.startsWith("geo_") &&
             mode != AppBlockActivity.MODE_MORNING_STEPS &&
             mode != AppBlockActivity.MODE_BED_NIGHT &&
@@ -651,7 +651,9 @@ class AppLockMonitor(
         if (useOverlayPrimary) {
             val shown = AccessibilityPinShieldOverlay.show(appContext, mode, pkg, appName, untilMs)
             if (shown) {
-                SentinelAccessibilityService.requestPressHome()
+                if (mode != AppBlockActivity.MODE_MANDATORY_MSG) {
+                    SentinelAccessibilityService.requestPressHome()
+                }
                 return
             }
         }

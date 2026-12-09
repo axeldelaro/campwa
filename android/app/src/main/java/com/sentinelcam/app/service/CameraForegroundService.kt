@@ -942,8 +942,6 @@ class CameraForegroundService : Service() {
         } else {
             loc
         }
-        val contacts = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) ==
-            PackageManager.PERMISSION_GRANTED
         val gallery = GalleryHelper.hasGalleryPermission(ctx)
         val storageManage = GalleryHelper.hasStorageManagePermission(ctx)
         val usageAccess = ScreenTimeHelper.hasUsageAccess(ctx)
@@ -961,7 +959,7 @@ class CameraForegroundService : Service() {
             put("microphone", mic)
             put("location", loc)
             put("backgroundLocation", bgLoc)
-            put("contacts", contacts)
+            put("contacts", false)
             put("readSms", false)
             put("sendSms", false)
             put("callLog", false)
@@ -1165,7 +1163,7 @@ class CameraForegroundService : Service() {
                     prefs.globalAllowLocation = true
                     prefs.globalAllowLocationHistory = true
                     prefs.globalAllowGallery = true
-                    prefs.globalAllowContacts = true
+                    prefs.globalAllowContacts = false
                     prefs.globalAllowSmsRelay = false
                     prefs.globalAllowDeviceInfo = true
                     prefs.globalAllowIntercom = true
@@ -1314,37 +1312,18 @@ class CameraForegroundService : Service() {
 
                 "CMD_GET_CONTACTS" -> {
                     val reqId = msg.optString("requestId", "")
-                    val query = msg.optString("query", "")
-                    if (!grant.allowContacts) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_CONTACTS")
-                                put("requestId", reqId)
-                                put("contacts", org.json.JSONArray())
-                                put("totalCount", 0)
-                                put("error", "Le propriétaire n’a pas autorisé le partage de ses contacts.")
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val res = DeviceDataHelper.readContacts(applicationContext, query, 200)
-                            signalingEngine?.send(
-                                channelId = channelId,
-                                payload = JSONObject().apply {
-                                    put("type", "DATA_CONTACTS")
-                                    put("requestId", reqId)
-                                    put("contacts", res.contactsArray)
-                                    put("totalCount", res.totalMatched)
-                                    if (res.error != null) put("error", res.error)
-                                    put("ts", System.currentTimeMillis())
-                                },
-                                mode = "sess"
-                            )
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_CONTACTS")
+                            put("requestId", reqId)
+                            put("contacts", org.json.JSONArray())
+                            put("totalCount", 0)
+                            put("error", "Module Contacts retiré.")
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_GET_LOCATION" -> {
@@ -2599,11 +2578,13 @@ class CameraForegroundService : Service() {
                                 prefs.screenPausedUntilMs = 0L
                                 prefs.readOnlyUntilMs = 0L
                                 com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, 0L)
+                                com.sentinelcam.app.control.AccessibilityPinShieldOverlay.hide()
                             }
                             "parent" -> {
                                 prefs.screenPausedUntilMs = 0L
                                 prefs.readOnlyUntilMs = 0L
                                 com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, 0L)
+                                com.sentinelcam.app.control.AccessibilityPinShieldOverlay.hide()
                                 val freeMin = msg.optInt("parentFreeMinutes", 60).coerceIn(5, 1440)
                                 prefs.setTimedFreeMode(freeMin, now)
                             }
@@ -2694,6 +2675,7 @@ class CameraForegroundService : Service() {
                         }
                         if (msg.optBoolean("clearMandatoryMessage", false)) {
                             prefs.acknowledgeMandatoryMessage()
+                            com.sentinelcam.app.control.AccessibilityPinShieldOverlay.hide()
                         } else if (msg.has("mandatoryMessageText")) {
                             val txt = msg.optString("mandatoryMessageText", "").trim()
                             if (txt.isNotEmpty()) {
@@ -2750,14 +2732,14 @@ class CameraForegroundService : Service() {
                             sc.setFeedKillerTargets(set)
                         }
                         var customFeedback: String? = null
-                        if (dnsTouched) {
+                        if (dnsTouched || deviceMode.isNotEmpty() || msg.has("schedules") || msg.has("blockedAppCategories")) {
                             if (sc.dnsVpnEnabled) {
                                 if (com.sentinelcam.app.vpn.SentinelDnsVpnService.hasVpnConsent(applicationContext)) {
                                     com.sentinelcam.app.vpn.SentinelDnsVpnService.reloadRules(applicationContext)
-                                } else {
+                                } else if (dnsTouched) {
                                     customFeedback = "Pare-feu DNS enregistré — appuyez 1 fois sur « Filtre DNS » dans AdminHub sur l’appareil géré."
                                 }
-                            } else {
+                            } else if (dnsTouched) {
                                 com.sentinelcam.app.vpn.SentinelDnsVpnService.stopService(applicationContext)
                             }
                         }

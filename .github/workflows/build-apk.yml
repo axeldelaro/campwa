@@ -122,17 +122,18 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v36.0.${{ github.run_number }}
-          name: "AdminHub v36.0.${{ github.run_number }} (Grand Nettoyage · APK Ultra-Léger ~22 Mo)"
+          tag_name: v36.1.${{ github.run_number }}
+          name: "AdminHub v36.1.${{ github.run_number }} (Contacts retirés + Audit complet Xiaomi/Overlay)"
           body: |
-            ### AdminHub v36.0 (`v36.0.${{ github.run_number }}`)
+            ### AdminHub v36.1 (`v36.1.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
+            Téléchargez et installez **`SentinelCam.apk`** (~22 Mo · Android 8.0 à Android 15+).
 
-            - **Grand nettoyage & APK 5× plus léger (~128 Mo → ~22 Mo)** :
-              - Suppression complète des anciens modules morts (IA NudeNet/ONNX + ML Kit Visages ~92 Mo, MDM, SMS, Appels, Conduite, Timeline, Enregistreur hors-ligne, Auto-contrôle, ABI émulateur `x86_64`).
-              - Suppression de 21 composants Web inutilisés et des services/permissions Android superflus dans le Manifeste (consommation RAM et batterie réduite).
-              - Toutes les fonctions actives façon Kidslox, le bouclier Accessibilité 0 ms (`TYPE_ACCESSIBILITY_OVERLAY`), le pare-feu DNS, la localisation, les contacts, les médias et le mode libre code `314` restent 100 % opérationnels.
+            - **Suppression complète des Contacts** : onglet Contacts retiré de la console Web (`Plus` : Position · Médias · Sécurité), permission `READ_CONTACTS` retirée du Manifeste Android et de l’application.
+            - **Audit complet & correctifs** :
+              - **Image / Message imposé & Message obligatoire** passent désormais directement par le bouclier natif `TYPE_ACCESSIBILITY_OVERLAY` (100 % fiable sur Xiaomi MIUI/HyperOS).
+              - **Plannings horaires & Quarantaine nouvelles applis** : réveil immédiat d’`AppLockMonitor` et synchronisation instantanée du pare-feu DNS lors des changements de mode (`Verrouillé` / `Enfant` / `Parent`).
+              - Finitions UI : contraste icône Sonnerie, spinner Photos et raccourci limite quotidienne sur l’accueil.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

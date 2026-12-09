@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   Battery,
   BatteryCharging,
-  BookUser,
   Camera,
   CameraOff,
   CheckCircle2,
@@ -61,11 +60,9 @@ import type {
   GalleryPhotoItem,
   MediaSourceMode,
   PortalOperationalState,
-  SharedContactItem,
   SharedLocationData,
   SnapshotItem,
 } from '../types/sentinel';
-import { ContactsTab } from './ContactsTab';
 import { DnsFirewallCard } from './DnsFirewallCard';
 import { GalleryTab } from './GalleryTab';
 import { KidsloxAppsTab } from './KidsloxAppsTab';
@@ -81,7 +78,7 @@ interface ControlStationViewProps {
 }
 
 type ViewerTab = 'home' | 'time' | 'apps' | 'web' | 'more';
-type MoreSubTab = 'location' | 'contacts' | 'media' | 'security';
+type MoreSubTab = 'location' | 'media' | 'security';
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
 
@@ -130,11 +127,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [pairingActiveCode, setPairingActiveCode] = useState<string | null>(null);
   const [pairingStatus, setPairingStatus] = useState<string | null>(null);
   const pairingSessionRef = useRef<ParentPairingSession | null>(null);
-
-  // Contacts Directory State (read-only list, no SMS)
-  const [contacts, setContacts] = useState<SharedContactItem[]>([]);
-  const [contactsLoading, setContactsLoading] = useState(false);
-  const [contactsError, setContactsError] = useState<string | null>(null);
 
   // Photo Gallery + Quarantine Vault
   const [galleryItems, setGalleryItems] = useState<GalleryPhotoItem[]>([]);
@@ -233,7 +225,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             allowAudio: t.allowAudio ?? prev?.allowAudio ?? true,
             allowSwitchCamera: t.allowSwitchCamera ?? prev?.allowSwitchCamera ?? true,
             allowScreenShare: t.allowScreenShare ?? prev?.allowScreenShare ?? false,
-            allowContacts: t.allowContacts ?? prev?.allowContacts ?? false,
+            allowContacts: false,
             allowLocation: t.allowLocation ?? prev?.allowLocation ?? false,
             allowDeviceInfo: t.allowDeviceInfo ?? prev?.allowDeviceInfo ?? true,
             allowIntercom: t.allowIntercom ?? prev?.allowIntercom ?? true,
@@ -277,15 +269,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         }
       },
       onStatsUpdate: () => {},
-      onContactsData: (data) => {
-        setContactsLoading(false);
-        if (data.error) {
-          setContactsError(data.error);
-        } else {
-          setContactsError(null);
-          setContacts(data.contacts || []);
-        }
-      },
       onLocationData: (data) => {
         setLocationLoading(false);
         if (data.error || !data.location) {
@@ -435,8 +418,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setViewerTab('home');
     setMoreSubTab('location');
     setMediaSubTab('photos');
-    setContacts([]);
-    setContactsError(null);
     setGalleryItems([]);
     setQuarantineItems([]);
     setGalleryCanManageFiles(true);
@@ -628,13 +609,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     window.setTimeout(() => setLocationLoading(false), 9000);
   };
 
-  const handleFetchContacts = async (query = '') => {
-    setContactsLoading(true);
-    setContactsError(null);
-    await controllerRef.current?.requestContacts(query);
-    window.setTimeout(() => setContactsLoading(false), 8000);
-  };
-
   const handleFetchGallery = async (page = 0, album = galleryAlbum) => {
     setGalleryAlbum(album);
     setGalleryLoading(true);
@@ -744,8 +718,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setMoreSubTab(sub);
     if (sub === 'location' && !locationData && canViewLocation && !locationLoading) {
       void handlePingLocation();
-    } else if (sub === 'contacts' && contacts.length === 0 && !contactsLoading) {
-      void handleFetchContacts('');
     } else if (
       sub === 'media' &&
       mediaSubTab === 'photos' &&
@@ -818,8 +790,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       void handleFetchScreenTime();
     } else if (moreSubTab === 'location') {
       void handlePingLocation();
-    } else if (moreSubTab === 'contacts') {
-      void handleFetchContacts('');
     } else if (moreSubTab === 'media' && mediaSubTab === 'photos') {
       void handleFetchGallery(0, galleryAlbum);
     } else {
@@ -883,7 +853,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             >
               <RefreshCw
                 className={`h-4 w-4 ${
-                  screenTimeLoading || locationLoading || contactsLoading ? 'animate-spin' : ''
+                  screenTimeLoading || locationLoading || galleryLoading ? 'animate-spin' : ''
                 }`}
               />
             </button>
@@ -1125,13 +1095,12 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 5: PLUS (POSITION | CONTACTS | MÉDIAS | SÉCURITÉ & ACCESSIBILITÉ) */}
+          {/* TAB 5: PLUS (POSITION | MÉDIAS | SÉCURITÉ & ACCESSIBILITÉ) */}
           {viewerTab === 'more' && (
             <div className="space-y-4">
-              <div className="sc-segment grid-cols-4">
+              <div className="sc-segment grid-cols-3">
                 {[
                   { id: 'location' as const, label: 'Position', Icon: MapPin },
-                  { id: 'contacts' as const, label: 'Contacts', Icon: BookUser },
                   { id: 'media' as const, label: 'Médias', Icon: Camera },
                   { id: 'security' as const, label: 'Sécurité', Icon: ShieldCheck },
                 ].map(({ id, label, Icon }) => (
@@ -1139,7 +1108,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                     key={id}
                     type="button"
                     onClick={() => openMoreSubTab(id)}
-                    className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-semibold transition sm:text-xs ${
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
                       moreSubTab === id
                         ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
                         : 'text-gray-600 dark:text-gray-300'
@@ -1158,15 +1127,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   error={locationError}
                   canViewLocation={canViewLocation}
                   onPingLocation={handlePingLocation}
-                />
-              )}
-
-              {moreSubTab === 'contacts' && (
-                <ContactsTab
-                  contacts={contacts}
-                  loading={contactsLoading}
-                  error={contactsError}
-                  onRefresh={handleFetchContacts}
                 />
               )}
 

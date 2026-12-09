@@ -74,6 +74,7 @@ object AccessibilityPinShieldOverlay {
 
             val stillBlocked = when (activeMode) {
                 AppBlockActivity.MODE_BYPASS -> prefs.settingsUnlockUntilMs <= now
+                AppBlockActivity.MODE_MANDATORY_MSG -> prefs.isMandatoryMessagePending()
                 AppBlockActivity.MODE_PAUSE -> {
                     activeUntilMs = prefs.screenPausedUntilMs
                     activeUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
@@ -215,12 +216,13 @@ object AccessibilityPinShieldOverlay {
         wrongAttempts = 0
 
         val isBypassMode = mode == AppBlockActivity.MODE_BYPASS
+        val isMandatoryMode = mode == AppBlockActivity.MODE_MANDATORY_MSG
         val hasPin = prefs.hasAdminPin()
 
         val root = object : FrameLayout(uiCtx) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    goHomeAndHide()
+                    if (!isMandatoryMode) goHomeAndHide()
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -255,6 +257,13 @@ object AccessibilityPinShieldOverlay {
         }
 
         val (badgeText, badgeColor, titleText, subtitleText, showCountdown) = when (mode) {
+            AppBlockActivity.MODE_MANDATORY_MSG -> ShieldCopy(
+                badge = "MESSAGE DE L’ADMINISTRATEUR",
+                color = "#0284C7",
+                title = "Message important à lire",
+                subtitle = prefs.mandatoryMessageText.ifBlank { "L’administrateur vous a envoyé un message important." },
+                showTimer = false
+            )
             AppBlockActivity.MODE_BYPASS -> ShieldCopy(
                 badge = "PROTECTION ADMINISTRATEUR",
                 color = "#D97706",
@@ -357,30 +366,62 @@ object AccessibilityPinShieldOverlay {
         countdownTv = timerView
         card.addView(timerView)
 
-        // Primary Exit Button: always returns straight to Home screen!
-        val homeBtn = Button(uiCtx).apply {
-            text = "Retour à l’accueil"
-            isAllCaps = false
-            textSize = 14f
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2563EB"))
-                cornerRadius = dp(12).toFloat()
+        // Primary Action Button: Ack for Mandatory Message, or Return to Home for Locks!
+        if (isMandatoryMode) {
+            val ackBtn = Button(uiCtx).apply {
+                text = "J’ai lu et compris ✓"
+                isAllCaps = false
+                textSize = 15f
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#10B981"))
+                    cornerRadius = dp(12).toFloat()
+                }
+                setPadding(dp(18), dp(13), dp(18), dp(13))
+                setOnClickListener {
+                    prefs.acknowledgeMandatoryMessage()
+                    prefs.appendSecurityEvent(
+                        kind = "admin",
+                        title = "Message administrateur lu et validé",
+                        detail = "Lecture confirmée : « ${prefs.mandatoryMessageText.take(90)} »"
+                    )
+                    CameraForegroundService.notifySecurityEventExternal()
+                    hide()
+                }
             }
-            setPadding(dp(18), dp(12), dp(18), dp(12))
-            setOnClickListener { goHomeAndHide() }
-        }
-        card.addView(
-            homeBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+            card.addView(
+                ackBtn,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             )
-        )
+        } else {
+            val homeBtn = Button(uiCtx).apply {
+                text = "Retour à l’accueil"
+                isAllCaps = false
+                textSize = 14f
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#2563EB"))
+                    cornerRadius = dp(12).toFloat()
+                }
+                setPadding(dp(18), dp(12), dp(18), dp(12))
+                setOnClickListener { goHomeAndHide() }
+            }
+            card.addView(
+                homeBtn,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
 
-        // "+15 min" button for child app/time blocks (not on Settings anti-tamper)
-        if (!isBypassMode) {
+        // "+15 min" button for child app/time blocks (not on Settings anti-tamper or Mandatory Message)
+        if (!isBypassMode && !isMandatoryMode) {
             val reqBtn = Button(uiCtx).apply {
                 text = "Demander +15 min à l’administrateur"
                 isAllCaps = false
@@ -419,7 +460,7 @@ object AccessibilityPinShieldOverlay {
         }
 
         // Tactile Built-in PIN Keypad (works 100% without soft keyboard focus bugs on MIUI/OneUI!)
-        if (hasPin) {
+        if (hasPin && !isMandatoryMode) {
             val pinSection = LinearLayout(uiCtx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL

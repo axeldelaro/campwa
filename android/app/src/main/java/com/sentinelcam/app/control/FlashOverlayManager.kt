@@ -45,7 +45,21 @@ object FlashOverlayManager {
     private var hardWatchdogRunnable: Runnable? = null
 
     fun canShowOverlay(context: Context): Boolean {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+        val hasA11yOverlay = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
+            SentinelAccessibilityService.getServiceContext() != null &&
+            SentinelAccessibilityService.getOverlayWindowManager() != null
+        return hasA11yOverlay || Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+    }
+
+    private fun resolveOverlayHost(appCtx: Context): Triple<Context, WindowManager, Boolean> {
+        val a11yCtx = SentinelAccessibilityService.getServiceContext()
+        val a11yWm = SentinelAccessibilityService.getOverlayWindowManager()
+        val useA11y = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 && a11yCtx != null && a11yWm != null
+        return if (useA11y) {
+            Triple(a11yCtx!!, a11yWm!!, true)
+        } else {
+            Triple(appCtx, appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager, false)
+        }
     }
 
     fun showTextMessage(
@@ -79,17 +93,17 @@ object FlashOverlayManager {
         val overlayErr = runOnMainBlocking {
             try {
                 dismissImmediateLocked()
-                val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                val density = appCtx.resources.displayMetrics.density
+                val (uiCtx, wm, useA11y) = resolveOverlayHost(appCtx)
+                val density = uiCtx.resources.displayMetrics.density
                 fun dp(v: Int): Int = (v * density).toInt()
 
-                val container = FrameLayout(appCtx).apply {
+                val container = FrameLayout(uiCtx).apply {
                     setBackgroundColor(Color.BLACK)
                     alpha = 1f
                     visibility = View.VISIBLE
                 }
 
-                val tv = TextView(appCtx).apply {
+                val tv = TextView(uiCtx).apply {
                     text = cleanMsg
                     setTextColor(Color.WHITE)
                     textSize = if (cleanMsg.length > 90) 21f else 28f
@@ -108,7 +122,7 @@ object FlashOverlayManager {
                     )
                 )
 
-                attachWithTripleFailsafe(wm, container, null, safeSec * 1000L)
+                attachWithTripleFailsafe(wm, container, null, safeSec * 1000L, useA11y)
                 null
             } catch (t: Throwable) {
                 dismissImmediateLocked()
@@ -180,17 +194,17 @@ object FlashOverlayManager {
         val overlayErr = runOnMainBlocking {
             try {
                 dismissImmediateLocked()
-                val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                val density = appCtx.resources.displayMetrics.density
+                val (uiCtx, wm, useA11y) = resolveOverlayHost(appCtx)
+                val density = uiCtx.resources.displayMetrics.density
                 fun dp(v: Int): Int = (v * density).toInt()
 
-                val root = FrameLayout(appCtx).apply {
+                val root = FrameLayout(uiCtx).apply {
                     setBackgroundColor(Color.BLACK)
                     alpha = 1f
                     visibility = View.VISIBLE
                 }
 
-                val iv = ImageView(appCtx).apply {
+                val iv = ImageView(uiCtx).apply {
                     setImageBitmap(decoded)
                     scaleType = ImageView.ScaleType.FIT_CENTER
                 }
@@ -203,12 +217,12 @@ object FlashOverlayManager {
                 )
 
                 if (cleanCaption.isNotEmpty()) {
-                    val captionBox = LinearLayout(appCtx).apply {
+                    val captionBox = LinearLayout(uiCtx).apply {
                         setBackgroundColor(Color.argb(190, 0, 0, 0))
                         setPadding(dp(20), dp(14), dp(20), dp(28))
                         gravity = Gravity.CENTER
                     }
-                    val tv = TextView(appCtx).apply {
+                    val tv = TextView(uiCtx).apply {
                         text = cleanCaption
                         setTextColor(Color.WHITE)
                         textSize = 18f
@@ -226,7 +240,7 @@ object FlashOverlayManager {
                     )
                 }
 
-                attachWithTripleFailsafe(wm, root, decoded, safeSec * 1000L)
+                attachWithTripleFailsafe(wm, root, decoded, safeSec * 1000L, useA11y)
                 null
             } catch (t: Throwable) {
                 try {
@@ -302,13 +316,13 @@ object FlashOverlayManager {
         wm: WindowManager,
         view: View,
         bitmap: Bitmap?,
-        durationMs: Long
+        durationMs: Long,
+        useA11y: Boolean = false
     ) {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
+        val type = when {
+            useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
         }
 
         @Suppress("DEPRECATION")

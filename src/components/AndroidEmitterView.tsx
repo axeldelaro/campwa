@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BatteryCharging,
-  BookUser,
   Camera,
   CheckCircle2,
   Clock,
@@ -447,14 +446,6 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           await SentinelNative.requestAllPermissions();
           return SentinelNative.completeOnboardingAndStart({ autoStartOnBoot: true });
         }),
-    });
-  }
-  if (!p.contacts) {
-    missingOsSteps.push({
-      key: 'contacts',
-      label: 'Répertoire Contacts',
-      icon: BookUser,
-      action: () => runAction(() => SentinelNative.requestContactsPermission()),
     });
   }
   if (!hasAccessibility) {

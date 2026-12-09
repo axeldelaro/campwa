@@ -536,19 +536,6 @@ export class SentinelWebRtcController {
     }
   }
 
-  public async requestContacts(query = ''): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_GET_CONTACTS',
-        requestId: randomHex(8),
-        query: query.trim(),
-        ts: Date.now(),
-      },
-      'sess'
-    );
-  }
-
   public async requestLocation(): Promise<void> {
     if (!this.signaling || !this.authenticated) return;
     await this.signaling.send(

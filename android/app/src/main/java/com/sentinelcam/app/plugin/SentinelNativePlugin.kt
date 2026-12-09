@@ -59,12 +59,6 @@ import org.json.JSONObject
             ]
         ),
         Permission(
-            alias = "contacts",
-            strings = [
-                Manifest.permission.READ_CONTACTS
-            ]
-        ),
-        Permission(
             alias = "location",
             strings = [
                 Manifest.permission.ACCESS_FINE_LOCATION,
@@ -88,12 +82,6 @@ import org.json.JSONObject
             strings = [
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
-            ]
-        ),
-        Permission(
-            alias = "activityRecognition",
-            strings = [
-                "android.permission.ACTIVITY_RECOGNITION"
             ]
         )
     ]
@@ -150,27 +138,6 @@ class SentinelNativePlugin : Plugin() {
     @PermissionCallback
     fun permissionsCallback(call: PluginCall) {
         call.resolve(buildPermissionStatusObject())
-    }
-
-    @PluginMethod
-    fun requestContactsPermission(call: PluginCall) {
-        try {
-            grantTemporarySettingsGrace(90_000L)
-            requestPermissionForAlias("contacts", call, "contactsPermissionCallback")
-        } catch (_: Throwable) {
-            call.resolve(buildPortalStateObject())
-        }
-    }
-
-    @PermissionCallback
-    fun contactsPermissionCallback(call: PluginCall) {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_CONTACTS
-        ) == PackageManager.PERMISSION_GRANTED
-        prefs.globalAllowContacts = granted
-        CameraForegroundService.syncAccessChannels(context)
-        call.resolve(buildPortalStateObject())
     }
 
     @PluginMethod
@@ -1481,11 +1448,6 @@ class SentinelNativePlugin : Plugin() {
             true
         }
 
-        val contactsGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_CONTACTS
-        ) == PackageManager.PERMISSION_GRANTED
-
         val locationGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION
@@ -1512,7 +1474,7 @@ class SentinelNativePlugin : Plugin() {
             put("microphone", micGranted)
             put("notifications", notifGranted)
             put("batteryOptimizationIgnored", batteryIgnored)
-            put("contacts", contactsGranted)
+            put("contacts", false)
             put("location", locationGranted)
             put("backgroundLocation", bgLocationGranted)
             put("sms", false)

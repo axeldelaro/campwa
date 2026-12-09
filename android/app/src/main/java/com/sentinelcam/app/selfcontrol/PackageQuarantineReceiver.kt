@@ -33,13 +33,14 @@ class PackageQuarantineReceiver : BroadcastReceiver() {
                 val appLabel = com.sentinelcam.app.control.ScreenTimeHelper.resolveAppName(context.packageManager, pkg)
                 val quarantined = prefs.parentQuarantineNewApps
                 if (quarantined) {
-                    // Auto-lock newly installed app for 1 year until Parent explicitly approves/unblocks it!
+                    // Auto-lock newly installed app for 1 year until Admin explicitly approves/unblocks it!
                     prefs.setAppLockRule(pkg, appLabel, System.currentTimeMillis() + 365L * 86_400_000L)
+                    CameraForegroundService.syncAccessChannels(context)
                 }
                 prefs.appendSecurityEvent(
                     kind = "admin",
                     title = if (quarantined) "Nouvelle app bloquée automatiquement : $appLabel" else "Nouvelle application installée : $appLabel",
-                    detail = if (quarantined) "Quarantaine parentale active ($pkg) — approuvez ou débloquez depuis l’Espace Parent." else "Package installé : $pkg"
+                    detail = if (quarantined) "Quarantaine active ($pkg) — approuvez ou débloquez depuis la console administrateur." else "Package installé : $pkg"
                 )
                 CameraForegroundService.notifySecurityEventExternal()
             }
