@@ -14,10 +14,13 @@ import {
   KeyRound,
   LogOut,
   Moon,
+  PhoneCall,
+  Plus,
   ShieldAlert,
   ShieldCheck,
   Sun,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
 import type { CoachState, CoachVoiceStyle } from '../../types/coach';
@@ -58,6 +61,15 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
   const [testingPhotoOrder, setTestingPhotoOrder] = useState(false);
   const [bioDraft, setBioDraft] = useState(state.customBio || '');
   const [savingVoice, setSavingVoice] = useState(false);
+  const [addingMember, setAddingMember] = useState(false);
+  const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState<'strategist' | 'psychologist' | 'financier' | 'wellness' | 'mentor'>('wellness');
+  const [newMemberStrict, setNewMemberStrict] = useState(3);
+  const [newMemberNote, setNewMemberNote] = useState('');
+  const [showFactoryReset, setShowFactoryReset] = useState(false);
+  const [resetPin, setResetPin] = useState('');
+  const memberFileRef = useRef<HTMLInputElement | null>(null);
+  const [avatarTargetMemberId, setAvatarTargetMemberId] = useState<string | null>(null);
 
   const now = Date.now();
   const periodExpired = state.commitmentEndMs > 0 && now >= state.commitmentEndMs;
@@ -516,6 +528,257 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
         }}
       />
 
+      {/* V42 Private Council (2–5 AI Personas with Closed Deliberation Channel!) */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-violet-600" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Le Conseil Privé ({(state.councilMembers || []).filter((m) => m.enabled).length}/5 IA)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              void SentinelNative.updateCoachV42Settings({ councilEnabled: !(state.councilEnabled ?? true) })
+                .then(onStateUpdated)
+            }
+            className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
+              (state.councilEnabled ?? true)
+                ? 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+            }`}
+          >
+            {(state.councilEnabled ?? true) ? 'Activé' : 'Solo'}
+          </button>
+        </div>
+        <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+          Elles <strong>délibèrent entre elles à huis clos</strong> (canal fermé inaccessible) avant chaque décision, votent selon leur caractère et peuvent toutes te répondre dans le chat. Tape <code>@Prénom</code> pour tenter d’en convaincre une !
+        </p>
+
+        <input
+          ref={memberFileRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            const targetId = avatarTargetMemberId;
+            if (!f || !targetId) return;
+            void compressAvatarFile(f)
+              .then((dataUrl) => SentinelNative.updateCouncilMemberAvatar({ memberId: targetId, dataUrl }))
+              .then((next) => {
+                onStateUpdated(next);
+                setFeedback({ ok: true, text: 'Portrait de la membre mis à jour ✓' });
+              })
+              .catch(() => {});
+          }}
+        />
+
+        <div className="space-y-2">
+          {(state.councilMembers || []).map((m) => (
+            <div
+              key={m.id}
+              className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-white/10 dark:bg-white/[0.03]"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setAvatarTargetMemberId(m.id);
+                  memberFileRef.current?.click();
+                }}
+                className="relative shrink-0"
+                title="Changer sa photo"
+              >
+                <CoachAvatar
+                  name={m.name}
+                  avatarDataUrl={m.avatarDataUrl}
+                  moodState={m.strictness >= 4 ? 'INFLEXIBLE' : m.strictness === 3 ? 'SEVERITE' : 'VIGILANTE'}
+                  size="sm"
+                  showRing={false}
+                />
+                <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-slate-900 text-white sc-solid-white text-[8px]">
+                  +
+                </span>
+              </button>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                  {m.name} {m.isLead ? '★' : ''}
+                  <span className="ml-1 text-[10px] font-semibold text-violet-600 dark:text-violet-400">
+                    · {m.roleLabel} ({m.strictness}/4)
+                  </span>
+                </p>
+                <p className="truncate text-[10.5px] text-slate-500 dark:text-slate-400">
+                  {m.personalityNote}
+                </p>
+              </div>
+              {!m.isLead && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void SentinelNative.upsertCouncilMember({ id: m.id, name: m.name, enabled: !m.enabled })
+                        .then(onStateUpdated)
+                    }
+                    className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                      m.enabled
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : 'bg-slate-200 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+                    }`}
+                  >
+                    {m.enabled ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void SentinelNative.deleteCouncilMember({ id: m.id }).then(onStateUpdated)}
+                    className="p-1 text-slate-400 hover:text-rose-500"
+                    aria-label="Retirer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {(state.councilMembers || []).length < 5 && (
+          addingMember ? (
+            <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-3 space-y-2 dark:border-violet-500/30 dark:bg-violet-500/10">
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={newMemberName}
+                  onChange={(e) => setNewMemberName(e.target.value)}
+                  placeholder="Prénom (ex : Chloé)"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-white/10 dark:bg-[#131720] dark:text-white"
+                />
+                <select
+                  value={newMemberRole}
+                  onChange={(e) => setNewMemberRole(e.target.value as typeof newMemberRole)}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-white/10 dark:bg-[#131720] dark:text-white"
+                >
+                  <option value="strategist">Stratège Froide</option>
+                  <option value="psychologist">Psychologue Taquine</option>
+                  <option value="financier">Financière Stricte</option>
+                  <option value="wellness">Coach Sport & Sommeil</option>
+                  <option value="mentor">Protectrice Exigeante</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">Rigueur :</span>
+                {[1, 2, 3, 4].map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setNewMemberStrict(lvl)}
+                    className={`rounded-lg px-2.5 py-1 font-bold ${
+                      newMemberStrict === lvl
+                        ? 'bg-violet-600 text-white sc-solid-white'
+                        : 'bg-white text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                    }`}
+                  >
+                    {lvl}/4
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                maxLength={180}
+                value={newMemberNote}
+                onChange={(e) => setNewMemberNote(e.target.value)}
+                placeholder="Trait de caractère particulier (optionnel)..."
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-white/10 dark:bg-[#131720] dark:text-white"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={newMemberName.trim().length < 2}
+                  onClick={() => {
+                    const n = newMemberName.trim();
+                    setNewMemberName('');
+                    setNewMemberNote('');
+                    setAddingMember(false);
+                    void SentinelNative.upsertCouncilMember({
+                      name: n,
+                      roleKey: newMemberRole,
+                      strictness: newMemberStrict,
+                      personalityNote: newMemberNote.trim() || undefined,
+                    })
+                      .then((next) => {
+                        onStateUpdated(next);
+                        setFeedback({ ok: true, text: `${n} a rejoint le Conseil Privé ✓` });
+                      })
+                      .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur.' }));
+                  }}
+                  className="flex-1 rounded-lg bg-violet-600 py-1.5 text-xs font-bold text-white sc-solid-white disabled:opacity-40"
+                >
+                  Ajouter au Conseil
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddingMember(false)}
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:border-white/10 dark:text-slate-300"
+                >
+                  Annuler
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAddingMember(true)}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-violet-300 bg-violet-50/40 py-2 text-xs font-bold text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/10 dark:text-violet-300"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Ajouter une personnalité (jusqu’à 5)</span>
+            </button>
+          )
+        )}
+      </div>
+
+      {/* V42 Simulated Audio Call Card (#2) */}
+      <div className="sc-card p-4 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <PhoneCall className="h-4 w-4 text-emerald-600" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Coup de fil de recadrage (Audio IA local)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              void SentinelNative.updateCoachV42Settings({
+                simulatedCallsEnabled: !(state.simulatedCallsEnabled ?? true),
+              }).then(onStateUpdated)
+            }
+            className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
+              (state.simulatedCallsEnabled ?? true)
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+            }`}
+          >
+            {(state.simulatedCallsEnabled ?? true) ? 'Activé' : 'OFF'}
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Sonnerie locale plein écran avec son portrait et sa voix parlée FR (TTS) pour un recadrage direct de 30 s.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            void SentinelNative.testCoachSimulatedCall()
+              .then(onStateUpdated)
+              .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur appel.' }));
+          }}
+          className="w-full rounded-xl border border-emerald-200 bg-emerald-50 py-2 text-xs font-bold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200"
+        >
+          📞 Tester un appel entrant maintenant
+        </button>
+      </div>
+
       {/* V41 Floating Presence Mascot ("Petit Diable / Présence Live") */}
       <div className="sc-card p-4 space-y-3">
         <div className="flex items-center justify-between">
@@ -883,16 +1146,16 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
         </div>
       )}
 
-      {/* Safe Revocable Emergency Exit */}
+      {/* V42 Non-Destructive Emergency PIN Pause (Preserves 100% of Config & Memory!) + Optional Factory Reset */}
       <div className="sc-card p-4 space-y-3">
-        <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
+        <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
           <ShieldAlert className="h-4 w-4" />
-          <span className="text-xs font-bold">Sortie d’urgence & fin de contrat</span>
+          <span className="text-xs font-bold">Pause d’urgence (configuration & mémoire conservées)</span>
         </div>
         <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
           {periodExpired
-            ? 'Ta période d’engagement est terminée. Tu peux désactiver le contrôle librement.'
-            : 'Saisis ton code PIN de secours pour lever tous les verrous et réinitialiser le mode autonome.'}
+            ? 'Ta période d’engagement est terminée. Tu peux mettre en pause librement.'
+            : 'Saisis ton code PIN pour déverrouiller immédiatement tout le téléphone et restituer la quarantaine, SANS effacer ta config, ton Conseil ni leur mémoire.'}
         </p>
         <form onSubmit={handleDeactivate} className="flex gap-2">
           {!periodExpired && (
@@ -908,12 +1171,54 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
           <button
             type="submit"
             disabled={exitBusy || (!periodExpired && exitPin.trim().length < 4)}
-            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white sc-solid-white disabled:opacity-40"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white sc-solid-white disabled:opacity-40"
           >
             <LogOut className="h-3.5 w-3.5" />
-            <span>{exitBusy ? '...' : 'Arrêter le contrôle'}</span>
+            <span>{exitBusy ? '...' : 'Mettre en pause'}</span>
           </button>
         </form>
+
+        <div className="border-t border-slate-100 pt-2.5 dark:border-white/[0.06]">
+          {!showFactoryReset ? (
+            <button
+              type="button"
+              onClick={() => setShowFactoryReset(true)}
+              className="text-[11px] font-semibold text-rose-500 hover:underline"
+            >
+              Réinitialisation totale (tout effacer définitivement)
+            </button>
+          ) : (
+            <div className="space-y-2 rounded-xl bg-rose-50 p-3 dark:bg-rose-500/10">
+              <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                Attention : efface toute la mémoire longue, l’historique SMS, le Conseil et les rangs.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  value={resetPin}
+                  onChange={(e) => setResetPin(e.target.value)}
+                  placeholder="PIN pour confirmer"
+                  className="min-w-0 flex-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:border-rose-500/30 dark:bg-[#131720] dark:text-white"
+                />
+                <button
+                  type="button"
+                  disabled={exitBusy || resetPin.trim().length < 4}
+                  onClick={() => {
+                    setExitBusy(true);
+                    void SentinelNative.factoryResetCoachWithPin({ pin: resetPin.trim() })
+                      .then(onDeactivated)
+                      .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'PIN incorrect.' }))
+                      .finally(() => setExitBusy(false));
+                  }}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white sc-solid-white disabled:opacity-40"
+                >
+                  Tout effacer
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

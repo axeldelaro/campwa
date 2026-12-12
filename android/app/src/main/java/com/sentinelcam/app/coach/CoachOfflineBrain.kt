@@ -19,7 +19,9 @@ data class CoachBrainDecision(
     val engineSource: String,
     val trustDelta: Int = 0,
     val bubbles: List<String> = emptyList(),
-    val userReaction: String? = null
+    val userReaction: String? = null,
+    val speakerBubbles: List<CouncilMemberBubble> = emptyList(),
+    val privateDeliberation: CouncilPrivateDeliberation? = null
 )
 
 /**
@@ -439,6 +441,156 @@ object CoachOfflineBrain {
                 actions = actions,
                 engineSource = "offline",
                 userReaction = "😏"
+            )
+        }
+
+        // 0c-ter. V42 NATURAL COMMANDS: SIMULATED CALL / SCREEN TINT / MEDIA QUARANTINE / TIME DEBT / EXAM MODE / NUCLEAR DETOX / TORCH & VOICE
+        if (matchesAny(norm, "appelle moi", "appelle-moi", "coup de fil", "recadre moi a la voix", "parle moi a la voix")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "trigger_simulated_call")
+                put("script", "Allô$uName ? Tu m’as demandé un recadrage en direct. Pose ce téléphone deux minutes, respire et attaque ta vraie priorité.")
+            })
+            return CoachBrainDecision(
+                reply = "Je t’appelle tout de suite$uName. Décroche.",
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "📞"
+            )
+        }
+
+        if (matchesAny(norm, "filtre gris", "voile gris", "filtre ambre", "filtre nuit", "enleve le filtre", "coupe le filtre")) {
+            val mode = when {
+                matchesAny(norm, "enleve", "coupe", "desactive") -> "off"
+                matchesAny(norm, "ambre", "nuit") -> "amber_night"
+                else -> "dim_gray"
+            }
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_screen_tint_filter")
+                put("mode", mode)
+            })
+            val txt = when (mode) {
+                "off" -> "Filtre visuel retiré$uName. Reste raisonnable."
+                "amber_night" -> "Voile ambre activé$uName. Moins agressif pour tes yeux et ton sommeil."
+                else -> "Voile anti-dopamine gris posé sur ton écran$uName. Moins tentant de scroller comme ça."
+            }
+            return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline")
+        }
+
+        if (matchesAny(norm, "quarantaine media", "mets en quarantaine", "confisque mes photos", "cache mes photos")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "quarantine_media")
+                put("count", 3)
+                put("duration_hours", 12)
+                put("reason", "Quarantaine disciplinaire demandée")
+            })
+            return CoachBrainDecision(
+                reply = "C’est fait$uName : je mets 3 médias récents en quarantaine sécurisée pendant 12h. Rien n’est supprimé — ils reviennent automatiquement à la fin.",
+                moodDelta = moodDelta - 2,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline"
+            )
+        }
+
+        if (matchesAny(norm, "rends mes medias", "rends mes photos", "libere la quarantaine", "sors de quarantaine")) {
+            val activeQuar = store.db.queryQuarantinedMedia(onlyActive = true)
+            if (activeQuar.isEmpty()) {
+                return CoachBrainDecision("Aucun média n’est en quarantaine actuellement$uName.", moodDelta, moodReason, null, actions, "offline")
+            }
+            if (store.trustScore >= 55 && store.getMoodState() != CoachStore.MOOD_INFLEXIBLE) {
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "release_quarantined_media")
+                })
+                return CoachBrainDecision(
+                    reply = "D’accord$uName, tu as été correct : je te restitue tes ${activeQuar.size} média(s) à leur place d’origine.",
+                    moodDelta = moodDelta,
+                    moodReason = moodReason,
+                    memoryNote = null,
+                    actions = actions,
+                    engineSource = "offline",
+                    userReaction = "✓"
+                )
+            }
+            return CoachBrainDecision(
+                reply = "Pas encore$uName. Tes ${activeQuar.size} média(s) restent au coffre tant que tu n’as pas fait un défi propre ou attendu la fin du délai.",
+                moodDelta = moodDelta + 3,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "✋"
+            )
+        }
+
+        if (matchesAny(norm, "dette de temps", "echange ce soir", "blocage ce soir")) {
+            val targetApp = mentionedApp
+            val pkg = targetApp?.packageName ?: "__global__"
+            val name = targetApp?.appName ?: "Pause libre"
+            val dur = (requestedMin ?: 15).coerceIn(10, 30)
+            val baseP = (store.computePassPrice(dur, pkg, now) * 0.55).toInt().coerceAtLeast(10)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_wallet")
+                put("op", "create_pass_quote")
+                put("pkg", pkg)
+                put("app_name", name)
+                put("duration_min", dur)
+                put("price", baseP)
+                put("quote_mode", "time_debt")
+                put("debt_lock_min", 120)
+                put("debt_start_hour", 20)
+            })
+            return CoachBrainDecision(
+                reply = "Marché proposé$uName : $dur min sur $name pour seulement $baseP $cur maintenant, EN ÉCHANGE de 2h de verrouillage strict ce soir dès 20h00. Tu signes ?",
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "😏"
+            )
+        }
+
+        if (matchesAny(norm, "mode examen", "liste blanche", "exam mode")) {
+            val dur = (requestedMin ?: 60).coerceIn(20, 180)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_schedules_and_modes")
+                put("op", "enable_focus_whitelist")
+                put("duration_min", dur)
+            })
+            return CoachBrainDecision(
+                reply = "Mode Examen / Liste blanche activé pour ${CoachControlExecutor.formatMin(dur)}$uName. Zéro distraction tolérée, concentration totale.",
+                moodDelta = moodDelta - 6,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +5
+            )
+        }
+
+        if (matchesAny(norm, "detox nucleaire", "verrouillage total", "coupe tout")) {
+            val hrs = (requestedMin?.let { it / 60 } ?: 2).coerceIn(1, 12)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "activate_nuclear_detox")
+                put("hours", hrs)
+            })
+            return CoachBrainDecision(
+                reply = "Détox Nucléaire enclenchée pour ${hrs}h$uName. Même les pass payants sont bloqués jusqu’à la fin.",
+                moodDelta = moodDelta - 8,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +7
             )
         }
 

@@ -53,6 +53,7 @@ object CoachLlmClient {
         val now = System.currentTimeMillis()
         val providerPref = store.preferredProvider
 
+        val activeMembers = CoachCouncilEngine.getActiveMembers(store)
         if (providerPref == "offline") {
             store.lastEngineUsed = "offline"
             return if (isProactiveTrigger) {
@@ -65,18 +66,19 @@ object CoachLlmClient {
                     engineSource = "offline"
                 )
             } else {
-                CoachOfflineBrain.generateReply(context, userText, store, prefs, scStore)
+                val base = CoachOfflineBrain.generateReply(context, userText, store, prefs, scStore)
+                CoachCouncilEngine.enhanceOfflineDecisionWithCouncil(store, userText, base, activeMembers)
             }
         }
 
-        val systemPrompt = buildSystemPrompt(context, store, prefs, scStore, userText)
+        val systemPrompt = buildSystemPrompt(context, store, prefs, scStore, userText, activeMembers)
         val historyMessages = buildConversationTranscript(store, userText, isProactiveTrigger, proactiveEventDescription)
 
         // 1. Try Google Gemini 2.5 Flash -> Gemini 2.5 Flash-Lite
         val gemKey = store.geminiApiKey
         if (gemKey.isNotEmpty() && (providerPref == "auto" || providerPref == "gemini")) {
             if (store.geminiCooldownUntilMs <= now) {
-                val res = callGemini(gemKey, "gemini-2.5-flash", systemPrompt, historyMessages)
+                val res = callGemini(gemKey, "gemini-2.5-flash", systemPrompt, historyMessages, activeMembers, store)
                 when {
                     res.decision != null -> {
                         store.incrementApiCallsToday()
@@ -89,7 +91,7 @@ object CoachLlmClient {
                 }
             }
             if (store.geminiLiteCooldownUntilMs <= now) {
-                val resLite = callGemini(gemKey, "gemini-2.5-flash-lite", systemPrompt, historyMessages)
+                val resLite = callGemini(gemKey, "gemini-2.5-flash-lite", systemPrompt, historyMessages, activeMembers, store)
                 when {
                     resLite.decision != null -> {
                         store.incrementApiCallsToday()
@@ -107,7 +109,7 @@ object CoachLlmClient {
         val groqKey = store.groqApiKey
         if (groqKey.isNotEmpty() && (providerPref == "auto" || providerPref == "groq")) {
             if (store.groqCooldownUntilMs <= now) {
-                val resGroq = callGroq(groqKey, systemPrompt, historyMessages)
+                val resGroq = callGroq(groqKey, systemPrompt, historyMessages, activeMembers, store)
                 when {
                     resGroq.decision != null -> {
                         store.incrementApiCallsToday()
@@ -121,7 +123,7 @@ object CoachLlmClient {
             }
         }
 
-        // 3. Seamless high-performance offline fallback
+        // 3. Seamless high-performance offline fallback (with full Council private voting!)
         store.lastEngineUsed = "offline"
         return if (isProactiveTrigger) {
             CoachBrainDecision(
@@ -133,7 +135,8 @@ object CoachLlmClient {
                 engineSource = "offline"
             )
         } else {
-            CoachOfflineBrain.generateReply(context, userText, store, prefs, scStore)
+            val base = CoachOfflineBrain.generateReply(context, userText, store, prefs, scStore)
+            CoachCouncilEngine.enhanceOfflineDecisionWithCouncil(store, userText, base, activeMembers)
         }
     }
 
@@ -193,7 +196,9 @@ object CoachLlmClient {
         apiKey: String,
         model: String,
         systemPrompt: String,
-        messages: List<Pair<String, String>>
+        messages: List<Pair<String, String>>,
+        activeMembers: List<CoachCouncilMember>,
+        store: CoachStore
     ): ProviderResult {
         return try {
             val contents = JSONArray()
@@ -210,7 +215,7 @@ object CoachLlmClient {
                 put("contents", contents)
                 put("generationConfig", JSONObject().apply {
                     put("temperature", 0.82)
-                    put("maxOutputTokens", 480)
+                    put("maxOutputTokens", 760)
                     put("responseMimeType", "application/json")
                 })
             }
@@ -231,7 +236,7 @@ object CoachLlmClient {
                     ?.optJSONObject(0)
                     ?.optString("text", "")
                     .orEmpty()
-                val parsed = parseStructuredDecision(textOut, model)
+                val parsed = parseStructuredDecision(textOut, model, activeMembers, store)
                 ProviderResult(parsed, resp.code)
             }
         } catch (_: Throwable) {
@@ -242,7 +247,9 @@ object CoachLlmClient {
     private fun callGroq(
         apiKey: String,
         systemPrompt: String,
-        messages: List<Pair<String, String>>
+        messages: List<Pair<String, String>>,
+        activeMembers: List<CoachCouncilMember>,
+        store: CoachStore
     ): ProviderResult {
         return try {
             val arr = JSONArray()
@@ -253,7 +260,7 @@ object CoachLlmClient {
             val payload = JSONObject().apply {
                 put("model", "llama-3.3-70b-versatile")
                 put("temperature", 0.80)
-                put("max_tokens", 480)
+                put("max_tokens", 760)
                 put("response_format", JSONObject().put("type", "json_object"))
                 put("messages", arr)
             }
@@ -272,7 +279,7 @@ object CoachLlmClient {
                     ?.optJSONObject("message")
                     ?.optString("content", "")
                     .orEmpty()
-                val parsed = parseStructuredDecision(textOut, "groq-llama-70b")
+                val parsed = parseStructuredDecision(textOut, "groq-llama-70b", activeMembers, store)
                 ProviderResult(parsed, resp.code)
             }
         } catch (_: Throwable) {
@@ -280,7 +287,12 @@ object CoachLlmClient {
         }
     }
 
-    private fun parseStructuredDecision(rawText: String, engineSource: String): CoachBrainDecision? {
+    private fun parseStructuredDecision(
+        rawText: String,
+        engineSource: String,
+        activeMembers: List<CoachCouncilMember>,
+        store: CoachStore
+    ): CoachBrainDecision? {
         val trimmed = rawText.trim()
             .removePrefix("```json")
             .removePrefix("```")
@@ -291,6 +303,67 @@ object CoachLlmClient {
         if (startIdx < 0 || endIdx <= startIdx) return null
         return try {
             val obj = JSONObject(trimmed.substring(startIdx, endIdx + 1))
+
+            // 1. Parse CLOSED Private Council Deliberation (stored internally ONLY, never displayed to user!)
+            var parsedDelib: CouncilPrivateDeliberation? = null
+            obj.optJSONObject("private_deliberation")?.let { dObj ->
+                val topic = dObj.optString("topic", "").trim()
+                val verdict = dObj.optString("verdict", "").trim()
+                val votes = dObj.optString("votes", "").trim()
+                val lines = ArrayList<String>()
+                dObj.optJSONArray("debate")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotEmpty()) lines.add(s)
+                    }
+                }
+                if (lines.isNotEmpty() || verdict.isNotEmpty()) {
+                    parsedDelib = CouncilPrivateDeliberation(
+                        topic = topic.ifEmpty { "Délibération" },
+                        transcriptLines = lines,
+                        votesSummary = votes.ifEmpty { "Majorité" },
+                        verdict = verdict.ifEmpty { "Décision prise" },
+                        spokespersonId = activeMembers.firstOrNull()?.id ?: "lead"
+                    )
+                    CoachCouncilEngine.recordPrivateDeliberation(store, parsedDelib!!)
+                }
+            }
+
+            // 2. Parse Multi-Member Replies (`member_replies`) if Council spoke!
+            val speakerBubbles = ArrayList<CouncilMemberBubble>()
+            val membersById = activeMembers.associateBy { it.id }
+            val defaultMember = activeMembers.firstOrNull()
+            obj.optJSONArray("member_replies")?.let { mrArr ->
+                for (i in 0 until minOf(mrArr.length(), 3)) {
+                    val item = mrArr.optJSONObject(i) ?: continue
+                    val mId = item.optString("member_id", "").trim()
+                    val resolved = membersById[mId]
+                        ?: activeMembers.firstOrNull { it.name.equals(mId, ignoreCase = true) }
+                        ?: defaultMember
+                    val bArr = item.optJSONArray("bubbles")
+                    val mLines = ArrayList<String>()
+                    if (bArr != null) {
+                        for (j in 0 until minOf(bArr.length(), 2)) {
+                            val b = CoachHumanPresenceEngine.cleanSingleBubble(bArr.optString(j, ""))
+                            if (b.isNotEmpty()) mLines.add(b)
+                        }
+                    } else {
+                        val single = CoachHumanPresenceEngine.cleanSingleBubble(item.optString("reply", ""))
+                        if (single.isNotEmpty()) mLines.add(single)
+                    }
+                    for (line in mLines) {
+                        speakerBubbles.add(
+                            CouncilMemberBubble(
+                                memberId = resolved?.id ?: "lead",
+                                memberName = resolved?.name ?: store.coachName,
+                                text = line
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 3. Fallback / single-coach bubbles
             val explicitBubbles = ArrayList<String>()
             obj.optJSONArray("bubbles")?.let { bArr ->
                 for (i in 0 until minOf(bArr.length(), 3)) {
@@ -298,9 +371,20 @@ object CoachLlmClient {
                     if (b.isNotEmpty()) explicitBubbles.add(b)
                 }
             }
-            val rawReply = obj.optString("reply", "").trim().ifEmpty { explicitBubbles.joinToString(" ") }
-            val humanBubbles = CoachHumanPresenceEngine.toHumanBubbles(rawReply, explicitBubbles.takeIf { it.isNotEmpty() })
+            val rawReply = obj.optString("reply", "").trim()
+                .ifEmpty { explicitBubbles.joinToString(" ") }
+                .ifEmpty { speakerBubbles.joinToString(" ") { it.text } }
+            val humanBubbles = if (speakerBubbles.isNotEmpty()) {
+                speakerBubbles.map { it.text }
+            } else {
+                CoachHumanPresenceEngine.toHumanBubbles(rawReply, explicitBubbles.takeIf { it.isNotEmpty() })
+            }
             if (humanBubbles.isEmpty()) return null
+            if (speakerBubbles.isEmpty()) {
+                for (b in humanBubbles) {
+                    speakerBubbles.add(CouncilMemberBubble(defaultMember?.id ?: "lead", defaultMember?.name ?: store.coachName, b))
+                }
+            }
 
             val delta = obj.optInt("mood_delta", 0).coerceIn(-20, 25)
             val trustDelta = obj.optInt("trust_delta", 0).coerceIn(-20, 15)
@@ -317,7 +401,9 @@ object CoachLlmClient {
                 engineSource = engineSource,
                 trustDelta = trustDelta,
                 bubbles = humanBubbles,
-                userReaction = reactRaw
+                userReaction = reactRaw,
+                speakerBubbles = speakerBubbles,
+                privateDeliberation = parsedDelib
             )
         } catch (_: Throwable) {
             null
@@ -350,7 +436,8 @@ object CoachLlmClient {
         store: CoachStore,
         prefs: PortalPreferences,
         scStore: SelfControlStore,
-        currentUserText: String = ""
+        currentUserText: String = "",
+        activeMembers: List<CoachCouncilMember> = CoachCouncilEngine.getActiveMembers(store)
     ): String {
         val now = System.currentTimeMillis()
         val timeStr = SimpleDateFormat("EEEE dd MMMM, HH:mm", Locale.FRENCH).format(Date(now))
@@ -429,6 +516,10 @@ object CoachLlmClient {
         }
         val shieldedNotifsCount = store.db.queryShieldedNotifs(onlyUndelivered = true, limit = 50).size
         val stepsInfo = "${store.getStepsToday()}/${store.dailyStepGoal} pas aujourd'hui"
+        val councilBlock = CoachCouncilEngine.buildLlmCouncilPromptBlock(store, currentUserText, activeMembers)
+        val quarCount = store.db.queryQuarantinedMedia(onlyActive = true).size
+        val debtsCount = store.db.queryTimeDebts(onlyScheduled = true).size
+        val v42Status = "Mode Austérité=${if (store.austerityModeActive) "OUI (+35% tarifs)" else "NON"} | Loyer hebdo=${store.weeklyRentAmount} ${store.currencyLabel} | Médias en quarantaine=$quarCount | Dettes de temps ce soir=$debtsCount | Filtre écran=${store.screenTintMode} | Pauses PIN urgence passées=${store.emergencyPauseCount}"
         val installedTop = CoachControlExecutor.listInstalledUserApps(context)
             .take(28)
             .joinToString(", ") { "${it.appName}=${it.packageName}" }
@@ -469,6 +560,8 @@ TÉLÉMÉTRIE TEMPS RÉEL ($timeStr) :
 - Mémoire courte : $memories
 $deepPsychProfile
 - Contrats actifs/proposés : $activeContractsStr | Pas physiques : $stepsInfo | Notifications filtrées en attente : $shieldedNotifsCount | Coupures chirurgicales Shorts/Reels aujourd'hui : ${store.surgicalKillsToday}
+- État avancé : $v42Status
+$councilBlock
 - Banque Photos & Vidéos (superposition 10s–180s) : $photoBankInfo
 - Applis installées (Nom=package) : $installedTop
 
@@ -476,7 +569,7 @@ OUTILS DISPONIBLES (tableau JSON "actions", 0 à 5 actions max par réponse) :
 1) manage_app_access :
    ops: lock_app(pkg,duration_min), unlock_app(pkg), grant_pass(pkg,duration_min), revoke_pass(pkg), lock_category(category: social|games|video|browsers|shopping), unlock_category(category), set_app_quota(pkg,minutes), clear_app_quota(pkg), add_app_bonus(pkg,minutes), set_global_daily_cap(minutes), enable_reels_guard(swipes,cooldown_min), trigger_reels_cooldown(cooldown_min), lock_all_distractions(duration_min), quarantine_new_apps(enabled)
 2) manage_wallet :
-   ops: create_pass_quote(pkg,app_name,duration_min,price), charge_fine(amount,reason), grant_bonus(amount,reason), freeze_spending(duration_min), unfreeze_spending(), set_price_boost(multiplier,duration_min), deposit_savings(amount), withdraw_savings(amount), advance_micro_credit(amount)
+   ops: create_pass_quote(pkg,app_name,duration_min,price,quote_mode: standard|escalating|time_debt,debt_lock_min,debt_start_hour), charge_fine(amount,reason), grant_bonus(amount,reason), freeze_spending(duration_min), unfreeze_spending(), set_price_boost(multiplier,duration_min), deposit_savings(amount), withdraw_savings(amount), advance_micro_credit(amount)
 3) manage_schedules_and_modes :
    ops: pause_device(duration_min), unpause_device(), freeze_screen_readonly(seconds), set_night_curfew(start_hour,start_min,end_hour,end_min), disable_night_curfew(), add_schedule_slot(name,start_min,end_min,days_mask), enable_focus_whitelist(duration_min), disable_focus_whitelist(), lock_screen_now(), grant_short_reprieve(duration_min)
 4) manage_web_dns :
@@ -486,7 +579,7 @@ OUTILS DISPONIBLES (tableau JSON "actions", 0 à 5 actions max par réponse) :
 6) manage_nudges_and_presence :
    ops: send_flash_message(message,duration_sec), trigger_photo_order(duration_sec: 10..180, order_text, reward_credits: 15..90, require_ack: true|false), trigger_video_order(duration_sec: 10..180, order_text, reward_credits: 15..90), trigger_media_order(duration_sec: 10..180, order_text), show_floating_presence(message), send_mandatory_ack(message), update_mood(delta,reason), save_memory(fact,weight), vibrate_nudge()
 7) manage_device_discipline (100% privé local, jamais de SMS externe) :
-   ops: mute_media(), set_media_volume(percent), set_brightness(percent: 10..100), set_ringer_mode(mode: normal|vibrate|silent), haptic_pattern(pattern: tap|strict_double|warning_triple|heartbeat), set_daily_pickup_limit(max_pickups), set_continuous_session_limit(minutes), add_rule(rule_text), remove_rule(id), request_checkin(question,deadline_min), schedule_surprise_checkin(delay_min,prompt_text), start_double_or_nothing(title,duration_min,stake_credits), grant_mystery_reward(), impose_cooldown_freeze(seconds,message), impose_silence_sprint(duration_min), impose_bedtime_now(), set_focus_pomodoro(work_min,break_min), lock_browsers_temp(duration_min), grant_loyalty_discount(percent,duration_min), complete_ritual(kind: morning|focus|evening), lock_savings_vault(days), extend_commitment(days), grant_xp(amount), update_trust(delta), propose_contract(rule_kind: monk_mode|no_social_before_18|strict_sleep_23|zero_shorts|daily_cap_90, duration_hours: 24..168), change_device_wallpaper(target: both|home|lock), toggle_surgical_shorts(enabled), toggle_surgical_reels(enabled), add_blocked_keyword(keyword), generate_weekly_report(), deliver_notif_digest()
+   ops: mute_media(), set_media_volume(percent), set_brightness(percent: 10..100), set_ringer_mode(mode: normal|vibrate|silent), haptic_pattern(pattern: tap|strict_double|warning_triple|heartbeat), set_daily_pickup_limit(max_pickups), set_continuous_session_limit(minutes), add_rule(rule_text), remove_rule(id), request_checkin(question,deadline_min), schedule_surprise_checkin(delay_min,prompt_text), start_double_or_nothing(title,duration_min,stake_credits), grant_mystery_reward(), impose_cooldown_freeze(seconds,message), impose_silence_sprint(duration_min), impose_bedtime_now(), set_focus_pomodoro(work_min,break_min), lock_browsers_temp(duration_min), grant_loyalty_discount(percent,duration_min), complete_ritual(kind: morning|focus|evening), lock_savings_vault(days), extend_commitment(days), grant_xp(amount), update_trust(delta), propose_contract(rule_kind: monk_mode|no_social_before_18|strict_sleep_23|zero_shorts|daily_cap_90, duration_hours: 24..168), change_device_wallpaper(target: both|home|lock), toggle_surgical_shorts(enabled), toggle_surgical_reels(enabled), add_blocked_keyword(keyword), generate_weekly_report(), deliver_notif_digest(), trigger_simulated_call(script,caller_id), set_screen_tint_filter(mode: off|dim_gray|amber_night), toggle_night_motion_guard(enabled), quarantine_media(count: 1..6, duration_hours: 2..72, reason), release_quarantined_media(), speak_voice_announcement(text), flash_torch_signal(blinks: 1..5), ring_alert_short(seconds: 3..10), toggle_quick_settings_guard(enabled), activate_nuclear_detox(hours: 1..12)
 
 FORMAT DE RÉPONSE STRICTEMENT JSON (aucun texte hors JSON) :
 {

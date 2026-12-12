@@ -136,6 +136,60 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
             <span>Achats gelés par {state.coachName}</span>
           </div>
         )}
+
+        {state.austerityModeActive && (
+          <div className="mt-2.5 rounded-xl bg-amber-500/25 px-3 py-2 text-xs font-semibold text-amber-100">
+            ⚠️ Mode Austérité actif (+35% tarifs · loyer impayé). Valide un défi pour en sortir !
+          </div>
+        )}
+      </div>
+
+      {/* V42 Weekly Monday Rent & Scheduled Time Debts (#19 & #21) */}
+      <div className="sc-card p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold text-slate-900 dark:text-white">
+              Loyer hebdomadaire (chaque lundi)
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {state.weeklyRentAmount || 150} {cur}/sem. · bascule en Mode Austérité si impayé
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void runAction(
+                () => SentinelNative.updateCoachV42Settings({ weeklyRentEnabled: !(state.weeklyRentEnabled ?? true) }),
+                'Loyer hebdomadaire mis à jour ✓'
+              )
+            }
+            className={`rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+              (state.weeklyRentEnabled ?? true)
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+            }`}
+          >
+            {(state.weeklyRentEnabled ?? true) ? 'Actif' : 'OFF'}
+          </button>
+        </div>
+
+        {(state.timeDebts || []).length > 0 && (
+          <div className="border-t border-slate-100 pt-2.5 space-y-1.5 dark:border-white/[0.06]">
+            <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+              ⚖️ Dettes de temps programmées ({state.timeDebts!.length})
+            </p>
+            {state.timeDebts!.map((d) => (
+              <div key={d.id} className="rounded-xl bg-amber-50/70 px-3 py-2 text-[11px] dark:bg-amber-500/10">
+                <p className="font-bold text-amber-950 dark:text-amber-200">
+                  Verrouillage {d.durationMin} min à{' '}
+                  {new Date(d.triggerAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                </p>
+                <p className="text-amber-800/80 dark:text-amber-200/75">{d.reason}</p>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {notice && (

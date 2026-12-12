@@ -16,6 +16,39 @@ export interface CoachMessageItem {
   contractId?: string | null;
   imageThumb?: string | null;
   proofStatus?: 'pending' | 'approved' | 'rejected' | null;
+  speakerId?: string | null;
+  speakerName?: string | null;
+}
+
+export interface CoachCouncilMemberItem {
+  id: string;
+  name: string;
+  roleKey: 'strategist' | 'psychologist' | 'financier' | 'wellness' | 'mentor';
+  roleLabel: string;
+  strictness: number;
+  voiceStyle: CoachVoiceStyle;
+  personalityNote: string;
+  isLead: boolean;
+  enabled: boolean;
+  avatarDataUrl: string | null;
+}
+
+export interface CoachQuarantinedMediaItem {
+  id: string;
+  timestamp: number;
+  fileName: string;
+  mediaType: 'photo' | 'video';
+  reason: string;
+  quarantinedBy: string;
+  releaseAt: number;
+}
+
+export interface CoachTimeDebtItem {
+  id: string;
+  triggerAt: number;
+  durationMin: number;
+  reason: string;
+  status: string;
 }
 
 export interface CoachContractItem {
@@ -85,6 +118,10 @@ export interface CoachQuoteItem {
   targetName: string;
   durationMin: number;
   price: number;
+  effectivePrice?: number;
+  quoteMode?: 'standard' | 'escalating' | 'time_debt';
+  debtLockMin?: number;
+  debtStartHour?: number;
   status: 'pending' | 'accepted' | 'declined' | 'expired';
 }
 
@@ -175,6 +212,7 @@ export interface CoachState {
   moodLabel: string;
   postureLabel?: string;
   isCoachTyping?: boolean;
+  isCouncilDeliberating?: boolean;
   presenceStatus?: string;
   voiceStyle?: CoachVoiceStyle;
   customBio?: string;
@@ -275,6 +313,28 @@ export interface CoachState {
   longMemories?: CoachLongMemoryItem[];
   shieldedNotifs?: CoachShieldedNotifItem[];
   shopItems?: CoachShopItem[];
+  councilEnabled?: boolean;
+  councilMembers?: CoachCouncilMemberItem[];
+  pausedByEmergencyPin?: boolean;
+  hasExistingSetup?: boolean;
+  emergencyPauseCount?: number;
+  screenTintMode?: 'off' | 'dim_gray' | 'amber_night';
+  screenTintAutoEnabled?: boolean;
+  nightMotionGuardEnabled?: boolean;
+  heatmapAutoShieldEnabled?: boolean;
+  weeklyRentEnabled?: boolean;
+  weeklyRentAmount?: number;
+  austerityModeActive?: boolean;
+  simulatedCallsEnabled?: boolean;
+  mediaQuarantineAutoAllowed?: boolean;
+  quarantinedMedia?: CoachQuarantinedMediaItem[];
+  timeDebts?: CoachTimeDebtItem[];
+  quickSettingsGuardEnabled?: boolean;
+  schoolModeUntilMs?: number;
+  readOnlyUntilMs?: number;
+  nuclearDetoxUntilMs?: number;
+  quarantineNewApps?: boolean;
+  incognitoBlockEnabled?: boolean;
 
   managedPackages: string[];
   blockedCategories: string[];

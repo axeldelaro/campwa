@@ -20,7 +20,9 @@ data class CoachMessage(
     val readAt: Long = 0L,
     val contractId: String? = null,
     val imageThumb: String? = null,
-    val proofStatus: String? = null // "approved" | "rejected" | "pending"
+    val proofStatus: String? = null, // "approved" | "rejected" | "pending"
+    val speakerId: String? = null,
+    val speakerName: String? = null
 )
 
 data class CoachTransaction(
@@ -42,7 +44,10 @@ data class CoachQuote(
     val targetName: String,
     val durationMin: Int,
     val price: Int,
-    val status: String // "pending" | "accepted" | "declined" | "expired"
+    val status: String, // "pending" | "accepted" | "declined" | "expired"
+    val quoteMode: String = "standard", // "standard" | "escalating" | "time_debt"
+    val debtLockMin: Int = 0,
+    val debtStartHour: Int = 20
 )
 
 data class CoachChallenge(
@@ -158,6 +163,41 @@ data class CoachShopItem(
     val lastRedeemedAt: Long
 )
 
+data class CoachCouncilMember(
+    val id: String,
+    val name: String,
+    val roleKey: String, // "strategist" | "psychologist" | "financier" | "wellness" | "mentor"
+    val roleLabel: String,
+    val strictness: Int, // 1..4
+    val voiceStyle: String, // "direct" | "teasing" | "mentor"
+    val personalityNote: String,
+    val isLead: Boolean,
+    val enabled: Boolean,
+    val sortOrder: Int
+)
+
+data class CoachTimeDebtItem(
+    val id: String,
+    val timestamp: Long,
+    val triggerAt: Long,
+    val durationMin: Int,
+    val reason: String,
+    val status: String // "scheduled" | "enforced" | "forgiven"
+)
+
+data class CoachQuarantinedMediaItem(
+    val id: String,
+    val timestamp: Long,
+    val originalPath: String,
+    val vaultPath: String,
+    val fileName: String,
+    val mediaType: String, // "photo" | "video"
+    val reason: String,
+    val quarantinedBy: String,
+    val releaseAt: Long,
+    val released: Boolean
+)
+
 /**
  * Dedicated SQLite WAL database for the Autonomous AI Coach:
  * stores SMS chat history, deterministic virtual wallet ledger, interactive pass quotes,
@@ -199,7 +239,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 read_at INTEGER NOT NULL DEFAULT 0,
                 contract_id TEXT,
                 image_thumb TEXT,
-                proof_status TEXT
+                proof_status TEXT,
+                speaker_id TEXT,
+                speaker_name TEXT
             )
             """.trimIndent()
         )
@@ -231,7 +273,10 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 target_name TEXT NOT NULL,
                 duration_min INTEGER NOT NULL,
                 price INTEGER NOT NULL,
-                status TEXT NOT NULL
+                status TEXT NOT NULL,
+                quote_mode TEXT NOT NULL DEFAULT 'standard',
+                debt_lock_min INTEGER NOT NULL DEFAULT 0,
+                debt_start_hour INTEGER NOT NULL DEFAULT 20
             )
             """.trimIndent()
         )
@@ -402,6 +447,67 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent()
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_council_members (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                role_key TEXT NOT NULL,
+                role_label TEXT NOT NULL,
+                strictness INTEGER NOT NULL DEFAULT 3,
+                voice_style TEXT NOT NULL DEFAULT 'teasing',
+                personality_note TEXT NOT NULL DEFAULT '',
+                is_lead INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_council_deliberations (
+                id TEXT PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                trigger_topic TEXT NOT NULL,
+                transcript_json TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                votes_summary TEXT NOT NULL,
+                spokesperson_id TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_time_debts (
+                id TEXT PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                trigger_at INTEGER NOT NULL,
+                duration_min INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'scheduled'
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_quarantined_media (
+                id TEXT PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                original_path TEXT NOT NULL,
+                vault_path TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                quarantined_by TEXT NOT NULL,
+                release_at INTEGER NOT NULL,
+                released INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -414,6 +520,13 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN contract_id TEXT") } catch (_: Throwable) {}
             try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN image_thumb TEXT") } catch (_: Throwable) {}
             try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN proof_status TEXT") } catch (_: Throwable) {}
+        }
+        if (oldVersion < 5) {
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN speaker_id TEXT") } catch (_: Throwable) {}
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN speaker_name TEXT") } catch (_: Throwable) {}
+            try { db.execSQL("ALTER TABLE coach_quotes ADD COLUMN quote_mode TEXT NOT NULL DEFAULT 'standard'") } catch (_: Throwable) {}
+            try { db.execSQL("ALTER TABLE coach_quotes ADD COLUMN debt_lock_min INTEGER NOT NULL DEFAULT 0") } catch (_: Throwable) {}
+            try { db.execSQL("ALTER TABLE coach_quotes ADD COLUMN debt_start_hour INTEGER NOT NULL DEFAULT 20") } catch (_: Throwable) {}
         }
     }
 
@@ -437,6 +550,8 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 if (msg.contractId != null) put("contract_id", msg.contractId) else putNull("contract_id")
                 if (msg.imageThumb != null) put("image_thumb", msg.imageThumb) else putNull("image_thumb")
                 if (msg.proofStatus != null) put("proof_status", msg.proofStatus) else putNull("proof_status")
+                if (msg.speakerId != null) put("speaker_id", msg.speakerId) else putNull("speaker_id")
+                if (msg.speakerName != null) put("speaker_name", msg.speakerName) else putNull("speaker_name")
             }
             db.insertWithOnConflict("chat_messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             db.execSQL(
@@ -481,7 +596,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         try {
             readableDatabase.rawQuery(
                 """
-                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at, contract_id, image_thumb, proof_status
+                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at, contract_id, image_thumb, proof_status, speaker_id, speaker_name
                 FROM chat_messages ORDER BY ts DESC LIMIT ?
                 """.trimIndent(),
                 arrayOf(limit.coerceIn(1, 200).toString())
@@ -502,7 +617,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                             readAt = c.getLong(10),
                             contractId = if (c.isNull(11)) null else c.getString(11),
                             imageThumb = if (c.isNull(12)) null else c.getString(12),
-                            proofStatus = if (c.isNull(13)) null else c.getString(13)
+                            proofStatus = if (c.isNull(13)) null else c.getString(13),
+                            speakerId = if (c.isNull(14)) null else c.getString(14),
+                            speakerName = if (c.isNull(15)) null else c.getString(15)
                         )
                     )
                 }
@@ -579,6 +696,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 put("duration_min", q.durationMin)
                 put("price", q.price)
                 put("status", q.status)
+                put("quote_mode", q.quoteMode)
+                put("debt_lock_min", q.debtLockMin)
+                put("debt_start_hour", q.debtStartHour)
             }
             writableDatabase.insertWithOnConflict("coach_quotes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         } catch (_: Throwable) {
@@ -588,7 +708,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
     fun getQuote(id: String): CoachQuote? {
         return try {
             readableDatabase.rawQuery(
-                "SELECT id, ts, expires_at, kind, target_pkg, target_name, duration_min, price, status FROM coach_quotes WHERE id = ?",
+                "SELECT id, ts, expires_at, kind, target_pkg, target_name, duration_min, price, status, quote_mode, debt_lock_min, debt_start_hour FROM coach_quotes WHERE id = ?",
                 arrayOf(id)
             ).use { c ->
                 if (c.moveToFirst()) {
@@ -601,7 +721,10 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                         targetName = c.getString(5),
                         durationMin = c.getInt(6),
                         price = c.getInt(7),
-                        status = c.getString(8)
+                        status = c.getString(8),
+                        quoteMode = c.getString(9) ?: "standard",
+                        debtLockMin = c.getInt(10),
+                        debtStartHour = c.getInt(11)
                     )
                 } else null
             }
@@ -614,7 +737,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         val out = ArrayList<CoachQuote>()
         try {
             readableDatabase.rawQuery(
-                "SELECT id, ts, expires_at, kind, target_pkg, target_name, duration_min, price, status FROM coach_quotes ORDER BY ts DESC LIMIT ?",
+                "SELECT id, ts, expires_at, kind, target_pkg, target_name, duration_min, price, status, quote_mode, debt_lock_min, debt_start_hour FROM coach_quotes ORDER BY ts DESC LIMIT ?",
                 arrayOf(limit.coerceIn(1, 60).toString())
             ).use { c ->
                 while (c.moveToNext()) {
@@ -628,7 +751,10 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                             targetName = c.getString(5),
                             durationMin = c.getInt(6),
                             price = c.getInt(7),
-                            status = c.getString(8)
+                            status = c.getString(8),
+                            quoteMode = c.getString(9) ?: "standard",
+                            debtLockMin = c.getInt(10),
+                            debtStartHour = c.getInt(11)
                         )
                     )
                 }
@@ -1321,6 +1447,193 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         upsertShopItem(CoachShopItem("shop-treat", "Petit plaisir / Resto réel", "Récompense réelle que tu t’accordes une fois validée par elle.", p3, 0, 0L))
     }
 
+    /* ==================== V42 PRIVATE COUNCIL, CLOSED DELIBERATIONS, TIME DEBTS & QUARANTINED MEDIA ==================== */
+
+    fun upsertCouncilMember(m: CoachCouncilMember) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", m.id)
+                put("name", m.name.trim().take(24))
+                put("role_key", m.roleKey)
+                put("role_label", m.roleLabel.trim().take(48))
+                put("strictness", m.strictness.coerceIn(1, 4))
+                put("voice_style", m.voiceStyle)
+                put("personality_note", m.personalityNote.trim().take(220))
+                put("is_lead", if (m.isLead) 1 else 0)
+                put("enabled", if (m.enabled) 1 else 0)
+                put("sort_order", m.sortOrder)
+            }
+            writableDatabase.insertWithOnConflict("coach_council_members", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun deleteCouncilMember(id: String) {
+        try {
+            writableDatabase.delete("coach_council_members", "id = ?", arrayOf(id))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryCouncilMembers(onlyEnabled: Boolean = false): List<CoachCouncilMember> {
+        val out = ArrayList<CoachCouncilMember>()
+        try {
+            val where = if (onlyEnabled) "WHERE enabled = 1" else ""
+            readableDatabase.rawQuery(
+                """
+                SELECT id, name, role_key, role_label, strictness, voice_style, personality_note, is_lead, enabled, sort_order
+                FROM coach_council_members $where ORDER BY is_lead DESC, sort_order ASC, name ASC
+                """.trimIndent(),
+                emptyArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CoachCouncilMember(
+                            id = c.getString(0),
+                            name = c.getString(1),
+                            roleKey = c.getString(2),
+                            roleLabel = c.getString(3),
+                            strictness = c.getInt(4),
+                            voiceStyle = c.getString(5),
+                            personalityNote = c.getString(6),
+                            isLead = c.getInt(7) != 0,
+                            enabled = c.getInt(8) != 0,
+                            sortOrder = c.getInt(9)
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    /** CLOSED PRIVATE CHANNEL: stored internally for Council continuity ONLY — never serialized to UI! */
+    fun insertPrivateDeliberation(
+        id: String,
+        topic: String,
+        transcriptJson: String,
+        verdict: String,
+        votesSummary: String,
+        spokespersonId: String
+    ) {
+        try {
+            val db = writableDatabase
+            val cv = ContentValues().apply {
+                put("id", id)
+                put("ts", System.currentTimeMillis())
+                put("trigger_topic", topic.take(140))
+                put("transcript_json", transcriptJson.take(2400))
+                put("verdict", verdict.take(180))
+                put("votes_summary", votesSummary.take(200))
+                put("spokesperson_id", spokespersonId)
+            }
+            db.insertWithOnConflict("coach_council_deliberations", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.execSQL(
+                """
+                DELETE FROM coach_council_deliberations WHERE id NOT IN (
+                    SELECT id FROM coach_council_deliberations ORDER BY ts DESC LIMIT 40
+                )
+                """.trimIndent()
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Internal-only context for the Council's next private deliberation (never sent to UI!). */
+    fun queryRecentDeliberationSummariesInternal(limit: Int = 4): List<String> {
+        val out = ArrayList<String>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT trigger_topic, verdict, votes_summary FROM coach_council_deliberations ORDER BY ts DESC LIMIT ?",
+                arrayOf(limit.coerceIn(1, 10).toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add("Sujet=${c.getString(0)} | Votes=${c.getString(2)} | Verdict=${c.getString(1)}")
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun upsertTimeDebt(debt: CoachTimeDebtItem) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", debt.id)
+                put("ts", debt.timestamp)
+                put("trigger_at", debt.triggerAt)
+                put("duration_min", debt.durationMin)
+                put("reason", debt.reason.take(180))
+                put("status", debt.status)
+            }
+            writableDatabase.insertWithOnConflict("coach_time_debts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryTimeDebts(onlyScheduled: Boolean = false): List<CoachTimeDebtItem> {
+        val out = ArrayList<CoachTimeDebtItem>()
+        try {
+            val where = if (onlyScheduled) "WHERE status = 'scheduled'" else ""
+            readableDatabase.rawQuery(
+                "SELECT id, ts, trigger_at, duration_min, reason, status FROM coach_time_debts $where ORDER BY trigger_at ASC LIMIT 20",
+                emptyArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(CoachTimeDebtItem(c.getString(0), c.getLong(1), c.getLong(2), c.getInt(3), c.getString(4), c.getString(5)))
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun upsertQuarantinedMedia(item: CoachQuarantinedMediaItem) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", item.id)
+                put("ts", item.timestamp)
+                put("original_path", item.originalPath)
+                put("vault_path", item.vaultPath)
+                put("file_name", item.fileName)
+                put("media_type", item.mediaType)
+                put("reason", item.reason.take(160))
+                put("quarantined_by", item.quarantinedBy.take(40))
+                put("release_at", item.releaseAt)
+                put("released", if (item.released) 1 else 0)
+            }
+            writableDatabase.insertWithOnConflict("coach_quarantined_media", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryQuarantinedMedia(onlyActive: Boolean = true): List<CoachQuarantinedMediaItem> {
+        val out = ArrayList<CoachQuarantinedMediaItem>()
+        try {
+            val where = if (onlyActive) "WHERE released = 0" else ""
+            readableDatabase.rawQuery(
+                """
+                SELECT id, ts, original_path, vault_path, file_name, media_type, reason, quarantined_by, release_at, released
+                FROM coach_quarantined_media $where ORDER BY ts DESC LIMIT 50
+                """.trimIndent(),
+                emptyArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CoachQuarantinedMediaItem(
+                            c.getString(0), c.getLong(1), c.getString(2), c.getString(3),
+                            c.getString(4), c.getString(5), c.getString(6), c.getString(7),
+                            c.getLong(8), c.getInt(9) != 0
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
     fun clearAll() {
         try {
             val db = writableDatabase
@@ -1338,13 +1651,17 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             db.delete("coach_weekly_reports", null, null)
             db.delete("coach_shielded_notifs", null, null)
             db.delete("coach_shop_items", null, null)
+            db.delete("coach_council_members", null, null)
+            db.delete("coach_council_deliberations", null, null)
+            db.delete("coach_time_debts", null, null)
+            db.delete("coach_quarantined_media", null, null)
         } catch (_: Throwable) {
         }
     }
 
     companion object {
         private const val DB_NAME = "coach_autonomous_v37.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         @Volatile
         private var instance: CoachDb? = null

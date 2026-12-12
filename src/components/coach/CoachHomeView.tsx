@@ -3,6 +3,7 @@ import { MessageCircle, Shield, User, Wallet } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
 import type { CoachState } from '../../types/coach';
 import type { NativePortalState } from '../../types/sentinel';
+import { CoachAvatar } from './CoachAvatar';
 import { CoachChatTab } from './CoachChatTab';
 import { CoachControlsTab } from './CoachControlsTab';
 import { CoachSettingsTab } from './CoachSettingsTab';
@@ -20,6 +21,8 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
   const [tab, setTab] = useState<'chat' | 'bank' | 'controls' | 'profile'>('chat');
   const [prefillPrompt, setPrefillPrompt] = useState<string | null>(null);
   const [seenMsgCount, setSeenMsgCount] = useState<number>(0);
+  const [forceWizard, setForceWizard] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [, setLiveTick] = useState<number>(0);
 
   const refreshAll = useCallback(async () => {
@@ -94,10 +97,71 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
   }
 
   if (!coachState || !coachState.coachEnabled) {
+    if (coachState?.hasExistingSetup && !forceWizard) {
+      const members = (coachState.councilMembers || []).filter((m) => m.enabled);
+      return (
+        <div className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center bg-[#f5f6f8] px-5 py-8 text-center dark:bg-[#0b0e14]">
+          <div className="sc-card w-full space-y-5 p-6">
+            <div className="flex justify-center -space-x-3">
+              {(members.length > 0 ? members.slice(0, 4) : [{ id: 'lead', name: coachState.coachName, avatarDataUrl: coachState.avatarDataUrl }]).map((m) => (
+                <div key={m.id} className="ring-2 ring-white rounded-full dark:ring-[#131720]">
+                  <CoachAvatar
+                    name={m.name}
+                    avatarDataUrl={m.avatarDataUrl}
+                    moodState={coachState.moodState}
+                    size="lg"
+                    showRing={false}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="space-y-1.5">
+              <span className="inline-block rounded-full bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                Contrôle en pause · Mémoire conservée
+              </span>
+              <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+                {members.length >= 2
+                  ? `${members.map((m) => m.name).join(', ')} t’attendent`
+                  : `${coachState.coachName} t’attend`}
+              </h1>
+              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                Toute ta configuration, tes photos, ton Conseil, ton rang ({coachState.rankName || 'Recrue'}) et leur mémoire longue ({coachState.longMemories?.length || 0} souvenirs) sont intacts.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={resuming}
+              onClick={() => {
+                setResuming(true);
+                void SentinelNative.resumeCoachAfterPause()
+                  .then((next) => {
+                    setCoachState(next);
+                    setTab('chat');
+                    void refreshAll();
+                  })
+                  .finally(() => setResuming(false));
+              }}
+              className="w-full rounded-2xl bg-slate-900 py-3.5 text-sm font-bold text-white sc-solid-white transition active:scale-[0.98] disabled:opacity-50 dark:bg-blue-600"
+            >
+              {resuming ? 'Réactivation...' : 'Reprendre avec ma config & leur mémoire'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setForceWizard(true)}
+              className="w-full text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400"
+            >
+              Refaire la configuration initiale
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <CoachSetupWizard
         portal={portal}
         onActivated={(next) => {
+          setForceWizard(false);
           setCoachState(next);
           setTab('chat');
           void refreshAll();

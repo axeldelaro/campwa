@@ -236,6 +236,16 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
   const frozen = state.spendingFreezeUntilMs > Date.now();
   const hasPendingCheckin = Boolean(state.pendingCheckinQuestion && state.pendingCheckinDeadlineMs > 0);
   const isTypingNow = Boolean(state.isCoachTyping);
+  const isDeliberating = Boolean(state.isCouncilDeliberating);
+  const activeCouncil = useMemo(
+    () => (state.councilEnabled ? (state.councilMembers || []).filter((m) => m.enabled) : []),
+    [state.councilEnabled, state.councilMembers]
+  );
+  const councilById = useMemo(() => {
+    const map = new Map<string, (typeof activeCouncil)[number]>();
+    for (const m of state.councilMembers || []) map.set(m.id, m);
+    return map;
+  }, [state.councilMembers]);
   const messages = state.messages || [];
   const lastUserMsgId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -245,11 +255,11 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
   }, [messages]);
   const quickChips = [
     'Contrat Mode Moine',
+    'Dette de temps',
     'Vidéo + ordre',
+    'Appelle-moi',
     'Bilan hebdo',
     'Quitte ou double',
-    'Pomodoro 45m',
-    'Un plan',
   ];
 
   const chatThemeClass =
@@ -268,30 +278,52 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
           style={{ backgroundImage: `url(${state.avatarDataUrl})` }}
         />
       )}
-      {/* Authentic SMS Conversation Top Bar */}
+      {/* Authentic SMS / Multi-Persona Council Conversation Top Bar */}
       <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-md dark:border-white/[0.08] dark:bg-[#11151e]/95">
         <div className="flex min-w-0 items-center gap-3">
-          <CoachAvatar
-            name={state.coachName}
-            avatarDataUrl={state.avatarDataUrl}
-            moodState={state.moodState}
-            size="md"
-          />
+          {activeCouncil.length >= 2 ? (
+            <div className="flex shrink-0 -space-x-2.5">
+              {activeCouncil.slice(0, 3).map((m) => (
+                <div key={m.id} className="rounded-full ring-2 ring-white dark:ring-[#11151e]">
+                  <CoachAvatar
+                    name={m.name}
+                    avatarDataUrl={m.avatarDataUrl}
+                    moodState={state.moodState}
+                    size="sm"
+                    showRing={false}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <CoachAvatar
+              name={state.coachName}
+              avatarDataUrl={state.avatarDataUrl}
+              moodState={state.moodState}
+              size="md"
+            />
+          )}
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <h1 className="truncate text-[15px] font-bold text-slate-900 dark:text-white">
-                {state.coachName}
+                {activeCouncil.length >= 2
+                  ? `Conseil (${activeCouncil.map((m) => m.name).join(', ')})`
+                  : state.coachName}
               </h1>
               <span className={`h-2 w-2 shrink-0 rounded-full ${moodAccent.dot}`} />
             </div>
             <p
               className={`truncate text-[11px] font-medium ${
-                isTypingNow
-                  ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                  : 'text-slate-500 dark:text-slate-400'
+                isDeliberating
+                  ? 'text-violet-600 dark:text-violet-400 font-semibold animate-pulse'
+                  : isTypingNow
+                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              {isTypingNow ? (
+              {isDeliberating ? (
+                state.presenceStatus || 'Délibération en privé...'
+              ) : isTypingNow ? (
                 'écrit...'
               ) : (
                 <>
@@ -326,6 +358,13 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
         </div>
       )}
 
+      {/* Austerity Mode Banner */}
+      {state.austerityModeActive && (
+        <div className="flex items-center justify-center gap-1.5 bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white sc-solid-white">
+          <span>⚠️ Mode Austérité actif (+35% tarifs) — valide un défi pour le lever</span>
+        </div>
+      )}
+
       {/* Active Mandatory Check-In Banner */}
       {hasPendingCheckin && (
         <div className="flex items-center justify-between gap-2 bg-amber-500 px-3.5 py-1.5 text-[11px] font-bold text-white sc-solid-white">
@@ -342,12 +381,19 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
           const isUser = msg.sender === 'user';
           const prev = msgIdx > 0 ? messages[msgIdx - 1] : null;
           const next = msgIdx < messages.length - 1 ? messages[msgIdx + 1] : null;
+          const speakerKey = isUser ? 'user' : (msg.speakerId || 'lead');
+          const prevKey = prev ? (prev.sender === 'user' ? 'user' : (prev.speakerId || 'lead')) : null;
+          const nextKey = next ? (next.sender === 'user' ? 'user' : (next.speakerId || 'lead')) : null;
           const groupedWithPrev = Boolean(
-            prev && prev.sender === msg.sender && Math.abs(msg.timestamp - prev.timestamp) < 120_000
+            prev && prevKey === speakerKey && Math.abs(msg.timestamp - prev.timestamp) < 120_000
           );
           const groupedWithNext = Boolean(
-            next && next.sender === msg.sender && Math.abs(next.timestamp - msg.timestamp) < 120_000
+            next && nextKey === speakerKey && Math.abs(next.timestamp - msg.timestamp) < 120_000
           );
+          const speakerObj = !isUser && msg.speakerId ? councilById.get(msg.speakerId) : undefined;
+          const speakerLabel = speakerObj?.name || msg.speakerName || state.coachName;
+          const speakerAvatar = speakerObj?.avatarDataUrl ?? state.avatarDataUrl;
+          const showSpeakerHeader = !isUser && activeCouncil.length >= 2 && !groupedWithPrev;
           const showCoachAvatar = !isUser && !groupedWithNext;
           const isRead = (msg.readAt || 0) > 0;
           const isLatestUserMsg = isUser && msg.id === lastUserMsgId;
@@ -363,12 +409,24 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
                 groupedWithPrev ? 'mt-1' : msgIdx > 0 ? 'mt-3' : ''
               } ${msg.reaction ? 'mb-2.5' : ''}`}
             >
+              {showSpeakerHeader && (
+                <div className="mb-1 ml-10 flex items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    {speakerLabel}
+                  </span>
+                  {speakerObj?.roleLabel && (
+                    <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-400">
+                      {speakerObj.roleLabel}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className={`flex max-w-[86%] items-end gap-2 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
                 {!isUser && (
                   showCoachAvatar ? (
                     <CoachAvatar
-                      name={state.coachName}
-                      avatarDataUrl={state.avatarDataUrl}
+                      name={speakerLabel}
+                      avatarDataUrl={speakerAvatar}
                       moodState={msg.moodState}
                       size="sm"
                       showRing={false}
@@ -467,19 +525,36 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
                     </span>
                   </div>
                   <p className="mt-1 text-xs font-semibold sc-tabular text-slate-600 dark:text-slate-300">
-                    Tarif : <span className="text-slate-900 dark:text-white">{quote.price} {state.currencyLabel}</span>
+                    Tarif :{' '}
+                    <span className="text-slate-900 dark:text-white">
+                      {quote.effectivePrice ?? quote.price} {state.currencyLabel}
+                    </span>
                   </p>
+                  {quote.quoteMode === 'escalating' && quote.status === 'pending' && (
+                    <p className="mt-1 text-[10.5px] font-bold text-rose-600 dark:text-rose-400 animate-pulse">
+                      ⏱ Prix sous pression : +15 % toutes les 20 s si tu hésites
+                    </p>
+                  )}
+                  {quote.quoteMode === 'time_debt' && (quote.debtLockMin || 0) > 0 && (
+                    <p className="mt-1 rounded-lg bg-amber-50 px-2 py-1 text-[10.5px] font-bold text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
+                      ⚖️ Dette ce soir : verrouillage {quote.debtLockMin} min dès {quote.debtStartHour || 20}h00
+                    </p>
+                  )}
 
                   {quote.status === 'pending' ? (
                     <div className="mt-2.5 flex gap-2">
                       <button
                         type="button"
-                        disabled={actionBusyId === quote.id || frozen || state.balance < quote.price}
+                        disabled={actionBusyId === quote.id || frozen || state.balance < (quote.effectivePrice ?? quote.price)}
                         onClick={() => void handleAcceptQuote(quote.id)}
                         className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white sc-solid-white disabled:opacity-40 dark:bg-emerald-600"
                       >
                         <Check className="h-3.5 w-3.5" />
-                        <span>{state.balance < quote.price ? 'Solde insuffisant' : `Payer ${quote.price} ${state.currencyLabel}`}</span>
+                        <span>
+                          {state.balance < (quote.effectivePrice ?? quote.price)
+                            ? 'Solde insuffisant'
+                            : `Payer ${quote.effectivePrice ?? quote.price} ${state.currencyLabel}`}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -642,6 +717,15 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
           </div>
         )}
 
+        {/* Closed Private Deliberation Indicator (never shows internal debate!) */}
+        {isDeliberating && !isTypingNow && (
+          <div className="mt-2.5 flex items-center gap-2">
+            <div className="rounded-2xl border border-violet-200/80 bg-violet-50/90 px-3.5 py-2 text-[11.5px] font-semibold text-violet-800 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-200 animate-pulse">
+              🔒 {state.presenceStatus || 'Le Conseil délibère en privé...'}
+            </div>
+          </div>
+        )}
+
         {/* Realistic Animated 3-Dot SMS Typing Indicator (triggers right after "Vu ✓✓"!) */}
         {isTypingNow && (
           <div className="mt-2.5 flex items-end gap-2">
@@ -668,9 +752,21 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
         <div ref={endRef} />
       </div>
 
-      {/* Quick Chips + SMS Composer */}
-      <div className="border-t border-slate-200/80 bg-white px-3 pb-2.5 pt-2 dark:border-white/[0.08] dark:bg-[#11151e]">
+      {/* Quick Chips + @Mention Lobbying Chips + SMS Composer */}
+      <div className="relative z-10 border-t border-slate-200/80 bg-white px-3 pb-2.5 pt-2 dark:border-white/[0.08] dark:bg-[#11151e]">
         <div className="mb-2 flex gap-1.5 overflow-x-auto pb-0.5">
+          {activeCouncil.length >= 2 &&
+            activeCouncil.map((m) => (
+              <button
+                key={`at-${m.id}`}
+                type="button"
+                disabled={sending}
+                onClick={() => setDraft((prev) => (prev.startsWith(`@${m.name}`) ? prev : `@${m.name} ${prev}`))}
+                className="shrink-0 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-bold text-violet-700 transition active:scale-95 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300"
+              >
+                @{m.name}
+              </button>
+            ))}
           {quickChips.map((chip) => (
             <button
               key={chip}

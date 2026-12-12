@@ -122,18 +122,18 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v41.0.${{ github.run_number }}
-          name: "AdminHub v41.0.${{ github.run_number }} (Vision IA Preuves Photo · Mémoire Longue & Bilan /20 · Contrats · Vidéos Imposées · Présence Flottante · Shorts/Reels & Anti-Notifs)"
+          tag_name: v42.0.${{ github.run_number }}
+          name: "AdminHub v42.0.${{ github.run_number }} (Conseil Privé 2-5 IA · Coup de fil IA · Quarantaine Médias · Filtre Anti-Dopamine · Pause PIN persistante)"
           body: |
-            ### AdminHub v41.0 (`v41.0.${{ github.run_number }}`)
+            ### AdminHub v42.0 (`v42.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (~22 Mo · Android 8.0 à Android 15+).
+            Téléchargez et installez **`SentinelCam.apk`** (~22,3 Mo · Android 8.0 à Android 15+).
 
-            - **Vision IA multimodale (Preuves photo en direct)** : bouton Appareil Photo dans le chat (caméra forcée en direct, anti-triche galerie) analysé par **Gemini 2.5 Flash Vision** — elle voit réellement ce que tu montres, commente un détail précis et valide ou refuse tes défis/ordres/routine matinale automatiquement (avec vérification qualité locale en mode hors-ligne).
-            - **Mémoire longue psychologique + Heatmap horaire + Bilan Hebdo `/20`** : extraction automatique de tes excuses récurrentes, promesses (avec rappel de vérification automatique), objectifs et victoires, détection de ton heure de fragilité et rapport hebdomadaire complet `/20` consultable dans Ma Banque.
-            - **Contrats Spéciaux Signés (24 h à 7 j)** : *Mode Moine*, *Zéro Réseau avant 18 h*, *Sommeil Strict 23 h*, *Zéro Shorts & Reels* et *Plafond 90 m/j* — signables en un tap dans le chat ou Ma Banque avec application Android automatique, prime + remise fidélité à la clé.
-            - **Banque Photos & Vidéos imposées plus fréquentes + Présence Flottante (« petit diable »)** : lecture récursive des **photos ET vidéos** (`.mp4`, `.mkv`, `.webm`, `.mov`…) y compris dans les dossiers masqués, lecteur vidéo plein écran natif `TextureView` + fréquence réglable (*Modérée / Fréquente / Intense*) + bulle flottante déplaçable avec son portrait et ses remarques en direct.
-            - **Contrôle chirurgical + Anti-Notifications + Fond d’écran + Ancrages vie réelle** : blocage chirurgical **YouTube Shorts** seul / **Instagram Reels** seul / **Snapchat Spotlight** + filtre de mots-clés en direct, **Bouclier Anti-Notifications + Digest différé**, **Fond d’écran Accueil/Verrouillage** (depuis ton dossier ou image perso) + thèmes de fond du chat, **Podomètre matériel**, **Routine matinale anti-snooze**, **Boutique de privilèges réels** et **micro-taxe** optionnelle.
+            - **Le Conseil Privé (2 à 5 personnalités IA)** : configure entre 2 et 5 membres (prénoms, photos, rôles, sévérités). Avant chaque grosse décision, elles **délibèrent à huis clos dans un canal fermé inaccessible** (1 seul appel API gratuit ou vote pondéré hors-ligne), toutes peuvent te répondre avec leur propre avatar dans le chat, et tu peux en **interpeller une (`@Prénom`)** pour tenter de la rallier à ta cause.
+            - **Mémoire & Config 100 % persistantes après PIN d’urgence** : le code d’urgence met désormais le contrôle en **pause propre** sans rien effacer (souvenirs, Conseil, avatars, dossiers, clés API, rangs conservés) — reprise en 1 clic où elles se souviennent même de ta pause PIN (avec un bouton séparé de réinitialisation totale si besoin).
+            - **Appel audio simulé (#2) + Filtre Anti-Dopamine (#8) + Garde Nuit (#9) + Bouclier Heatmap (#11)** : écran d’appel entrant local avec portrait + voix TTS FR + micro, voile translucide Gris/Ambre non-bloquant, détecteur de mouvement nocturne pendant le couvre-feu et verrouillage préventif 15 min avant ton heure fragile.
+            - **Dette de temps & Prix progressif (#19) + Loyer hebdomadaire & Mode Austérité (#21)** : devis dont le prix grimpe si tu hésites, échanges (*15 min maintenant contre 2 h verrouillées ce soir*), loyer chaque lundi avec bascule en *Mode Austérité* si tu craques ton budget.
+            - **Retour des grosses features de contrôle natives** : **Quarantaine réversible de médias** (coffre caché `.nomedia` choisi par les IA avec restitution auto/PIN), **Mode Examen (liste blanche)**, **Écran Figé lecture seule**, **Détox Nucléaire**, **Verrouillage Quick Settings**, **Quarantaine nouvelles applis**, **Flash LED** et **Annonce vocale**.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

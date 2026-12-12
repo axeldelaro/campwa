@@ -460,9 +460,14 @@ object CoachControlExecutor {
                 }
                 val computed = store.computePassPrice(durMin, pkg, now)
                 val requestedPrice = args.optInt("price", computed)
-                // Guardrail: LLM price is clamped within [0.65x .. 1.8x] of deterministic market price
+                val quoteMode = args.optString("quote_mode", "standard").trim().lowercase(Locale.US)
+                    .let { if (it in setOf("standard", "escalating", "time_debt")) it else "standard" }
+                val debtLockMin = if (quoteMode == "time_debt") args.optInt("debt_lock_min", 120).coerceIn(30, 360) else 0
+                val debtStartHour = args.optInt("debt_start_hour", 20).coerceIn(18, 23)
+                // Guardrail: LLM price is clamped within [0.45x .. 1.8x] (cheaper floor allowed when trading a Time Debt!)
+                val minFactor = if (quoteMode == "time_debt") 0.45 else 0.65
                 val finalPrice = requestedPrice.coerceIn(
-                    (computed * 0.65).toInt().coerceAtLeast(10),
+                    (computed * minFactor).toInt().coerceAtLeast(10),
                     (computed * 1.80).toInt().coerceAtLeast(25)
                 )
                 val qId = "q-${CryptoProtocol.randomHex(5)}"
@@ -472,22 +477,30 @@ object CoachControlExecutor {
                     CoachQuote(
                         id = qId,
                         timestamp = now,
-                        expiresAt = now + 20 * 60_000L,
+                        expiresAt = now + (if (quoteMode == "escalating") 4 * 60_000L else 20 * 60_000L),
                         kind = kind,
                         targetPkg = pkg,
                         targetName = name,
                         durationMin = durMin,
                         price = finalPrice,
-                        status = "pending"
+                        status = "pending",
+                        quoteMode = quoteMode,
+                        debtLockMin = debtLockMin,
+                        debtStartHour = debtStartHour
                     )
                 )
                 store.lastDiscussedPkg = pkg
                 store.lastDiscussedAppName = name
+                val modeBadge = when (quoteMode) {
+                    "escalating" -> "⏱ Prix progressif · $name ($finalPrice $cur+)"
+                    "time_debt" -> "⚖️ Échange $name · $finalPrice $cur + ${formatMin(debtLockMin)} soir"
+                    else -> "💳 Devis $name · $durMin min = $finalPrice $cur"
+                }
                 ExecutedCoachAction(
                     "manage_wallet",
                     op,
                     true,
-                    "💳 Devis $name · $durMin min = $finalPrice $cur",
+                    modeBadge,
                     "Offre créée : $durMin min sur $name pour $finalPrice $cur.",
                     createdQuoteId = qId
                 )
@@ -1379,6 +1392,98 @@ object CoachControlExecutor {
                 ExecutedCoachAction("manage_device_discipline", op, true, "🔇 Digest : ${undel.size} notif(s)", "Notifications en attente consultées.")
             }
 
+            "trigger_simulated_call" -> {
+                val members = CoachCouncilEngine.getActiveMembers(store)
+                val reqCallerId = args.optString("caller_id", "").trim()
+                val caller = members.firstOrNull { it.id == reqCallerId } ?: members.first()
+                val script = args.optString("script", "").trim()
+                    .ifEmpty { "Allô ? C’est ${caller.name}. Tu as décroché, c’est bien. Pose ton téléphone maintenant et reprends le contrôle." }
+                    .take(260)
+                store.lastSimulatedCallAtMs = now
+                val ok = CoachSimulatedCallActivity.launch(context, caller.id, caller.name, "Appel entrant · ${caller.roleLabel}", script)
+                ExecutedCoachAction("manage_device_discipline", op, ok, if (ok) "📞 Appel de ${caller.name}" else "", script)
+            }
+
+            "set_screen_tint_filter" -> {
+                val mode = args.optString("mode", "dim_gray").trim().lowercase(Locale.US)
+                    .let { if (it in setOf("off", "dim_gray", "amber_night")) it else "dim_gray" }
+                store.screenTintMode = mode
+                CoachScreenTintOverlay.syncMode(context, mode)
+                val label = when (mode) {
+                    "amber_night" -> "🟠 Voile nuit ambre"
+                    "dim_gray" -> "🌫 Voile gris anti-dopamine"
+                    else -> "Filtre écran retiré"
+                }
+                ExecutedCoachAction("manage_device_discipline", op, true, label, "Filtre écran : $mode.")
+            }
+
+            "toggle_night_motion_guard" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.nightMotionGuardEnabled = enabled
+                CoachNightMotionGuard.syncWithCurfewState(context, store, prefs, now)
+                ExecutedCoachAction("manage_device_discipline", op, true, if (enabled) "🌙 Garde nuit ON" else "Garde nuit OFF", "Détection mouvement couvre-feu mise à jour.")
+            }
+
+            "quarantine_media" -> {
+                val cnt = args.optInt("count", 2).coerceIn(1, 8)
+                val hrs = args.optInt("duration_hours", 12).coerceIn(1, 168)
+                val reason = args.optString("reason", "Quarantaine disciplinaire").trim().take(120)
+                val by = args.optString("by", store.coachName).trim().take(32)
+                val (moved, detail) = CoachMediaQuarantineHelper.quarantineRecentMedia(context, store, cnt, hrs, reason, by)
+                ExecutedCoachAction("manage_device_discipline", op, moved > 0, if (moved > 0) "📦 $moved média(s) en quarantaine (${hrs}h)" else "", detail)
+            }
+
+            "release_quarantined_media" -> {
+                val n = CoachMediaQuarantineHelper.releaseAllNow(context, store)
+                ExecutedCoachAction("manage_device_discipline", op, true, if (n > 0) "📂 $n média(s) restitué(s)" else "", "Quarantaine libérée ($n fichier(s)).")
+            }
+
+            "speak_voice_announcement" -> {
+                val txt = args.optString("text", "").trim().take(220)
+                if (txt.isEmpty()) return ExecutedCoachAction("manage_device_discipline", op, false, "", "Texte vide")
+                com.sentinelcam.app.data.DeviceActionHelper.speakText(context, txt)
+                ExecutedCoachAction("manage_device_discipline", op, true, "🔊 Annonce vocale", txt)
+            }
+
+            "flash_torch_signal" -> {
+                val blinks = args.optInt("blinks", 3).coerceIn(1, 6)
+                Thread {
+                    for (i in 0 until blinks) {
+                        com.sentinelcam.app.data.DeviceActionHelper.setTorch(context, true)
+                        try { Thread.sleep(240L) } catch (_: Throwable) {}
+                        com.sentinelcam.app.data.DeviceActionHelper.setTorch(context, false)
+                        if (i < blinks - 1) try { Thread.sleep(200L) } catch (_: Throwable) {}
+                    }
+                }.start()
+                ExecutedCoachAction("manage_device_discipline", op, true, "🔦 Signal flash LED", "Rappel lumineux envoyé.")
+            }
+
+            "ring_alert_short" -> {
+                val sec = args.optInt("seconds", 5).coerceIn(3, 12)
+                com.sentinelcam.app.data.DeviceActionHelper.setRinging(context, true, sec)
+                ExecutedCoachAction("manage_device_discipline", op, true, "🔔 Sonnerie rappel (${sec}s)", "Alerte sonore déclenchée.")
+            }
+
+            "toggle_quick_settings_guard" -> {
+                val enabled = args.optBoolean("enabled", true)
+                prefs.quickSettingsGuardEnabled = enabled
+                ExecutedCoachAction("manage_device_discipline", op, true, if (enabled) "🛡 Volet raccourcis verrouillé" else "Volet raccourcis libre", "Protection Quick Settings mise à jour.")
+            }
+
+            "activate_nuclear_detox" -> {
+                val hrs = args.optInt("hours", 2).coerceIn(1, 12)
+                val scStore = SelfControlStore(context)
+                val until = now + hrs * 3_600_000L
+                scStore.nuclearDetoxUntilMs = until
+                store.spendingFreezeUntilMs = maxOf(store.spendingFreezeUntilMs, until)
+                for (pkg in store.getManagedDistractionPackages()) {
+                    val label = ScreenTimeHelper.resolveAppName(context.packageManager, pkg)
+                    prefs.setAppLockRule(pkg, label, until)
+                }
+                CameraForegroundService.syncAccessChannels(context)
+                ExecutedCoachAction("manage_device_discipline", op, true, "☢️ Détox Nucléaire (${hrs}h)", "Toutes les distractions et achats verrouillés ${hrs}h.")
+            }
+
             else -> ExecutedCoachAction("manage_device_discipline", op, false, "", "Opération discipline inconnue : $op")
         }
     }
@@ -1504,6 +1609,14 @@ object CoachControlExecutor {
 
     /* ==================== DIRECT INTERACTIVE BUTTON HANDLERS (QUOTE / CHALLENGE) ==================== */
 
+    fun computeEffectiveQuotePrice(q: CoachQuote, nowMs: Long = System.currentTimeMillis()): Int {
+        if (q.quoteMode != "escalating") return q.price
+        val elapsedSec = ((nowMs - q.timestamp).coerceAtLeast(0L) / 1000L).toInt()
+        val steps = (elapsedSec / 20).coerceAtMost(6)
+        val mult = 1.0 + steps * 0.15
+        return (Math.round((q.price * mult) / 5.0) * 5).toInt().coerceAtLeast(q.price)
+    }
+
     fun acceptQuote(context: Context, quoteId: String): Pair<Boolean, String> {
         val store = CoachStore(context)
         val prefs = PortalPreferences(context)
@@ -1517,15 +1630,16 @@ object CoachControlExecutor {
         if (store.isSpendingFrozenNow(now)) {
             return Pair(false, "Tes achats sont gelés pour le moment. Pas question de contourner ça.")
         }
-        if (store.balance < q.price) {
-            return Pair(false, "Tu n’as que ${store.balance} ${store.currencyLabel}, il te faut ${q.price} ${store.currencyLabel}. Fais un défi ou attends.")
+        val effectivePrice = computeEffectiveQuotePrice(q, now)
+        if (store.balance < effectivePrice) {
+            return Pair(false, "Tu n’as que ${store.balance} ${store.currencyLabel}, il te faut $effectivePrice ${store.currencyLabel}. Fais un défi ou attends.")
         }
 
         val tx = store.debit(
-            q.price,
+            effectivePrice,
             "pass",
             "Pass ${q.targetName} (${q.durationMin} min)",
-            "Autorisation temporaire accordée par ${store.coachName}."
+            if (q.quoteMode == "time_debt") "Échange avec dette de temps ce soir (${q.debtLockMin} min)." else "Autorisation temporaire accordée."
         ) ?: return Pair(false, "Solde insuffisant.")
 
         store.db.updateQuoteStatus(q.id, "accepted")
@@ -1537,19 +1651,44 @@ object CoachControlExecutor {
         if (q.kind == "unlock_schedule") {
             prefs.curfewBypassUntilMs = now + q.durationMin * 60_000L
         }
+
+        var debtNote = ""
+        if (q.quoteMode == "time_debt" && q.debtLockMin > 0) {
+            val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+            val startH = q.debtStartHour.coerceIn(18, 23)
+            if (cal.get(java.util.Calendar.HOUR_OF_DAY) >= startH) {
+                cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            }
+            cal.set(java.util.Calendar.HOUR_OF_DAY, startH)
+            cal.set(java.util.Calendar.MINUTE, 0)
+            cal.set(java.util.Calendar.SECOND, 0)
+            store.db.upsertTimeDebt(
+                CoachTimeDebtItem(
+                    id = "debt-${CryptoProtocol.randomHex(5)}",
+                    timestamp = now,
+                    triggerAt = cal.timeInMillis,
+                    durationMin = q.debtLockMin,
+                    reason = "Contrepartie du pass ${q.targetName} (${q.durationMin} min)",
+                    status = "scheduled"
+                )
+            )
+            debtNote = " Dette programmée : verrouillage strict de ${formatMin(q.debtLockMin)} à ${startH}h00."
+        }
+
         AccessibilityPinShieldOverlay.hide()
         CameraForegroundService.syncAccessChannels(context)
         SentinelDnsVpnService.reloadRules(context)
 
         val reply = when (store.getMoodState()) {
-            CoachStore.MOOD_INFLEXIBLE -> "Payé (${q.price} ${store.currencyLabel}). Tu as ${q.durationMin} minutes sur ${q.targetName}, pas une seconde de plus. Il te reste ${tx.balanceAfter} ${store.currencyLabel}."
-            CoachStore.MOOD_SEVERITE -> "C’est débité (${q.price} ${store.currencyLabel}). Profite de tes ${q.durationMin} min sur ${q.targetName}, à la fin ça referme direct."
-            CoachStore.MOOD_VIGILANTE -> "C’est bon, ${q.durationMin} min débloquées sur ${q.targetName}. Il te reste ${tx.balanceAfter} ${store.currencyLabel}, gère bien ton budget."
-            else -> "Parfait, je t’ai ouvert ${q.targetName} pour ${q.durationMin} minutes. Il te reste ${tx.balanceAfter} ${store.currencyLabel}."
+            CoachStore.MOOD_INFLEXIBLE -> "Payé ($effectivePrice ${store.currencyLabel}). Tu as ${q.durationMin} minutes sur ${q.targetName}, pas une seconde de plus.$debtNote Il te reste ${tx.balanceAfter} ${store.currencyLabel}."
+            CoachStore.MOOD_SEVERITE -> "C’est débité ($effectivePrice ${store.currencyLabel}). Profite de tes ${q.durationMin} min sur ${q.targetName}, à la fin ça referme direct.$debtNote"
+            CoachStore.MOOD_VIGILANTE -> "C’est bon, ${q.durationMin} min débloquées sur ${q.targetName}.$debtNote Il te reste ${tx.balanceAfter} ${store.currencyLabel}."
+            else -> "Parfait, je t’ai ouvert ${q.targetName} pour ${q.durationMin} minutes.$debtNote Il te reste ${tx.balanceAfter} ${store.currencyLabel}."
         }
         val badges = JSONArray().apply {
             put("⏱ Pass ${q.targetName} (${q.durationMin} min)")
-            put("💳 -${q.price} ${store.currencyLabel}")
+            put("💳 -$effectivePrice ${store.currencyLabel}")
+            if (debtNote.isNotEmpty()) put("⚖️ Dette ${formatMin(q.debtLockMin)} à ${q.debtStartHour}h")
         }
         store.db.insertMessage(
             CoachMessage(
@@ -1653,12 +1792,17 @@ object CoachControlExecutor {
         if (ch.category in setOf("focus", "work", "double_or_nothing")) {
             store.markRitualDoneToday("focus")
         }
+        var austerityLiftedNote = ""
+        if (store.austerityModeActive) {
+            store.austerityModeActive = false
+            austerityLiftedNote = " Mode Austérité levé grâce à ton effort !"
+        }
         val gained = tx?.amount ?: 0
         val reply = when {
-            isWager -> "Tu as tenu parole sur le Quitte ou Double. J’aime ça : +$gained ${store.currencyLabel} sur ton compte (solde : ${store.balance} ${store.currencyLabel}). Tu remontes dans mon estime."
-            gained <= 0 -> "Défi validé. Tu as déjà atteint ton plafond de primes du jour, mais je note ta discipline."
-            store.getMoodState() == CoachStore.MOOD_INFLEXIBLE -> "Bien. C’est ce que j’attends de toi. +$gained ${store.currencyLabel} sur ton compte."
-            else -> "Très bien tenu. Je te crédite +$gained ${store.currencyLabel} (solde : ${store.balance} ${store.currencyLabel}). Continue comme ça."
+            isWager -> "Tu as tenu parole sur le Quitte ou Double. J’aime ça : +$gained ${store.currencyLabel} sur ton compte (solde : ${store.balance} ${store.currencyLabel}).$austerityLiftedNote"
+            gained <= 0 -> "Défi validé. Tu as déjà atteint ton plafond de primes du jour, mais je note ta discipline.$austerityLiftedNote"
+            store.getMoodState() == CoachStore.MOOD_INFLEXIBLE -> "Bien. C’est ce que j’attends de toi. +$gained ${store.currencyLabel} sur ton compte.$austerityLiftedNote"
+            else -> "Très bien tenu. Je te crédite +$gained ${store.currencyLabel} (solde : ${store.balance} ${store.currencyLabel}).$austerityLiftedNote"
         }
         store.db.insertMessage(
             CoachMessage(

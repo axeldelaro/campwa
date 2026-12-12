@@ -183,6 +183,40 @@ export interface SentinelNativePluginContract {
   redeemCoachShopItem(options: { id: string }): Promise<CoachState>;
   completeMorningRoutineNow(): Promise<CoachState>;
   deactivateCoachWithPin(options: { pin: string }): Promise<CoachState>;
+  resumeCoachAfterPause(): Promise<CoachState>;
+  factoryResetCoachWithPin(options: { pin: string }): Promise<CoachState>;
+  upsertCouncilMember(options: {
+    id?: string;
+    name: string;
+    roleKey?: 'strategist' | 'psychologist' | 'financier' | 'wellness' | 'mentor';
+    roleLabel?: string;
+    strictness?: number;
+    voiceStyle?: 'direct' | 'teasing' | 'mentor';
+    personalityNote?: string;
+    enabled?: boolean;
+  }): Promise<CoachState>;
+  deleteCouncilMember(options: { id: string }): Promise<CoachState>;
+  updateCouncilMemberAvatar(options: { memberId: string; dataUrl: string }): Promise<CoachState>;
+  testCoachSimulatedCall(options?: { callerId?: string }): Promise<CoachState>;
+  quarantineCoachMediaNow(options?: { count?: number; durationHours?: number }): Promise<CoachState>;
+  releaseCoachQuarantinedMedia(options?: { pin?: string }): Promise<CoachState>;
+  updateCoachV42Settings(options: {
+    councilEnabled?: boolean;
+    screenTintMode?: 'off' | 'dim_gray' | 'amber_night';
+    screenTintAutoEnabled?: boolean;
+    nightMotionGuardEnabled?: boolean;
+    heatmapAutoShieldEnabled?: boolean;
+    weeklyRentEnabled?: boolean;
+    weeklyRentAmount?: number;
+    simulatedCallsEnabled?: boolean;
+    mediaQuarantineAutoAllowed?: boolean;
+    quickSettingsGuardEnabled?: boolean;
+    quarantineNewApps?: boolean;
+    incognitoBlockEnabled?: boolean;
+    startExamModeMin?: number;
+    freezeScreenSec?: number;
+    startNuclearDetoxHours?: number;
+  }): Promise<CoachState>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void

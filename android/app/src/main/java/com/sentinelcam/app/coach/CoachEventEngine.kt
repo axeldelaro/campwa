@@ -55,6 +55,10 @@ object CoachEventEngine {
     private var started = false
     @Volatile
     var isCoachTyping: Boolean = false
+    @Volatile
+    var isCouncilDeliberating: Boolean = false
+    @Volatile
+    var deliberationStatusLabel: String = ""
     private var appCtxRef: Context? = null
 
     private val recentBlockedBurst = ConcurrentHashMap<String, MutableList<Long>>()
@@ -158,6 +162,8 @@ object CoachEventEngine {
     fun stop() {
         started = false
         CoachStepCounterHelper.stop()
+        CoachNightMotionGuard.stop()
+        CoachScreenTintOverlay.hide()
         CoachFloatingPresenceOverlay.dismissNow()
         mainHandler.removeCallbacks(heartbeatRunnable)
         if (unlockReceiverRegistered) {
@@ -201,8 +207,21 @@ object CoachEventEngine {
         CoachMemoryEngine.ingestUserMessagePatterns(store, cleanText, now)
         notifyCoachStateChanged()
 
+        val activeCouncil = CoachCouncilEngine.getActiveMembers(store)
+        val willDeliberate = CoachCouncilEngine.shouldDeliberate(cleanText, store, activeCouncil)
+        if (willDeliberate) {
+            isCouncilDeliberating = true
+            deliberationStatusLabel = CoachCouncilEngine.formatDeliberationStatus(activeCouncil)
+            notifyCoachStateChanged()
+        }
+
         val decisionStartMs = System.currentTimeMillis()
-        val decision = CoachLlmClient.generateDecision(appCtx, cleanText)
+        val decision = try {
+            CoachLlmClient.generateDecision(appCtx, cleanText)
+        } finally {
+            isCouncilDeliberating = false
+            deliberationStatusLabel = ""
+        }
 
         // Realistic human "Envoyé -> Vu" beat (slightly longer when in tension / Inflexible mood!)
         val grudgeActive = store.grudgeUntilMs > now
@@ -295,34 +314,44 @@ object CoachEventEngine {
                 if (ex.createdContractId != null) createdContractId = ex.createdContractId
             }
 
-            val bubbles = CoachHumanPresenceEngine.toHumanBubbles(
-                decision.reply,
-                decision.bubbles.takeIf { it.isNotEmpty() }
-            ).ifEmpty {
-                listOf(CoachHumanPresenceEngine.cleanSingleBubble(decision.reply)).filter { it.isNotEmpty() }
+            val speakerBubbles: List<CouncilMemberBubble> = if (decision.speakerBubbles.isNotEmpty()) {
+                decision.speakerBubbles
+            } else {
+                val lead = activeCouncil.firstOrNull()
+                val rawB = CoachHumanPresenceEngine.toHumanBubbles(
+                    decision.reply,
+                    decision.bubbles.takeIf { it.isNotEmpty() }
+                ).ifEmpty {
+                    listOf(CoachHumanPresenceEngine.cleanSingleBubble(decision.reply)).filter { it.isNotEmpty() }
+                }
+                rawB.map { CouncilMemberBubble(lead?.id ?: "lead", lead?.name ?: store.coachName, it) }
             }
-            combinedReply = bubbles.joinToString("\n")
+            combinedReply = speakerBubbles.joinToString("\n") {
+                if (activeCouncil.size >= 2) "${it.memberName} : ${it.text}" else it.text
+            }
             val currentMood = store.getMoodState()
 
-            for ((idx, bubbleText) in bubbles.withIndex()) {
-                val typingMs = CoachHumanPresenceEngine.computeBubbleTypingDelayMs(bubbleText, idx, currentMood)
+            for ((idx, sbItem) in speakerBubbles.withIndex()) {
+                val typingMs = CoachHumanPresenceEngine.computeBubbleTypingDelayMs(sbItem.text, idx, currentMood)
                 try {
                     Thread.sleep(typingMs)
                 } catch (_: Throwable) {
                 }
-                val isLast = idx == bubbles.lastIndex
+                val isLast = idx == speakerBubbles.lastIndex
                 val ts = System.currentTimeMillis()
                 val coachMsg = CoachMessage(
                     id = "c-${CryptoProtocol.randomHex(6)}",
                     timestamp = ts,
                     sender = "coach",
-                    body = bubbleText,
+                    body = sbItem.text,
                     moodState = currentMood,
                     engineSource = decision.engineSource,
                     actionsJson = if (isLast) badgesArr.toString() else "[]",
                     quoteId = if (isLast) createdQuoteId else null,
                     challengeId = if (isLast) createdChallengeId else null,
-                    contractId = if (isLast) createdContractId else null
+                    contractId = if (isLast) createdContractId else null,
+                    speakerId = sbItem.memberId,
+                    speakerName = sbItem.memberName
                 )
                 store.db.insertMessage(coachMsg)
                 store.lastCoachMessageAtMs = ts
@@ -349,7 +378,64 @@ object CoachEventEngine {
         CoachChatTurnResult(userMsg, lastCoachMsg, combinedReply, badgesList, decision.engineSource)
     }
 
-    /* ==================== V39/V41 REAL-TIME SECURITY, SURGICAL FEED & BYPASS EVENT HOOKS ==================== */
+    /* ==================== V39/V41/V42 REAL-TIME SECURITY, CALLS, SURGICAL FEED & BYPASS EVENT HOOKS ==================== */
+
+    fun onSimulatedCallFinished(
+        context: Context,
+        callerId: String,
+        callerName: String,
+        outcome: String,
+        note: String
+    ) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                val u = CoachVoiceStyleEngine.formatUserTag(store)
+                when (outcome) {
+                    "declined", "missed" -> {
+                        store.adjustMood(+10, "Appel de $callerName ignoré/raccroché")
+                        store.adjustTrust(-5)
+                        postProactiveCoachMessage(
+                            appCtx,
+                            store,
+                            "Tu me raccroches au nez$u ? Très bien, je retiens. Reviens me parler ici quand tu seras prêt à assumer.",
+                            notify = true,
+                            actionsJson = JSONArray().put("📞 Appel manqué ($callerName)").toString(),
+                            speakerId = callerId,
+                            speakerName = callerName
+                        )
+                    }
+                    "voice_replied" -> {
+                        store.adjustMood(-4, "A répondu à l’appel de $callerName")
+                        store.adjustTrust(+3)
+                        postProactiveCoachMessage(
+                            appCtx,
+                            store,
+                            "Appel terminé$u. J’ai bien entendu ta réponse (« ${note.take(90)} »). Tiens parole maintenant.",
+                            notify = false,
+                            actionsJson = JSONArray().put("📞 Appel décroché ($callerName)").toString(),
+                            speakerId = callerId,
+                            speakerName = callerName
+                        )
+                    }
+                    else -> {
+                        store.adjustMood(-3, "Appel de recadrage écouté")
+                        postProactiveCoachMessage(
+                            appCtx,
+                            store,
+                            "Bien que tu aies décroché$u. Maintenant tu appliques ce qu’on vient de se dire.",
+                            notify = false,
+                            actionsJson = JSONArray().put("📞 Appel décroché ($callerName)").toString(),
+                            speakerId = callerId,
+                            speakerName = callerName
+                        )
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+    }
 
     fun onSurgicalFeedBlocked(context: Context, feedLabel: String) {
         val appCtx = context.applicationContext
@@ -808,6 +894,118 @@ object CoachEventEngine {
         CoachMemoryEngine.checkAndEmitWeeklyReportIfDue(context, store, prefs, now)
         CoachHumanPresenceEngine.checkSilenceGhosting(context, store, now)
 
+        // 4c-v42a. Sync Night Motion Guard (#9) & Anti-Dopamine Screen Tint Filter (#8)
+        CoachNightMotionGuard.syncWithCurfewState(context, store, prefs, now)
+        val desiredTint = when {
+            store.screenTintMode != "off" -> store.screenTintMode
+            !store.screenTintAutoEnabled -> "off"
+            prefs.isCurfewActiveNow(now) || hour >= 22 && cal.get(Calendar.MINUTE) >= 30 || hour < 6 -> "amber_night"
+            prefs.globalDailyLimitMinutes > 0 && telemetry.todayTotalMinutes >= prefs.globalDailyLimitMinutes -> "dim_gray"
+            else -> "off"
+        }
+        CoachScreenTintOverlay.syncMode(context, desiredTint)
+
+        // 4c-v42b. Auto-Release Expired Quarantined Media
+        val releasedMedia = CoachMediaQuarantineHelper.releaseExpiredMediaIfDue(context, store, now)
+        if (releasedMedia > 0) {
+            postProactiveCoachMessage(
+                context,
+                store,
+                "La quarantaine est terminée : je t’ai restitué $releasedMedia média(s) à leur place d’origine.",
+                notify = true,
+                actionsJson = JSONArray().put("📂 $releasedMedia média(s) restitué(s)").toString()
+            )
+        }
+
+        // 4c-v42c. Enforce Scheduled Time Debts (#19: "15 min maintenant contre 2h verrouillées ce soir")
+        val dueDebts = store.db.queryTimeDebts(onlyScheduled = true).filter { now >= it.triggerAt }
+        for (debt in dueDebts) {
+            store.db.upsertTimeDebt(debt.copy(status = "enforced"))
+            val lockUntil = now + debt.durationMin * 60_000L
+            for (pkg in store.getManagedDistractionPackages()) {
+                val label = ScreenTimeHelper.resolveAppName(context.packageManager, pkg)
+                prefs.setAppLockRule(pkg, label, lockUntil)
+            }
+            CameraForegroundService.syncAccessChannels(context)
+            val fin = CoachCouncilEngine.getActiveMembers(store).firstOrNull { it.roleKey == "financier" }
+                ?: CoachCouncilEngine.getActiveMembers(store).first()
+            postProactiveCoachMessage(
+                context,
+                store,
+                "L’heure de régler ta dette de temps est arrivée : je verrouille tes distractions pendant ${CoachControlExecutor.formatMin(debt.durationMin)} (${debt.reason}).",
+                notify = true,
+                actionsJson = JSONArray().put("⚖️ Dette appliquée (${CoachControlExecutor.formatMin(debt.durationMin)})").toString(),
+                speakerId = fin.id,
+                speakerName = fin.name
+            )
+        }
+
+        // 4c-v42d. Weekly Monday Rent & Automatic Austerity Mode (#21)
+        if (store.weeklyRentEnabled && cal.get(Calendar.DAY_OF_WEEK) == Calendar.MONDAY && hour in 7..22) {
+            val weekKey = java.text.SimpleDateFormat("yyyy-'W'ww", java.util.Locale.US).format(java.util.Date(now))
+            if (store.lastRentWeekKey != weekKey) {
+                store.lastRentWeekKey = weekKey
+                val rent = store.weeklyRentAmount
+                val fin = CoachCouncilEngine.getActiveMembers(store).firstOrNull { it.roleKey == "financier" }
+                    ?: CoachCouncilEngine.getActiveMembers(store).first()
+                if (store.balance >= rent) {
+                    store.debit(rent, "fine", "Loyer hebdomadaire", "Charge fixe du lundi.")
+                    postProactiveCoachMessage(
+                        context,
+                        store,
+                        "Lundi matin : ton loyer hebdomadaire de $rent ${store.currencyLabel} est prélevé. Solde restant : ${store.balance} ${store.currencyLabel}. Tiens ton budget.",
+                        notify = true,
+                        actionsJson = JSONArray().put("🏛 Loyer -$rent ${store.currencyLabel}").toString(),
+                        speakerId = fin.id,
+                        speakerName = fin.name
+                    )
+                } else {
+                    if (store.balance > 0) {
+                        store.debit(store.balance, "fine", "Loyer hebdomadaire (impayé partiel)", "Solde insuffisant pour le loyer.", allowZeroFloor = true)
+                    }
+                    store.austerityModeActive = true
+                    store.adjustMood(+14, "Loyer hebdomadaire impayé -> Mode Austérité")
+                    postProactiveCoachMessage(
+                        context,
+                        store,
+                        "Tu n’avais même pas de quoi couvrir ton loyer de $rent ${store.currencyLabel}. Je passe le compte en Mode Austérité (+35 % sur les tarifs, boutique suspendue) jusqu’à ce que tu valides un défi sérieux.",
+                        notify = true,
+                        actionsJson = JSONArray().put("⚠️ Mode Austérité activé").toString(),
+                        speakerId = fin.id,
+                        speakerName = fin.name
+                    )
+                }
+            }
+        }
+
+        // 4c-v42e. Heatmap Auto-Preventive Shield (#11: 15 min BEFORE historical weakest hour!)
+        if (store.heatmapAutoShieldEnabled && store.lastHeatmapShieldDay != todayKey) {
+            val (weakH, _) = CoachMemoryEngine.analyzeVulnerableAndPeakHours(store)
+            if (weakH != null) {
+                val curMinOfDay = hour * 60 + cal.get(Calendar.MINUTE)
+                val targetStart = ((weakH * 60 - 15) + 1440) % 1440
+                if (kotlin.math.abs(curMinOfDay - targetStart) <= 10) {
+                    store.lastHeatmapShieldDay = todayKey
+                    val lockUntil = now + 75 * 60_000L
+                    for (pkg in store.getManagedDistractionPackages()) {
+                        val label = ScreenTimeHelper.resolveAppName(context.packageManager, pkg)
+                        prefs.setAppLockRule(pkg, label, lockUntil)
+                    }
+                    CameraForegroundService.syncAccessChannels(context)
+                    val strat = CoachCouncilEngine.getActiveMembers(store).first()
+                    postProactiveCoachMessage(
+                        context,
+                        store,
+                        "Ta heatmap montre que tu craques souvent vers ${weakH}h. J’arme le bouclier préventif 15 min avant pour te protéger sur ce créneau.",
+                        notify = true,
+                        actionsJson = JSONArray().put("🛡 Bouclier préventif (${weakH}h)").toString(),
+                        speakerId = strat.id,
+                        speakerName = strat.name
+                    )
+                }
+            }
+        }
+
         // 4c-ter. V41 Daily Auto-Wallpaper from defined folder
         if (store.wallpaperAutoMode == "daily" && store.photoBankFolderPath.isNotEmpty() &&
             store.lastWallpaperChangeDay != todayKey && hour in 7..22
@@ -1071,7 +1269,9 @@ object CoachEventEngine {
         notify: Boolean = true,
         actionsJson: String = "[]",
         quoteId: String? = null,
-        challengeId: String? = null
+        challengeId: String? = null,
+        speakerId: String? = null,
+        speakerName: String? = null
     ) {
         val now = System.currentTimeMillis()
         store.lastProactiveMsgAtMs = now
@@ -1085,7 +1285,9 @@ object CoachEventEngine {
             engineSource = "offline",
             actionsJson = actionsJson,
             quoteId = quoteId,
-            challengeId = challengeId
+            challengeId = challengeId,
+            speakerId = speakerId ?: "lead",
+            speakerName = speakerName ?: store.coachName
         )
         store.db.insertMessage(msg)
         notifyCoachStateChanged()
@@ -1118,6 +1320,8 @@ object CoachEventEngine {
                 put("contractId", m.contractId ?: JSONObject.NULL)
                 put("imageThumb", m.imageThumb ?: JSONObject.NULL)
                 put("proofStatus", m.proofStatus ?: JSONObject.NULL)
+                put("speakerId", m.speakerId ?: JSONObject.NULL)
+                put("speakerName", m.speakerName ?: JSONObject.NULL)
             })
         }
 
@@ -1133,6 +1337,10 @@ object CoachEventEngine {
                 put("targetName", q.targetName)
                 put("durationMin", q.durationMin)
                 put("price", q.price)
+                put("effectivePrice", CoachControlExecutor.computeEffectiveQuotePrice(q, now))
+                put("quoteMode", q.quoteMode)
+                put("debtLockMin", q.debtLockMin)
+                put("debtStartHour", q.debtStartHour)
                 put("status", effStatus)
             })
         }
@@ -1330,6 +1538,49 @@ object CoachEventEngine {
             })
         }
 
+        // V42 Council Roster (CLOSED private deliberation transcripts are NEVER exposed here!)
+        val councilMembers = CoachCouncilEngine.ensureDefaultCouncil(store)
+        val councilArr = JSONArray()
+        for (cm in councilMembers) {
+            val av = if (cm.isLead) store.getAvatarDataUrl() else store.getCouncilAvatarDataUrl(cm.id)
+            councilArr.put(JSONObject().apply {
+                put("id", cm.id)
+                put("name", cm.name)
+                put("roleKey", cm.roleKey)
+                put("roleLabel", cm.roleLabel)
+                put("strictness", cm.strictness)
+                put("voiceStyle", cm.voiceStyle)
+                put("personalityNote", cm.personalityNote)
+                put("isLead", cm.isLead)
+                put("enabled", cm.enabled)
+                put("avatarDataUrl", av ?: JSONObject.NULL)
+            })
+        }
+
+        val quarArr = JSONArray()
+        for (qm in store.db.queryQuarantinedMedia(onlyActive = true)) {
+            quarArr.put(JSONObject().apply {
+                put("id", qm.id)
+                put("timestamp", qm.timestamp)
+                put("fileName", qm.fileName)
+                put("mediaType", qm.mediaType)
+                put("reason", qm.reason)
+                put("quarantinedBy", qm.quarantinedBy)
+                put("releaseAt", qm.releaseAt)
+            })
+        }
+
+        val debtsArr = JSONArray()
+        for (td in store.db.queryTimeDebts(onlyScheduled = true)) {
+            debtsArr.put(JSONObject().apply {
+                put("id", td.id)
+                put("triggerAt", td.triggerAt)
+                put("durationMin", td.durationMin)
+                put("reason", td.reason)
+                put("status", td.status)
+            })
+        }
+
         return JSONObject().apply {
             put("coachEnabled", store.coachEnabled)
             put("coachName", store.coachName)
@@ -1343,7 +1594,15 @@ object CoachEventEngine {
             put("moodLabel", store.getMoodLabelFr())
             put("postureLabel", posture.labelFr)
             put("isCoachTyping", isCoachTyping)
-            put("presenceStatus", CoachHumanPresenceEngine.resolveLivePresenceStatus(store, isCoachTyping, now))
+            put("isCouncilDeliberating", isCouncilDeliberating)
+            put(
+                "presenceStatus",
+                if (isCouncilDeliberating && deliberationStatusLabel.isNotEmpty()) {
+                    deliberationStatusLabel
+                } else {
+                    CoachHumanPresenceEngine.resolveLivePresenceStatus(store, isCoachTyping, now)
+                }
+            )
             put("voiceStyle", store.voiceStyle)
             put("customBio", store.customBio)
             put("grudgeActive", store.grudgeUntilMs > now)
@@ -1453,6 +1712,28 @@ object CoachEventEngine {
             put("longMemories", longMemArr)
             put("shieldedNotifs", shieldedArr)
             put("shopItems", shopArr)
+            put("councilEnabled", store.councilEnabled)
+            put("councilMembers", councilArr)
+            put("pausedByEmergencyPin", store.pausedByEmergencyPin)
+            put("hasExistingSetup", store.hasExistingSetup())
+            put("emergencyPauseCount", store.emergencyPauseCount)
+            put("screenTintMode", store.screenTintMode)
+            put("screenTintAutoEnabled", store.screenTintAutoEnabled)
+            put("nightMotionGuardEnabled", store.nightMotionGuardEnabled)
+            put("heatmapAutoShieldEnabled", store.heatmapAutoShieldEnabled)
+            put("weeklyRentEnabled", store.weeklyRentEnabled)
+            put("weeklyRentAmount", store.weeklyRentAmount)
+            put("austerityModeActive", store.austerityModeActive)
+            put("simulatedCallsEnabled", store.simulatedCallsEnabled)
+            put("mediaQuarantineAutoAllowed", store.mediaQuarantineAutoAllowed)
+            put("quarantinedMedia", quarArr)
+            put("timeDebts", debtsArr)
+            put("quickSettingsGuardEnabled", prefs.quickSettingsGuardEnabled)
+            put("schoolModeUntilMs", prefs.schoolModeUntilMs.takeIf { it > now } ?: 0L)
+            put("readOnlyUntilMs", prefs.readOnlyUntilMs.takeIf { it > now } ?: 0L)
+            put("nuclearDetoxUntilMs", scStore.nuclearDetoxUntilMs.takeIf { it > now } ?: 0L)
+            put("quarantineNewApps", prefs.parentQuarantineNewApps)
+            put("incognitoBlockEnabled", prefs.incognitoBlockEnabled)
 
             put("managedPackages", JSONArray(store.getManagedDistractionPackages().toList()))
             put("blockedCategories", JSONArray(prefs.getBlockedAppCategories().toList()))

@@ -508,8 +508,9 @@ class CoachStore(context: Context) {
             else -> 1.0
         }
         val raw = base15 * durationFactor * moodMult * hourMult * repeatMult * catMult
+        val austerityMult = if (austerityModeActive) 1.35 else 1.0
         val discountFactor = if (loyaltyDiscountUntilMs > nowMs) (1.0 - loyaltyDiscountPct / 100.0) else 1.0
-        val adjusted = raw * discountFactor
+        val adjusted = raw * austerityMult * discountFactor
         return (Math.round(adjusted / 5.0) * 5).toInt().coerceIn(10, (monthlySalary / 2).coerceAtLeast(60))
     }
 
@@ -846,6 +847,150 @@ class CoachStore(context: Context) {
         val next = surgicalKillsToday + 1
         surgicalKillsToday = next
         return next
+    }
+
+    /* ==================== V42 COUNCIL, EMERGENCY PAUSE PERSISTENCE, TINT, NIGHT MOTION, RENT/AUSTERITY & QUARANTINE ==================== */
+
+    var councilEnabled: Boolean
+        get() = prefs.getBoolean(K_COUNCIL_ENABLED, true)
+        set(value) { prefs.edit().putBoolean(K_COUNCIL_ENABLED, value).commit() }
+
+    var pausedByEmergencyPin: Boolean
+        get() = prefs.getBoolean(K_PAUSED_BY_PIN, false)
+        set(value) { prefs.edit().putBoolean(K_PAUSED_BY_PIN, value).commit() }
+
+    var lastEmergencyPauseAtMs: Long
+        get() = prefs.getLong(K_LAST_PIN_PAUSE_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_PIN_PAUSE_MS, value).commit() }
+
+    var emergencyPauseCount: Int
+        get() = prefs.getInt(K_PIN_PAUSE_COUNT, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_PIN_PAUSE_COUNT, value.coerceAtLeast(0)).commit() }
+
+    fun hasExistingSetup(): Boolean =
+        coachEnabled || pausedByEmergencyPin || (monthlySalary > 0 && commitmentDays > 0 && lastPaydayMs > 0L)
+
+    /** "off" | "dim_gray" | "amber_night" */
+    var screenTintMode: String
+        get() = prefs.getString(K_SCREEN_TINT_MODE, "off") ?: "off"
+        set(value) { prefs.edit().putString(K_SCREEN_TINT_MODE, value).commit() }
+
+    var screenTintAutoEnabled: Boolean
+        get() = prefs.getBoolean(K_SCREEN_TINT_AUTO, true)
+        set(value) { prefs.edit().putBoolean(K_SCREEN_TINT_AUTO, value).commit() }
+
+    var nightMotionGuardEnabled: Boolean
+        get() = prefs.getBoolean(K_NIGHT_MOTION, true)
+        set(value) { prefs.edit().putBoolean(K_NIGHT_MOTION, value).commit() }
+
+    var lastNightMotionAlertMs: Long
+        get() = prefs.getLong(K_LAST_NIGHT_MOTION_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_NIGHT_MOTION_MS, value).commit() }
+
+    var heatmapAutoShieldEnabled: Boolean
+        get() = prefs.getBoolean(K_HEATMAP_SHIELD, true)
+        set(value) { prefs.edit().putBoolean(K_HEATMAP_SHIELD, value).commit() }
+
+    var lastHeatmapShieldDay: String
+        get() = prefs.getString(K_LAST_HEATMAP_DAY, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_HEATMAP_DAY, value).commit() }
+
+    var weeklyRentEnabled: Boolean
+        get() = prefs.getBoolean(K_WEEKLY_RENT_ON, true)
+        set(value) { prefs.edit().putBoolean(K_WEEKLY_RENT_ON, value).commit() }
+
+    var weeklyRentAmount: Int
+        get() {
+            val saved = prefs.getInt(K_WEEKLY_RENT_AMT, 0)
+            return if (saved > 0) saved else ((monthlySalary * 15 / 100) / 10 * 10).coerceIn(40, 2000)
+        }
+        set(value) { prefs.edit().putInt(K_WEEKLY_RENT_AMT, value.coerceIn(0, 10_000)).commit() }
+
+    var lastRentWeekKey: String
+        get() = prefs.getString(K_LAST_RENT_WEEK, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_RENT_WEEK, value).commit() }
+
+    var austerityModeActive: Boolean
+        get() = prefs.getBoolean(K_AUSTERITY_ACTIVE, false)
+        set(value) { prefs.edit().putBoolean(K_AUSTERITY_ACTIVE, value).commit() }
+
+    var simulatedCallsEnabled: Boolean
+        get() = prefs.getBoolean(K_SIM_CALLS_ON, true)
+        set(value) { prefs.edit().putBoolean(K_SIM_CALLS_ON, value).commit() }
+
+    var lastSimulatedCallAtMs: Long
+        get() = prefs.getLong(K_LAST_SIM_CALL_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_SIM_CALL_MS, value).commit() }
+
+    var mediaQuarantineAutoAllowed: Boolean
+        get() = prefs.getBoolean(K_MEDIA_QUAR_AUTO, true)
+        set(value) { prefs.edit().putBoolean(K_MEDIA_QUAR_AUTO, value).commit() }
+
+    private fun councilAvatarFile(memberId: String): java.io.File {
+        val safe = memberId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        val dir = java.io.File(appContext.filesDir, "council_avatars")
+        if (!dir.exists()) dir.mkdirs()
+        return java.io.File(dir, "$safe.jpg")
+    }
+
+    fun saveCouncilAvatarDataUrl(memberId: String, dataUrl: String): Boolean {
+        return try {
+            val clean = dataUrl.substringAfter("base64,", dataUrl).trim()
+            val bytes = android.util.Base64.decode(clean, android.util.Base64.DEFAULT)
+            if (bytes.size < 256) return false
+            councilAvatarFile(memberId).writeBytes(bytes)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun getCouncilAvatarBytes(memberId: String): ByteArray? {
+        val f = councilAvatarFile(memberId)
+        if (f.exists() && f.length() > 100L) {
+            return try { f.readBytes() } catch (_: Throwable) { null }
+        }
+        return null
+    }
+
+    fun getCouncilAvatarDataUrl(memberId: String): String? {
+        val bytes = getCouncilAvatarBytes(memberId) ?: return null
+        return "data:image/jpeg;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    }
+
+    fun clearCouncilAvatar(memberId: String) {
+        try { councilAvatarFile(memberId).delete() } catch (_: Throwable) {}
+    }
+
+    /**
+     * Non-destructive emergency PIN pause (v42):
+     * Unlocks the phone cleanly while preserving 100% of configuration, Council members,
+     * avatars, folders, API keys, XP, ranks, chat history & long-term memory!
+     */
+    fun pauseWithoutReset(nowMs: Long = System.currentTimeMillis()) {
+        coachEnabled = false
+        pausedByEmergencyPin = true
+        lastEmergencyPauseAtMs = nowMs
+        emergencyPauseCount += 1
+        spendingFreezeUntilMs = 0L
+        screenTintMode = "off"
+        db.upsertLongMemory(
+            category = "pattern",
+            fact = "A utilisé le code PIN d’urgence pour mettre le contrôle en pause (${emergencyPauseCount}× au total).",
+            importance = 5
+        )
+    }
+
+    /** Resumes seamlessly with 100% preserved configuration & memory! */
+    fun resumeFromEmergencyPause(nowMs: Long = System.currentTimeMillis()) {
+        coachEnabled = true
+        pausedByEmergencyPin = false
+        if (commitmentEndMs <= nowMs) {
+            commitmentStartMs = nowMs
+            commitmentEndMs = nowMs + commitmentDays.coerceAtLeast(7) * 24L * 3600_000L
+        }
+        adjustMood(+8, "Retour après pause par code d’urgence")
+        adjustTrust(-4)
     }
 
     /** Deterministic bank debit (returns null on insufficient funds). */
@@ -1272,6 +1417,10 @@ class CoachStore(context: Context) {
 
     fun deactivateAndResetAll() {
         coachEnabled = false
+        pausedByEmergencyPin = false
+        emergencyPauseCount = 0
+        austerityModeActive = false
+        screenTintMode = "off"
         commitmentStartMs = 0L
         commitmentEndMs = 0L
         spendingFreezeUntilMs = 0L
@@ -1421,6 +1570,23 @@ class CoachStore(context: Context) {
         private const val K_LAST_WEEKLY_KEY = "last_weekly_report_key"
         private const val K_SURG_DAY = "surg_kills_day"
         private const val K_SURG_COUNT = "surg_kills_count"
+        private const val K_COUNCIL_ENABLED = "council_enabled"
+        private const val K_PAUSED_BY_PIN = "paused_by_emergency_pin"
+        private const val K_LAST_PIN_PAUSE_MS = "last_pin_pause_ms"
+        private const val K_PIN_PAUSE_COUNT = "pin_pause_count"
+        private const val K_SCREEN_TINT_MODE = "screen_tint_mode"
+        private const val K_SCREEN_TINT_AUTO = "screen_tint_auto"
+        private const val K_NIGHT_MOTION = "night_motion_guard"
+        private const val K_LAST_NIGHT_MOTION_MS = "last_night_motion_ms"
+        private const val K_HEATMAP_SHIELD = "heatmap_auto_shield"
+        private const val K_LAST_HEATMAP_DAY = "last_heatmap_shield_day"
+        private const val K_WEEKLY_RENT_ON = "weekly_rent_enabled"
+        private const val K_WEEKLY_RENT_AMT = "weekly_rent_amount"
+        private const val K_LAST_RENT_WEEK = "last_rent_week_key"
+        private const val K_AUSTERITY_ACTIVE = "austerity_mode_active"
+        private const val K_SIM_CALLS_ON = "simulated_calls_enabled"
+        private const val K_LAST_SIM_CALL_MS = "last_sim_call_ms"
+        private const val K_MEDIA_QUAR_AUTO = "media_quarantine_auto"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

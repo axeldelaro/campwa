@@ -2334,9 +2334,23 @@ class SentinelNativePlugin : Plugin() {
                     call.reject("Code PIN d’urgence incorrect.")
                     return@Thread
                 }
-                store.deactivateAndResetAll()
-                prefs.revokeAllParentRightsAndReset()
+                // V42 NON-DESTRUCTIVE PAUSE: unlocks the entire phone cleanly while preserving 100% of
+                // configuration, Council members, avatars, API keys, folder, XP & long-term memory!
+                com.sentinelcam.app.coach.CoachMediaQuarantineHelper.releaseAllNow(context, store)
+                com.sentinelcam.app.coach.CoachScreenTintOverlay.hide()
+                com.sentinelcam.app.coach.CoachNightMotionGuard.stop()
+                com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.dismissNow()
+                store.pauseWithoutReset(now)
+
+                prefs.parentManaged = false
+                prefs.clearAllAppLocks()
+                prefs.setBlockedAppCategories(emptySet())
+                prefs.curfewEnabled = false
+                prefs.screenPausedUntilMs = 0L
+                prefs.schoolModeUntilMs = 0L
+                prefs.readOnlyUntilMs = 0L
                 scStore.dnsVpnEnabled = false
+                scStore.nuclearDetoxUntilMs = 0L
                 SentinelDnsVpnService.stopService(context)
                 com.sentinelcam.app.control.AccessibilityPinShieldOverlay.hide()
                 com.sentinelcam.app.control.ReadOnlyScreenOverlay.hide()
@@ -2344,7 +2358,294 @@ class SentinelNativePlugin : Plugin() {
                 CoachEventEngine.notifyCoachStateChanged()
                 resolveCoachState(call)
             } catch (t: Throwable) {
-                call.reject(t.message ?: "Erreur de désactivation.")
+                call.reject(t.message ?: "Erreur de mise en pause.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun resumeCoachAfterPause(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val now = System.currentTimeMillis()
+                store.resumeFromEmergencyPause(now)
+
+                prefs.parentManaged = true
+                prefs.onboardingCompleted = true
+                prefs.userManuallyStopped = false
+                prefs.autoStartOnBoot = true
+                prefs.surgicalSettingsPinEnabled = true
+                prefs.backdoorGuardEnabled = true
+                prefs.multiWindowGuardEnabled = true
+                prefs.settingsUnlockUntilMs = 0L
+
+                val lockUntil = maxOf(store.commitmentEndMs, now + 7L * 24L * 3600_000L)
+                for (p in store.getManagedDistractionPackages()) {
+                    val label = ScreenTimeHelper.resolveAppName(context.packageManager, p)
+                    prefs.setAppLockRule(p, label, lockUntil)
+                }
+                if (scStore.getDnsCategories().isNotEmpty() && SentinelDnsVpnService.hasVpnConsent(context)) {
+                    scStore.dnsVpnEnabled = true
+                    SentinelDnsVpnService.ensureRunningIfEnabled(context)
+                }
+
+                CameraForegroundService.startFromUi(context)
+                CameraForegroundService.syncAccessChannels(context)
+                CoachEventEngine.start(context)
+
+                val u = com.sentinelcam.app.coach.CoachVoiceStyleEngine.formatUserTag(store)
+                val members = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store)
+                val lead = members.first()
+                CoachEventEngine.postProactiveCoachMessage(
+                    context = context,
+                    store = store,
+                    body = "Te revoilà$u. On a gardé toute ta configuration et surtout toute notre mémoire — y compris ta pause au code d’urgence (${store.emergencyPauseCount}×). On reprend les choses sérieusement.",
+                    notify = false,
+                    actionsJson = org.json.JSONArray().put("🔄 Reprise · Mémoire conservée").toString(),
+                    speakerId = lead.id,
+                    speakerName = lead.name
+                )
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de réactiver.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun factoryResetCoachWithPin(call: PluginCall) {
+        val pin = call.getString("pin", "")?.trim().orEmpty()
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val pinValid = !prefs.hasAdminPin() || prefs.verifyAdminPin(pin)
+                if (!pinValid) {
+                    call.reject("Code PIN d’urgence incorrect.")
+                    return@Thread
+                }
+                com.sentinelcam.app.coach.CoachMediaQuarantineHelper.releaseAllNow(context, store)
+                com.sentinelcam.app.coach.CoachScreenTintOverlay.hide()
+                com.sentinelcam.app.coach.CoachNightMotionGuard.stop()
+                com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.dismissNow()
+                store.deactivateAndResetAll()
+                prefs.revokeAllParentRightsAndReset()
+                scStore.dnsVpnEnabled = false
+                scStore.nuclearDetoxUntilMs = 0L
+                SentinelDnsVpnService.stopService(context)
+                com.sentinelcam.app.control.AccessibilityPinShieldOverlay.hide()
+                com.sentinelcam.app.control.ReadOnlyScreenOverlay.hide()
+                CameraForegroundService.stopPortal(context)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Réinitialisation impossible.")
+            }
+        }.start()
+    }
+
+    /* ==================== V42 PRIVATE COUNCIL, SIMULATED CALL, MEDIA QUARANTINE & RESTORED CONTROLS ==================== */
+
+    @PluginMethod
+    fun upsertCouncilMember(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val all = com.sentinelcam.app.coach.CoachCouncilEngine.ensureDefaultCouncil(store)
+                val rawId = call.getString("id")?.trim().orEmpty()
+                val existing = all.firstOrNull { it.id == rawId }
+                if (existing == null && all.size >= 5) {
+                    call.reject("Le Conseil Privé est limité à 5 personnalités maximum.")
+                    return@Thread
+                }
+                val id = existing?.id ?: "m-${CryptoProtocol.randomHex(4)}"
+                val name = call.getString("name", existing?.name ?: "Chloé")?.trim().orEmpty().take(24)
+                if (name.length < 2) {
+                    call.reject("Prénom trop court.")
+                    return@Thread
+                }
+                val roleKey = call.getString("roleKey", existing?.roleKey ?: "mentor")
+                    ?.takeIf { it in com.sentinelcam.app.coach.CoachCouncilEngine.ROLE_PRESETS.keys } ?: "mentor"
+                val preset = com.sentinelcam.app.coach.CoachCouncilEngine.ROLE_PRESETS[roleKey]
+                val roleLabel = call.getString("roleLabel", existing?.roleLabel ?: preset?.first ?: "Coach")
+                    ?.trim().orEmpty().ifEmpty { preset?.first ?: "Coach" }
+                val strictness = (call.getInt("strictness") ?: existing?.strictness ?: 3).coerceIn(1, 4)
+                val voiceStyle = call.getString("voiceStyle", existing?.voiceStyle ?: "teasing")
+                    ?.takeIf { it in setOf("direct", "teasing", "mentor") } ?: "teasing"
+                val note = call.getString("personalityNote", existing?.personalityNote ?: preset?.second ?: "")
+                    ?.trim().orEmpty()
+                val enabled = call.getBoolean("enabled", existing?.enabled ?: true) ?: true
+
+                if (existing?.isLead == true) {
+                    store.coachName = name
+                }
+                store.db.upsertCouncilMember(
+                    com.sentinelcam.app.coach.CoachCouncilMember(
+                        id = id,
+                        name = name,
+                        roleKey = roleKey,
+                        roleLabel = roleLabel,
+                        strictness = strictness,
+                        voiceStyle = voiceStyle,
+                        personalityNote = note,
+                        isLead = existing?.isLead ?: false,
+                        enabled = enabled,
+                        sortOrder = existing?.sortOrder ?: all.size
+                    )
+                )
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible d’enregistrer cette membre.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun deleteCouncilMember(call: PluginCall) {
+        val id = call.getString("id", "")?.trim().orEmpty()
+        Thread {
+            val store = CoachStore(context)
+            val all = com.sentinelcam.app.coach.CoachCouncilEngine.ensureDefaultCouncil(store)
+            val target = all.firstOrNull { it.id == id }
+            if (target == null || target.isLead) {
+                call.reject("Impossible de supprimer la directrice principale.")
+                return@Thread
+            }
+            store.db.deleteCouncilMember(id)
+            store.clearCouncilAvatar(id)
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateCouncilMemberAvatar(call: PluginCall) {
+        val memberId = call.getString("memberId", "")?.trim().orEmpty()
+        val dataUrl = call.getString("dataUrl", "")?.trim().orEmpty()
+        Thread {
+            val store = CoachStore(context)
+            if (memberId == "lead") {
+                if (dataUrl.isEmpty()) store.clearAvatar() else store.saveAvatarFromDataUrl(dataUrl)
+            } else if (memberId.isNotEmpty()) {
+                if (dataUrl.isEmpty()) store.clearCouncilAvatar(memberId) else store.saveCouncilAvatarDataUrl(memberId, dataUrl)
+            }
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun testCoachSimulatedCall(call: PluginCall) {
+        val callerId = call.getString("callerId", "")?.trim().orEmpty()
+        Thread {
+            val store = CoachStore(context)
+            val members = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store)
+            val caller = members.firstOrNull { it.id == callerId } ?: members.first()
+            val u = com.sentinelcam.app.coach.CoachVoiceStyleEngine.formatUserTag(store)
+            val script = "Allô$u ? C’est ${caller.name}. Petit test en direct : quand je t’appelle, tu décroches, tu poses tes distractions et tu te recentres immédiatement."
+            val ok = com.sentinelcam.app.coach.CoachSimulatedCallActivity.launch(
+                context,
+                caller.id,
+                caller.name,
+                "Appel entrant · ${caller.roleLabel}",
+                script
+            )
+            if (ok) resolveCoachState(call) else call.reject("Lancement de l’appel impossible.")
+        }.start()
+    }
+
+    @PluginMethod
+    fun quarantineCoachMediaNow(call: PluginCall) {
+        val count = (call.getInt("count") ?: 2).coerceIn(1, 8)
+        val hours = (call.getInt("durationHours") ?: 12).coerceIn(1, 168)
+        Thread {
+            val store = CoachStore(context)
+            val (moved, detail) = com.sentinelcam.app.coach.CoachMediaQuarantineHelper.quarantineRecentMedia(
+                context, store, count, hours, "Quarantaine locale sécurisée", store.coachName
+            )
+            if (moved > 0) {
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } else {
+                call.reject(detail)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun releaseCoachQuarantinedMedia(call: PluginCall) {
+        val pin = call.getString("pin", "")?.trim().orEmpty()
+        Thread {
+            val store = CoachStore(context)
+            if (prefs.hasAdminPin() && pin.isNotEmpty() && !prefs.verifyAdminPin(pin)) {
+                call.reject("Code PIN incorrect.")
+                return@Thread
+            }
+            com.sentinelcam.app.coach.CoachMediaQuarantineHelper.releaseAllNow(context, store)
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateCoachV42Settings(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val now = System.currentTimeMillis()
+                call.getBoolean("councilEnabled")?.let { store.councilEnabled = it }
+                call.getString("screenTintMode")?.let {
+                    if (it in setOf("off", "dim_gray", "amber_night")) {
+                        store.screenTintMode = it
+                        com.sentinelcam.app.coach.CoachScreenTintOverlay.syncMode(context, it)
+                    }
+                }
+                call.getBoolean("screenTintAutoEnabled")?.let { store.screenTintAutoEnabled = it }
+                call.getBoolean("nightMotionGuardEnabled")?.let {
+                    store.nightMotionGuardEnabled = it
+                    com.sentinelcam.app.coach.CoachNightMotionGuard.syncWithCurfewState(context, store, prefs, now)
+                }
+                call.getBoolean("heatmapAutoShieldEnabled")?.let { store.heatmapAutoShieldEnabled = it }
+                call.getBoolean("weeklyRentEnabled")?.let { store.weeklyRentEnabled = it }
+                call.getInt("weeklyRentAmount")?.let { store.weeklyRentAmount = it }
+                call.getBoolean("simulatedCallsEnabled")?.let { store.simulatedCallsEnabled = it }
+                call.getBoolean("mediaQuarantineAutoAllowed")?.let { store.mediaQuarantineAutoAllowed = it }
+                call.getBoolean("quickSettingsGuardEnabled")?.let { prefs.quickSettingsGuardEnabled = it }
+                call.getBoolean("quarantineNewApps")?.let { prefs.parentQuarantineNewApps = it }
+                call.getBoolean("incognitoBlockEnabled")?.let { prefs.incognitoBlockEnabled = it }
+
+                // Restored quick discipline mode triggers (Exam Whitelist / ReadOnly Screen Freeze / Nuclear Detox)
+                call.getInt("startExamModeMin")?.let { min ->
+                    if (min > 0) {
+                        prefs.schoolModeUntilMs = now + min.coerceIn(15, 240) * 60_000L
+                    } else {
+                        prefs.schoolModeUntilMs = 0L
+                    }
+                    CameraForegroundService.syncAccessChannels(context)
+                }
+                call.getInt("freezeScreenSec")?.let { sec ->
+                    val until = if (sec > 0) now + sec.coerceIn(10, 120) * 1_000L else 0L
+                    prefs.readOnlyUntilMs = until
+                    com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(context, until)
+                }
+                call.getInt("startNuclearDetoxHours")?.let { hrs ->
+                    val until = if (hrs > 0) now + hrs.coerceIn(1, 12) * 3_600_000L else 0L
+                    scStore.nuclearDetoxUntilMs = until
+                    if (until > 0L) {
+                        store.spendingFreezeUntilMs = maxOf(store.spendingFreezeUntilMs, until)
+                        for (p in store.getManagedDistractionPackages()) {
+                            val label = ScreenTimeHelper.resolveAppName(context.packageManager, p)
+                            prefs.setAppLockRule(p, label, until)
+                        }
+                    }
+                    CameraForegroundService.syncAccessChannels(context)
+                }
+
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Mise à jour impossible.")
             }
         }.start()
     }

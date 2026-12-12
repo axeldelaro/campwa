@@ -64,6 +64,15 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
     }
   };
 
+  const patchV42 = async (patch: Parameters<typeof SentinelNative.updateCoachV42Settings>[0]) => {
+    try {
+      const next = await SentinelNative.updateCoachV42Settings(patch);
+      onStateUpdated?.(next);
+    } catch {
+      // ignore
+    }
+  };
+
   const validateRitual = async (kind: 'morning' | 'focus' | 'evening') => {
     setRitualBusy(kind);
     try {
@@ -402,6 +411,150 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
             ☀️ Valider mon lever maintenant (+20 XP)
           </button>
         )}
+      </div>
+
+      {/* V42 Reversible Local Media Quarantine Vault (Chosen by the AI Council) */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <Lock className="h-4 w-4 text-violet-600" />
+            <span>Quarantaine Médias IA (100 % réversible)</span>
+          </div>
+          <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10.5px] font-bold text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
+            {(state.quarantinedMedia || []).length} au coffre
+          </span>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Les IA peuvent déplacer temporairement des photos/vidéos dans un coffre caché <code>.nomedia</code>. Zéro suppression : restitution auto à la fin du délai ou par PIN.
+        </p>
+        {(state.quarantinedMedia || []).length > 0 && (
+          <div className="max-h-32 space-y-1.5 overflow-y-auto pr-1">
+            {state.quarantinedMedia!.slice(0, 8).map((qm) => (
+              <div key={qm.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-1.5 text-[11px] dark:bg-white/[0.04]">
+                <span className="truncate font-semibold text-slate-800 dark:text-slate-200">
+                  {qm.mediaType === 'video' ? '🎬' : '🖼'} {qm.fileName}
+                </span>
+                <span className="shrink-0 text-[10px] font-bold text-violet-600 dark:text-violet-400">
+                  {Math.max(1, Math.ceil((qm.releaseAt - now) / 3_600_000))}h rest.
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              void SentinelNative.quarantineCoachMediaNow({ count: 2, durationHours: 12 })
+                .then((n) => onStateUpdated?.(n))
+                .catch(() => {})
+            }
+            className="rounded-xl bg-slate-900 py-2 text-[11px] font-bold text-white sc-solid-white dark:bg-violet-600"
+          >
+            📦 Quarantaine (2 · 12h)
+          </button>
+          <button
+            type="button"
+            disabled={(state.quarantinedMedia || []).length === 0}
+            onClick={() =>
+              void SentinelNative.releaseCoachQuarantinedMedia()
+                .then((n) => onStateUpdated?.(n))
+                .catch(() => {})
+            }
+            className="rounded-xl border border-slate-200 bg-slate-50 py-2 text-[11px] font-bold text-slate-700 disabled:opacity-40 dark:border-white/15 dark:bg-white/[0.06] dark:text-white"
+          >
+            📂 Tout restituer
+          </button>
+        </div>
+      </div>
+
+      {/* V42 Anti-Dopamine Tint (#8), Night Motion (#9), Heatmap Shield (#11) & Restored Native Controls */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+          <Shield className="h-4 w-4 text-blue-600" />
+          <span>Protections avancées & Modes stricts</span>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Filtre écran Anti-Dopamine (laisse passer 100 % des touches)
+          </p>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'off', label: 'Désactivé' },
+                { id: 'dim_gray', label: 'Voile Gris' },
+                { id: 'amber_night', label: 'Ambre Nuit' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => void patchV42({ screenTintMode: opt.id })}
+                className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
+                  (state.screenTintMode || 'off') === opt.id
+                    ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          {[
+            { key: 'nightMotionGuardEnabled' as const, label: '🌙 Garde Nuit', val: Boolean(state.nightMotionGuardEnabled ?? true) },
+            { key: 'heatmapAutoShieldEnabled' as const, label: '📊 Bouclier Heatmap', val: Boolean(state.heatmapAutoShieldEnabled ?? true) },
+            { key: 'quickSettingsGuardEnabled' as const, label: '🛡 Volet Raccourcis', val: Boolean(state.quickSettingsGuardEnabled) },
+            { key: 'quarantineNewApps' as const, label: '📥 Quarantaine Applis', val: Boolean(state.quarantineNewApps) },
+            { key: 'incognitoBlockEnabled' as const, label: '🕵️ Anti-Incognito', val: Boolean(state.incognitoBlockEnabled ?? true) },
+            { key: 'screenTintAutoEnabled' as const, label: '🎨 Voile Auto 22h30', val: Boolean(state.screenTintAutoEnabled ?? true) },
+          ].map((sw) => (
+            <button
+              key={sw.key}
+              type="button"
+              onClick={() => void patchV42({ [sw.key]: !sw.val })}
+              className={`rounded-xl border px-2.5 py-2 text-[11px] font-semibold text-left ${
+                sw.val
+                  ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500/40 dark:bg-blue-500/15 dark:text-blue-200'
+                  : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400'
+              }`}
+            >
+              {sw.label} · {sw.val ? 'ON' : 'OFF'}
+            </button>
+          ))}
+        </div>
+
+        <div className="border-t border-slate-100 pt-2.5 space-y-1.5 dark:border-white/[0.06]">
+          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Déclencheurs rapides (anciens modes restaurés)
+          </p>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => void patchV42({ startExamModeMin: 60 })}
+              className="rounded-xl border border-indigo-200 bg-indigo-50 py-2 text-[10.5px] font-bold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200"
+            >
+              🎓 Examen 1h
+            </button>
+            <button
+              type="button"
+              onClick={() => void patchV42({ freezeScreenSec: 30 })}
+              className="rounded-xl border border-cyan-200 bg-cyan-50 py-2 text-[10.5px] font-bold text-cyan-800 dark:border-cyan-500/30 dark:bg-cyan-500/15 dark:text-cyan-200"
+            >
+              🧊 Figer 30s
+            </button>
+            <button
+              type="button"
+              onClick={() => void patchV42({ startNuclearDetoxHours: 2 })}
+              className="rounded-xl border border-rose-200 bg-rose-50 py-2 text-[10.5px] font-bold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-200"
+            >
+              ☢️ Détox 2h
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Imposed House Rules & Scheduled Check-ins */}
