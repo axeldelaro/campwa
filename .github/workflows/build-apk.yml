@@ -122,18 +122,19 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v42.0.${{ github.run_number }}
-          name: "AdminHub v42.0.${{ github.run_number }} (Conseil Privé 2-5 IA · Coup de fil IA · Quarantaine Médias · Filtre Anti-Dopamine · Pause PIN persistante)"
+          tag_name: v43.0.${{ github.run_number }}
+          name: "AdminHub v43.0.${{ github.run_number }} (Anti-Sédentarité · Quota Swipes universel · Compte-gouttes · Plafond Volume & Kill Media · Sas de Friction · Quota Déverrouillages)"
           body: |
-            ### AdminHub v42.0 (`v42.0.${{ github.run_number }}`)
+            ### AdminHub v43.0 (`v43.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (~22,3 Mo · Android 8.0 à Android 15+).
 
-            - **Le Conseil Privé (2 à 5 personnalités IA)** : configure entre 2 et 5 membres (prénoms, photos, rôles, sévérités). Avant chaque grosse décision, elles **délibèrent à huis clos dans un canal fermé inaccessible** (1 seul appel API gratuit ou vote pondéré hors-ligne), toutes peuvent te répondre avec leur propre avatar dans le chat, et tu peux en **interpeller une (`@Prénom`)** pour tenter de la rallier à ta cause.
-            - **Mémoire & Config 100 % persistantes après PIN d’urgence** : le code d’urgence met désormais le contrôle en **pause propre** sans rien effacer (souvenirs, Conseil, avatars, dossiers, clés API, rangs conservés) — reprise en 1 clic où elles se souviennent même de ta pause PIN (avec un bouton séparé de réinitialisation totale si besoin).
-            - **Appel audio simulé (#2) + Filtre Anti-Dopamine (#8) + Garde Nuit (#9) + Bouclier Heatmap (#11)** : écran d’appel entrant local avec portrait + voix TTS FR + micro, voile translucide Gris/Ambre non-bloquant, détecteur de mouvement nocturne pendant le couvre-feu et verrouillage préventif 15 min avant ton heure fragile.
-            - **Dette de temps & Prix progressif (#19) + Loyer hebdomadaire & Mode Austérité (#21)** : devis dont le prix grimpe si tu hésites, échanges (*15 min maintenant contre 2 h verrouillées ce soir*), loyer chaque lundi avec bascule en *Mode Austérité* si tu craques ton budget.
-            - **Retour des grosses features de contrôle natives** : **Quarantaine réversible de médias** (coffre caché `.nomedia` choisi par les IA avec restitution auto/PIN), **Mode Examen (liste blanche)**, **Écran Figé lecture seule**, **Détox Nucléaire**, **Verrouillage Quick Settings**, **Quarantaine nouvelles applis**, **Flash LED** et **Annonce vocale**.
+            - **#3 Anti-Sédentarité (« Bouge pour débloquer »)** : après X min d’écran actif sans bouger (< 30 pas), verrouille les distractions jusqu’à ce que tu fasses 100 à 200 pas réels mesurés par le podomètre matériel (déblocage auto + récompense XP/crédits).
+            - **#7 Quota de Swipes / Scrolls universel (en plus du bloqueur Reels/Shorts)** : compte les scrolls sur tous les flux sociaux (Insta, TikTok, X, Reddit, YouTube, Facebook, Threads, Snapchat…), alerte flottante à 3 swipes de la fin puis pause automatique.
+            - **#12 Mode Compte-gouttes (Drip-Feed)** : distribue tes distractions par tranches courtes (ex. 5 min max toutes les 2 h) avec fermeture précise à la seconde.
+            - **#14 Plafond de volume / Mute forcé persistant & #15 Coupure nette de lecture (Kill Media)** : bride ou coupe le son média en temps réel (impossible de remonter le volume tant que le plafond est actif) + bouton & action IA de mise en pause immédiate de Spotify/YouTube/podcasts (déclenchée aussi automatiquement sur appel simulé ou ordre urgent).
+            - **#17 Sas de Friction (10–30 s)** : écran de respiration + justification obligatoire au Conseil avant d’ouvrir une distraction, avec bouton immédiat *« Finalement je ferme (+15 XP) »* pour briser les ouvertures réflexes.
+            - **#18 Quota de Déverrouillages (Pickups) avec Cooldown auto** : compte tes ouvertures par heure glissante et par jour, et impose un cooldown automatique en cas de déverrouillages compulsifs.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

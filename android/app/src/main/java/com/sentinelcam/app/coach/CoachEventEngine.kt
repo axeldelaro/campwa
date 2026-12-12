@@ -79,7 +79,41 @@ object CoachEventEngine {
                             if (!store.coachEnabled) return@launch
                             val count = store.incrementPickupsToday()
                             val now = System.currentTimeMillis()
+                            val hourCount = store.recordPickupTimestampAndCountHour(now)
                             CoachScenarioEngine.recordUnlockAndCheckBurst(ctx, store, now)
+
+                            // #18 Hourly & Daily Pickup Quota with Automatic Cooldown!
+                            if (store.pickupGuardEnabled && store.pickupCooldownUntilMs <= now) {
+                                val hourLim = store.maxPickupsPerHour
+                                val dayLim = store.dailyPickupLimit
+                                val hitHourly = hourLim > 0 && hourCount > hourLim
+                                val hitDaily = dayLim > 0 && count > dayLim
+                                if (hitHourly || hitDaily) {
+                                    val coolMin = store.pickupCooldownMin
+                                    store.pickupCooldownUntilMs = now + coolMin * 60_000L
+                                    store.lastPickupAlertAtMs = now
+                                    store.adjustMood(+9, if (hitHourly) "$hourCount déverrouillages en 1h" else "$count déverrouillages aujourd’hui")
+                                    CoachControlExecutor.vibratePattern(ctx, "strict_double")
+                                    CameraForegroundService.syncAccessChannels(ctx)
+                                    val reasonTxt = if (hitHourly) {
+                                        "$hourCount déverrouillages en moins d’une heure (limite : $hourLim/h)"
+                                    } else {
+                                        "$count déverrouillages aujourd’hui (plafond : $dayLim/j)"
+                                    }
+                                    val speaker = CoachCouncilEngine.getActiveMembers(store).firstOrNull()
+                                    postProactiveCoachMessage(
+                                        ctx,
+                                        store,
+                                        "Trop d’ouvertures réflexes : $reasonTxt. Je te mets un cooldown de $coolMin min sur tes distractions — pose ton téléphone.",
+                                        notify = true,
+                                        actionsJson = JSONArray().put("📱 Cooldown déverrouillages (${coolMin}m)").toString(),
+                                        speakerId = speaker?.id,
+                                        speakerName = speaker?.name
+                                    )
+                                    return@launch
+                                }
+                            }
+
                             val lim = store.dailyPickupLimit
                             if (lim > 0 && (now - store.lastPickupAlertAtMs) > 2L * 3600_000L) {
                                 if (count >= lim) {
@@ -155,6 +189,7 @@ object CoachEventEngine {
         if (started) return
         started = true
         CoachStepCounterHelper.start(appCtx)
+        CoachAudioControlHelper.startObserver(appCtx)
         mainHandler.removeCallbacks(heartbeatRunnable)
         mainHandler.postDelayed(heartbeatRunnable, 8_000L)
     }
@@ -162,9 +197,12 @@ object CoachEventEngine {
     fun stop() {
         started = false
         CoachStepCounterHelper.stop()
+        CoachAudioControlHelper.stopObserver()
         CoachNightMotionGuard.stop()
         CoachScreenTintOverlay.hide()
         CoachFloatingPresenceOverlay.dismissNow()
+        CoachFrictionGateActivity.clearAllGrace()
+        CoachScrollQuotaEngine.resetAllSessions()
         mainHandler.removeCallbacks(heartbeatRunnable)
         if (unlockReceiverRegistered) {
             try {
@@ -893,6 +931,11 @@ object CoachEventEngine {
         CoachContractEngine.evaluateActiveContractsTick(context, store, prefs, telemetry, now)
         CoachMemoryEngine.checkAndEmitWeeklyReportIfDue(context, store, prefs, now)
         CoachHumanPresenceEngine.checkSilenceGhosting(context, store, now)
+        // 4c-v43. Anti-Sedentary Guard (#3) & Persistent Volume Cap (#14)
+        CoachSedentaryGuard.evaluateHeartbeat(context, store, telemetry.todayTotalMinutes)
+        if (store.volumeCapEnabled) {
+            CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store, telemetry.currentFgPkg.orEmpty())
+        }
 
         // 4c-v42a. Sync Night Motion Guard (#9) & Anti-Dopamine Screen Tint Filter (#8)
         CoachNightMotionGuard.syncWithCurfewState(context, store, prefs, now)
@@ -1734,6 +1777,36 @@ object CoachEventEngine {
             put("nuclearDetoxUntilMs", scStore.nuclearDetoxUntilMs.takeIf { it > now } ?: 0L)
             put("quarantineNewApps", prefs.parentQuarantineNewApps)
             put("incognitoBlockEnabled", prefs.incognitoBlockEnabled)
+
+            // V43 Control Suite (#3, #7, #12, #14, #15, #17, #18)
+            put("sedentaryGuardEnabled", store.sedentaryGuardEnabled)
+            put("sedentaryScreenMin", store.sedentaryScreenMin)
+            put("sedentaryRequiredSteps", store.sedentaryRequiredSteps)
+            put("sedentaryLockActive", store.sedentaryLockActive)
+            put("sedentaryStepsDone", store.getSedentaryStepsDone())
+            put("scrollQuotaEnabled", store.scrollQuotaEnabled)
+            put("scrollQuotaLimit", store.scrollQuotaLimit)
+            put("scrollQuotaCooldownMin", store.scrollQuotaCooldownMin)
+            put("scrollSwipesToday", store.getScrollSwipesToday())
+            put("scrollSessionMax", CoachScrollQuotaEngine.getMaxActiveSessionSwipes())
+            put("dripFeedEnabled", store.dripFeedEnabled)
+            put("dripSliceMin", store.dripSliceMin)
+            put("dripIntervalMin", store.dripIntervalMin)
+            put("dripRemainingSec", CoachDripFeedEngine.getRemainingSliceSecForUi(store, now))
+            put("dripNextWindowAtMs", CoachDripFeedEngine.getNextWindowAtMsForUi(store, now))
+            put("volumeCapEnabled", store.volumeCapEnabled)
+            put("volumeCapPct", store.volumeCapPct)
+            put("volumeCapOnlyDistractions", store.volumeCapOnlyDistractions)
+            put("autoKillMediaOnOrder", store.autoKillMediaOnOrder)
+            put("frictionGateEnabled", store.frictionGateEnabled)
+            put("frictionGateSec", store.frictionGateSec)
+            put("frictionGateRequireReason", store.frictionGateRequireReason)
+            put("frictionResistedToday", store.getFrictionResistedToday())
+            put("pickupGuardEnabled", store.pickupGuardEnabled)
+            put("maxPickupsPerHour", store.maxPickupsPerHour)
+            put("pickupCooldownMin", store.pickupCooldownMin)
+            put("pickupsThisHour", store.getPickupsThisHour(now))
+            put("pickupCooldownUntilMs", store.pickupCooldownUntilMs.takeIf { it > now } ?: 0L)
 
             put("managedPackages", JSONArray(store.getManagedDistractionPackages().toList()))
             put("blockedCategories", JSONArray(prefs.getBlockedAppCategories().toList()))

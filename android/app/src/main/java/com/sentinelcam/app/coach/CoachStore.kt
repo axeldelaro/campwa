@@ -926,6 +926,249 @@ class CoachStore(context: Context) {
         get() = prefs.getBoolean(K_MEDIA_QUAR_AUTO, true)
         set(value) { prefs.edit().putBoolean(K_MEDIA_QUAR_AUTO, value).commit() }
 
+    /* ==================== V43 CONTROL SUITE (#3, #7, #12, #14, #15, #17, #18) ==================== */
+
+    /** Unified check for monitored leisure / distraction apps (NEVER blocks system, Settings, Play Store or self). */
+    fun isDistractionPackage(pkg: String): Boolean {
+        if (pkg.isBlank() || pkg == appContext.packageName) return false
+        if (ScreenTimeHelper.isProtectedSystemPackage(appContext, pkg)) return false
+        if (ScreenTimeHelper.isSettingsOrStorePackage(pkg)) return false
+        if (getManagedDistractionPackages().contains(pkg)) return true
+        val cat = ScreenTimeHelper.getAppCategoryForPackage(appContext, pkg)
+        return cat in setOf("social", "video", "games", "shopping")
+    }
+
+    // #3 Anti-Sedentary Guard ("Bouge pour débloquer")
+    var sedentaryGuardEnabled: Boolean
+        get() = prefs.getBoolean(K_SED_ENABLED, false)
+        set(value) { prefs.edit().putBoolean(K_SED_ENABLED, value).commit() }
+
+    var sedentaryScreenMin: Int
+        get() = prefs.getInt(K_SED_SCREEN_MIN, 60).coerceIn(20, 180)
+        set(value) { prefs.edit().putInt(K_SED_SCREEN_MIN, value.coerceIn(20, 180)).commit() }
+
+    var sedentaryRequiredSteps: Int
+        get() = prefs.getInt(K_SED_REQ_STEPS, 150).coerceIn(30, 600)
+        set(value) { prefs.edit().putInt(K_SED_REQ_STEPS, value.coerceIn(30, 600)).commit() }
+
+    var sedentaryLockActive: Boolean
+        get() = prefs.getBoolean(K_SED_LOCK_ACTIVE, false)
+        set(value) { prefs.edit().putBoolean(K_SED_LOCK_ACTIVE, value).commit() }
+
+    var sedentaryBaselineSteps: Int
+        get() = prefs.getInt(K_SED_BASE_STEPS, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_SED_BASE_STEPS, value.coerceAtLeast(0)).commit() }
+
+    var sedentaryAnchorScreenMin: Int
+        get() = if (prefs.getString(K_SED_ANCHOR_DAY, "") == todayDateKey()) prefs.getInt(K_SED_ANCHOR_MIN, 0) else 0
+        set(value) {
+            prefs.edit().putString(K_SED_ANCHOR_DAY, todayDateKey()).putInt(K_SED_ANCHOR_MIN, value.coerceAtLeast(0)).commit()
+        }
+
+    var sedentaryAnchorSteps: Int
+        get() = if (prefs.getString(K_SED_ANCHOR_DAY, "") == todayDateKey()) prefs.getInt(K_SED_ANCHOR_STEPS, 0) else 0
+        set(value) {
+            prefs.edit().putString(K_SED_ANCHOR_DAY, todayDateKey()).putInt(K_SED_ANCHOR_STEPS, value.coerceAtLeast(0)).commit()
+        }
+
+    fun getSedentaryStepsDone(): Int {
+        if (!sedentaryLockActive) return 0
+        return (getStepsToday() - sedentaryBaselineSteps).coerceAtLeast(0)
+    }
+
+    fun clearSedentaryLock(currentScreenMin: Int = 0) {
+        sedentaryLockActive = false
+        sedentaryAnchorScreenMin = currentScreenMin.coerceAtLeast(0)
+        sedentaryAnchorSteps = getStepsToday()
+    }
+
+    // #7 Universal Feed Scroll / Swipe Quota (in addition to Shorts/Reels blocker)
+    var scrollQuotaEnabled: Boolean
+        get() = prefs.getBoolean(K_SCROLL_QUOTA_ON, false)
+        set(value) { prefs.edit().putBoolean(K_SCROLL_QUOTA_ON, value).commit() }
+
+    var scrollQuotaLimit: Int
+        get() = prefs.getInt(K_SCROLL_QUOTA_LIM, 25).coerceIn(5, 150)
+        set(value) { prefs.edit().putInt(K_SCROLL_QUOTA_LIM, value.coerceIn(5, 150)).commit() }
+
+    var scrollQuotaCooldownMin: Int
+        get() = prefs.getInt(K_SCROLL_QUOTA_COOL, 15).coerceIn(3, 90)
+        set(value) { prefs.edit().putInt(K_SCROLL_QUOTA_COOL, value.coerceIn(3, 90)).commit() }
+
+    fun getScrollSwipesToday(): Int {
+        if (prefs.getString(K_SCROLL_SWIPES_DAY, "") != todayDateKey()) return 0
+        return prefs.getInt(K_SCROLL_SWIPES_TODAY, 0).coerceAtLeast(0)
+    }
+
+    fun incrementScrollSwipesToday(): Int {
+        val next = getScrollSwipesToday() + 1
+        prefs.edit().putString(K_SCROLL_SWIPES_DAY, todayDateKey()).putInt(K_SCROLL_SWIPES_TODAY, next).commit()
+        return next
+    }
+
+    fun getScrollCooldownUntilMs(pkg: String, nowMs: Long = System.currentTimeMillis()): Long {
+        if (pkg.isBlank()) return 0L
+        val raw = prefs.getString(K_SCROLL_COOL_MAP, "{}") ?: "{}"
+        return try {
+            val obj = org.json.JSONObject(raw)
+            val v = obj.optLong(pkg, 0L)
+            if (v > nowMs) v else 0L
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    fun setScrollCooldownUntilMs(pkg: String, untilMs: Long) {
+        if (pkg.isBlank()) return
+        val now = System.currentTimeMillis()
+        val obj = try {
+            org.json.JSONObject(prefs.getString(K_SCROLL_COOL_MAP, "{}") ?: "{}")
+        } catch (_: Throwable) {
+            org.json.JSONObject()
+        }
+        val clean = org.json.JSONObject()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optLong(k, 0L)
+            if (v > now && k != pkg) clean.put(k, v)
+        }
+        if (untilMs > now) clean.put(pkg, untilMs)
+        prefs.edit().putString(K_SCROLL_COOL_MAP, clean.toString()).commit()
+    }
+
+    fun hasAnyActiveScrollCooldown(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val raw = prefs.getString(K_SCROLL_COOL_MAP, "{}") ?: "{}"
+        return try {
+            val obj = org.json.JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                if (obj.optLong(keys.next(), 0L) > nowMs) return true
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun clearAllScrollCooldowns() {
+        prefs.edit().putString(K_SCROLL_COOL_MAP, "{}").commit()
+    }
+
+    // #12 Drip-Feed Mode ("Compte-gouttes" : X min every Y min)
+    var dripFeedEnabled: Boolean
+        get() = prefs.getBoolean(K_DRIP_ENABLED, false)
+        set(value) { prefs.edit().putBoolean(K_DRIP_ENABLED, value).commit() }
+
+    var dripSliceMin: Int
+        get() = prefs.getInt(K_DRIP_SLICE_MIN, 5).coerceIn(2, 30)
+        set(value) { prefs.edit().putInt(K_DRIP_SLICE_MIN, value.coerceIn(2, 30)).commit() }
+
+    var dripIntervalMin: Int
+        get() = prefs.getInt(K_DRIP_INTERVAL_MIN, 120).coerceIn(15, 360)
+        set(value) { prefs.edit().putInt(K_DRIP_INTERVAL_MIN, value.coerceIn(15, 360)).commit() }
+
+    var dripWindowStartMs: Long
+        get() = prefs.getLong(K_DRIP_WIN_START, 0L)
+        set(value) { prefs.edit().putLong(K_DRIP_WIN_START, value).commit() }
+
+    var dripUsedSecInWindow: Int
+        get() = prefs.getInt(K_DRIP_USED_SEC, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_DRIP_USED_SEC, value.coerceAtLeast(0)).commit() }
+
+    // #14 Persistent Audio Volume Cap / Force Mute + #15 Auto Kill Media
+    var volumeCapEnabled: Boolean
+        get() = prefs.getBoolean(K_VOL_CAP_ON, false)
+        set(value) { prefs.edit().putBoolean(K_VOL_CAP_ON, value).commit() }
+
+    var volumeCapPct: Int
+        get() = prefs.getInt(K_VOL_CAP_PCT, 25).coerceIn(0, 80)
+        set(value) { prefs.edit().putInt(K_VOL_CAP_PCT, value.coerceIn(0, 80)).commit() }
+
+    var volumeCapOnlyDistractions: Boolean
+        get() = prefs.getBoolean(K_VOL_CAP_DISTR_ONLY, true)
+        set(value) { prefs.edit().putBoolean(K_VOL_CAP_DISTR_ONLY, value).commit() }
+
+    var autoKillMediaOnOrder: Boolean
+        get() = prefs.getBoolean(K_AUTO_KILL_MEDIA, true)
+        set(value) { prefs.edit().putBoolean(K_AUTO_KILL_MEDIA, value).commit() }
+
+    // #17 Friction Gate (10-30s Breathing & Justification before opening leisure app)
+    var frictionGateEnabled: Boolean
+        get() = prefs.getBoolean(K_FRICTION_ON, false)
+        set(value) { prefs.edit().putBoolean(K_FRICTION_ON, value).commit() }
+
+    var frictionGateSec: Int
+        get() = prefs.getInt(K_FRICTION_SEC, 15).coerceIn(10, 30)
+        set(value) { prefs.edit().putInt(K_FRICTION_SEC, value.coerceIn(10, 30)).commit() }
+
+    var frictionGateRequireReason: Boolean
+        get() = prefs.getBoolean(K_FRICTION_REASON, true)
+        set(value) { prefs.edit().putBoolean(K_FRICTION_REASON, value).commit() }
+
+    fun getFrictionResistedToday(): Int {
+        if (prefs.getString(K_FRICTION_RES_DAY, "") != todayDateKey()) return 0
+        return prefs.getInt(K_FRICTION_RES_CNT, 0).coerceAtLeast(0)
+    }
+
+    fun incrementFrictionResistedToday(): Int {
+        val next = getFrictionResistedToday() + 1
+        prefs.edit().putString(K_FRICTION_RES_DAY, todayDateKey()).putInt(K_FRICTION_RES_CNT, next).commit()
+        return next
+    }
+
+    // #18 Hourly & Daily Pickup Quota with Automatic Cooldown
+    var pickupGuardEnabled: Boolean
+        get() = prefs.getBoolean(K_PICKUP_GUARD_ON, false)
+        set(value) { prefs.edit().putBoolean(K_PICKUP_GUARD_ON, value).commit() }
+
+    var maxPickupsPerHour: Int
+        get() = prefs.getInt(K_MAX_PICKUPS_HR, 8).coerceIn(3, 30)
+        set(value) { prefs.edit().putInt(K_MAX_PICKUPS_HR, value.coerceIn(3, 30)).commit() }
+
+    var pickupCooldownMin: Int
+        get() = prefs.getInt(K_PICKUP_COOL_MIN, 10).coerceIn(3, 30)
+        set(value) { prefs.edit().putInt(K_PICKUP_COOL_MIN, value.coerceIn(3, 30)).commit() }
+
+    var pickupCooldownUntilMs: Long
+        get() = prefs.getLong(K_PICKUP_COOL_UNTIL, 0L)
+        set(value) { prefs.edit().putLong(K_PICKUP_COOL_UNTIL, value).commit() }
+
+    fun recordPickupTimestampAndCountHour(nowMs: Long = System.currentTimeMillis()): Int {
+        val cutoff = nowMs - 3_600_000L
+        val raw = prefs.getString(K_PICKUP_HR_TS, "[]") ?: "[]"
+        val kept = ArrayList<Long>()
+        try {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val ts = arr.optLong(i, 0L)
+                if (ts in cutoff..nowMs) kept.add(ts)
+            }
+        } catch (_: Throwable) {
+        }
+        kept.add(nowMs)
+        val trimmed = if (kept.size > 60) kept.takeLast(60) else kept
+        val out = org.json.JSONArray()
+        for (ts in trimmed) out.put(ts)
+        prefs.edit().putString(K_PICKUP_HR_TS, out.toString()).commit()
+        return trimmed.size
+    }
+
+    fun getPickupsThisHour(nowMs: Long = System.currentTimeMillis()): Int {
+        val cutoff = nowMs - 3_600_000L
+        val raw = prefs.getString(K_PICKUP_HR_TS, "[]") ?: "[]"
+        var count = 0
+        try {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val ts = arr.optLong(i, 0L)
+                if (ts in cutoff..nowMs) count++
+            }
+        } catch (_: Throwable) {
+        }
+        return count
+    }
+
     private fun councilAvatarFile(memberId: String): java.io.File {
         val safe = memberId.replace(Regex("[^a-zA-Z0-9_-]"), "")
         val dir = java.io.File(appContext.filesDir, "council_avatars")
@@ -974,6 +1217,9 @@ class CoachStore(context: Context) {
         emergencyPauseCount += 1
         spendingFreezeUntilMs = 0L
         screenTintMode = "off"
+        sedentaryLockActive = false
+        pickupCooldownUntilMs = 0L
+        clearAllScrollCooldowns()
         db.upsertLongMemory(
             category = "pattern",
             fact = "A utilisé le code PIN d’urgence pour mettre le contrôle en pause (${emergencyPauseCount}× au total).",
@@ -1421,6 +1667,17 @@ class CoachStore(context: Context) {
         emergencyPauseCount = 0
         austerityModeActive = false
         screenTintMode = "off"
+        sedentaryGuardEnabled = false
+        sedentaryLockActive = false
+        scrollQuotaEnabled = false
+        clearAllScrollCooldowns()
+        dripFeedEnabled = false
+        dripWindowStartMs = 0L
+        dripUsedSecInWindow = 0
+        volumeCapEnabled = false
+        frictionGateEnabled = false
+        pickupGuardEnabled = false
+        pickupCooldownUntilMs = 0L
         commitmentStartMs = 0L
         commitmentEndMs = 0L
         spendingFreezeUntilMs = 0L
@@ -1587,6 +1844,39 @@ class CoachStore(context: Context) {
         private const val K_SIM_CALLS_ON = "simulated_calls_enabled"
         private const val K_LAST_SIM_CALL_MS = "last_sim_call_ms"
         private const val K_MEDIA_QUAR_AUTO = "media_quarantine_auto"
+        private const val K_SED_ENABLED = "v43_sedentary_enabled"
+        private const val K_SED_SCREEN_MIN = "v43_sedentary_screen_min"
+        private const val K_SED_REQ_STEPS = "v43_sedentary_req_steps"
+        private const val K_SED_LOCK_ACTIVE = "v43_sedentary_lock_active"
+        private const val K_SED_BASE_STEPS = "v43_sedentary_base_steps"
+        private const val K_SED_ANCHOR_DAY = "v43_sedentary_anchor_day"
+        private const val K_SED_ANCHOR_MIN = "v43_sedentary_anchor_min"
+        private const val K_SED_ANCHOR_STEPS = "v43_sedentary_anchor_steps"
+        private const val K_SCROLL_QUOTA_ON = "v43_scroll_quota_on"
+        private const val K_SCROLL_QUOTA_LIM = "v43_scroll_quota_lim"
+        private const val K_SCROLL_QUOTA_COOL = "v43_scroll_quota_cool"
+        private const val K_SCROLL_SWIPES_DAY = "v43_scroll_swipes_day"
+        private const val K_SCROLL_SWIPES_TODAY = "v43_scroll_swipes_today"
+        private const val K_SCROLL_COOL_MAP = "v43_scroll_cool_map"
+        private const val K_DRIP_ENABLED = "v43_drip_enabled"
+        private const val K_DRIP_SLICE_MIN = "v43_drip_slice_min"
+        private const val K_DRIP_INTERVAL_MIN = "v43_drip_interval_min"
+        private const val K_DRIP_WIN_START = "v43_drip_win_start"
+        private const val K_DRIP_USED_SEC = "v43_drip_used_sec"
+        private const val K_VOL_CAP_ON = "v43_vol_cap_on"
+        private const val K_VOL_CAP_PCT = "v43_vol_cap_pct"
+        private const val K_VOL_CAP_DISTR_ONLY = "v43_vol_cap_distr_only"
+        private const val K_AUTO_KILL_MEDIA = "v43_auto_kill_media"
+        private const val K_FRICTION_ON = "v43_friction_on"
+        private const val K_FRICTION_SEC = "v43_friction_sec"
+        private const val K_FRICTION_REASON = "v43_friction_reason"
+        private const val K_FRICTION_RES_DAY = "v43_friction_res_day"
+        private const val K_FRICTION_RES_CNT = "v43_friction_res_cnt"
+        private const val K_PICKUP_GUARD_ON = "v43_pickup_guard_on"
+        private const val K_MAX_PICKUPS_HR = "v43_max_pickups_hr"
+        private const val K_PICKUP_COOL_MIN = "v43_pickup_cool_min"
+        private const val K_PICKUP_COOL_UNTIL = "v43_pickup_cool_until"
+        private const val K_PICKUP_HR_TS = "v43_pickup_hr_ts"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

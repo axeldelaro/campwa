@@ -113,6 +113,38 @@ class AppBlockActivity : AppCompatActivity() {
                     blockedUntilMs = prefs.reelsCooldownUntilMs
                     blockedUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
                 }
+                MODE_SEDENTARY -> {
+                    val cs = com.sentinelcam.app.coach.CoachStore(applicationContext)
+                    if (cs.sedentaryLockActive) {
+                        val done = cs.getSedentaryStepsDone()
+                        val req = cs.sedentaryRequiredSteps
+                        subtitleView.text = "Progression : $done / $req pas réels. Lève-toi et marche pour débloquer automatiquement tes distractions."
+                        done < req
+                    } else {
+                        false
+                    }
+                }
+                MODE_SCROLL_QUOTA -> {
+                    val cs = com.sentinelcam.app.coach.CoachStore(applicationContext)
+                    blockedUntilMs = cs.getScrollCooldownUntilMs(blockedPackage, now)
+                    blockedUntilMs > now
+                }
+                MODE_DRIP_FEED -> {
+                    val cs = com.sentinelcam.app.coach.CoachStore(applicationContext)
+                    if (!cs.dripFeedEnabled) {
+                        false
+                    } else {
+                        val nextWin = com.sentinelcam.app.coach.CoachDripFeedEngine.getNextWindowAtMsForUi(cs, now)
+                        val remSlice = com.sentinelcam.app.coach.CoachDripFeedEngine.getRemainingSliceSecForUi(cs, now)
+                        blockedUntilMs = nextWin
+                        remSlice <= 0 && nextWin > now
+                    }
+                }
+                MODE_PICKUP_COOLDOWN -> {
+                    val cs = com.sentinelcam.app.coach.CoachStore(applicationContext)
+                    blockedUntilMs = cs.pickupCooldownUntilMs
+                    blockedUntilMs > now
+                }
                 MODE_PAUSE -> {
                     blockedUntilMs = prefs.screenPausedUntilMs
                     blockedUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
@@ -174,7 +206,8 @@ class AppBlockActivity : AppCompatActivity() {
             }
 
             if (blockMode == MODE_LOST || blockMode == MODE_MANDATORY_MSG || blockMode == MODE_BYPASS || blockMode == MODE_GEO_SEALED ||
-                blockMode == MODE_QUARANTINE || blockMode == MODE_MORNING_STEPS || blockMode == MODE_CATEGORY
+                blockMode == MODE_QUARANTINE || blockMode == MODE_MORNING_STEPS || blockMode == MODE_CATEGORY ||
+                blockMode == MODE_SEDENTARY
             ) {
                 countdownView.visibility = View.GONE
             } else {
@@ -443,6 +476,54 @@ class AppBlockActivity : AppCompatActivity() {
                 homeBtn.visibility = View.VISIBLE
             }
 
+            MODE_SEDENTARY -> {
+                val cs = com.sentinelcam.app.coach.CoachStore(applicationContext)
+                val done = cs.getSedentaryStepsDone()
+                val req = cs.sedentaryRequiredSteps
+                badgeView.text = "ANTI-SÉDENTARITÉ"
+                badgeView.setTextColor(Color.parseColor("#10B981"))
+                titleView.text = "Marche $req pas pour débloquer"
+                subtitleView.text = "Progression : $done / $req pas réels. Lève-toi et marche pour débloquer automatiquement tes distractions."
+                subtitleView.visibility = View.VISIBLE
+                callOwnerBtn.visibility = View.GONE
+                requestMoreBtn.visibility = View.GONE
+                homeBtn.visibility = View.VISIBLE
+            }
+
+            MODE_SCROLL_QUOTA -> {
+                badgeView.text = "QUOTA DE SWIPES ATTEINT"
+                badgeView.setTextColor(Color.parseColor("#E11D48"))
+                titleView.text = "Pause scroll sur $label"
+                subtitleView.text = "Tu as atteint ton quota de scrolls autorisés. Reviens après la pause imposée par le Conseil."
+                subtitleView.visibility = View.VISIBLE
+                callOwnerBtn.visibility = View.GONE
+                requestMoreBtn.visibility = View.GONE
+                homeBtn.visibility = View.VISIBLE
+            }
+
+            MODE_DRIP_FEED -> {
+                val cs = com.sentinelcam.app.coach.CoachStore(applicationContext)
+                badgeView.text = "MODE COMPTE-GOUTTES"
+                badgeView.setTextColor(Color.parseColor("#0EA5E9"))
+                titleView.text = "Tranche de ${cs.dripSliceMin} min épuisée"
+                subtitleView.text = "Tes distractions sont distribuées au compte-gouttes (${cs.dripSliceMin} min / ${cs.dripIntervalMin} min). Prochaine ouverture à la fin du chrono."
+                subtitleView.visibility = View.VISIBLE
+                callOwnerBtn.visibility = View.GONE
+                requestMoreBtn.visibility = View.GONE
+                homeBtn.visibility = View.VISIBLE
+            }
+
+            MODE_PICKUP_COOLDOWN -> {
+                badgeView.text = "QUOTA DÉVERROUILLAGES"
+                badgeView.setTextColor(Color.parseColor("#F59E0B"))
+                titleView.text = "Trop d’ouvertures réflexes"
+                subtitleView.text = "Tu déverrouilles ton téléphone trop souvent. Pose-le pendant le cooldown avant de reprendre tes distractions."
+                subtitleView.visibility = View.VISIBLE
+                callOwnerBtn.visibility = View.GONE
+                requestMoreBtn.visibility = View.GONE
+                homeBtn.visibility = View.VISIBLE
+            }
+
             MODE_PAUSE -> {
                 badgeView.text = "APPAREIL VERROUILLÉ"
                 badgeView.setTextColor(Color.parseColor("#34D399"))
@@ -706,6 +787,22 @@ class AppBlockActivity : AppCompatActivity() {
                                 prefs.reelsCooldownUntilMs = 0L
                                 prefs.resetReelsSessionSwipes()
                             }
+                            MODE_SEDENTARY -> {
+                                com.sentinelcam.app.coach.CoachStore(applicationContext).clearSedentaryLock()
+                            }
+                            MODE_SCROLL_QUOTA -> {
+                                val cs = com.sentinelcam.app.coach.CoachStore(applicationContext)
+                                if (blockedPackage.isNotEmpty()) cs.setScrollCooldownUntilMs(blockedPackage, 0L)
+                                else cs.clearAllScrollCooldowns()
+                            }
+                            MODE_DRIP_FEED -> {
+                                val cs = com.sentinelcam.app.coach.CoachStore(applicationContext)
+                                cs.dripWindowStartMs = now
+                                cs.dripUsedSecInWindow = 0
+                            }
+                            MODE_PICKUP_COOLDOWN -> {
+                                com.sentinelcam.app.coach.CoachStore(applicationContext).pickupCooldownUntilMs = 0L
+                            }
                             MODE_QUOTA -> if (blockedPackage.isNotEmpty()) prefs.addDailyBonusMinutes(blockedPackage, 30)
                             else -> if (blockedPackage.isNotEmpty()) prefs.removeAppLockRule(blockedPackage)
                         }
@@ -804,5 +901,9 @@ class AppBlockActivity : AppCompatActivity() {
         const val MODE_MORNING_STEPS = "morning_steps"
         const val MODE_BED_NIGHT = "bed_night"
         const val MODE_SCHEDULE = "schedule"
+        const val MODE_SEDENTARY = "sedentary"
+        const val MODE_SCROLL_QUOTA = "scroll_quota"
+        const val MODE_DRIP_FEED = "drip_feed"
+        const val MODE_PICKUP_COOLDOWN = "pickup_cooldown"
     }
 }

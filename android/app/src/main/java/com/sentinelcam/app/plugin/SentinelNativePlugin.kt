@@ -2340,6 +2340,9 @@ class SentinelNativePlugin : Plugin() {
                 com.sentinelcam.app.coach.CoachScreenTintOverlay.hide()
                 com.sentinelcam.app.coach.CoachNightMotionGuard.stop()
                 com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.dismissNow()
+                com.sentinelcam.app.coach.CoachAudioControlHelper.stopObserver()
+                com.sentinelcam.app.coach.CoachFrictionGateActivity.clearAllGrace()
+                com.sentinelcam.app.coach.CoachScrollQuotaEngine.resetAllSessions()
                 store.pauseWithoutReset(now)
 
                 prefs.parentManaged = false
@@ -2428,6 +2431,9 @@ class SentinelNativePlugin : Plugin() {
                 com.sentinelcam.app.coach.CoachScreenTintOverlay.hide()
                 com.sentinelcam.app.coach.CoachNightMotionGuard.stop()
                 com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.dismissNow()
+                com.sentinelcam.app.coach.CoachAudioControlHelper.stopObserver()
+                com.sentinelcam.app.coach.CoachFrictionGateActivity.clearAllGrace()
+                com.sentinelcam.app.coach.CoachScrollQuotaEngine.resetAllSessions()
                 store.deactivateAndResetAll()
                 prefs.revokeAllParentRightsAndReset()
                 scStore.dnsVpnEnabled = false
@@ -2646,6 +2652,134 @@ class SentinelNativePlugin : Plugin() {
                 resolveCoachState(call)
             } catch (t: Throwable) {
                 call.reject(t.message ?: "Mise à jour impossible.")
+            }
+        }.start()
+    }
+
+    /* ==================== V43 CONTROL SUITE (#3, #7, #12, #14, #15, #17, #18) ==================== */
+
+    @PluginMethod
+    fun updateCoachV43Controls(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val now = System.currentTimeMillis()
+                var needSync = false
+
+                // #3 Anti-Sedentary Guard
+                call.getBoolean("sedentaryGuardEnabled")?.let {
+                    store.sedentaryGuardEnabled = it
+                    if (!it) store.clearSedentaryLock()
+                    needSync = true
+                }
+                call.getInt("sedentaryScreenMin")?.let { store.sedentaryScreenMin = it }
+                call.getInt("sedentaryRequiredSteps")?.let { store.sedentaryRequiredSteps = it }
+                call.getInt("triggerSedentaryBreakSteps")?.let { steps ->
+                    if (steps > 0) {
+                        com.sentinelcam.app.coach.CoachSedentaryGuard.triggerSedentaryLock(
+                            context,
+                            store,
+                            steps,
+                            "Pause mouvement déclenchée manuellement."
+                        )
+                        needSync = true
+                    }
+                }
+                if (call.getBoolean("clearSedentaryLockNow") == true) {
+                    store.clearSedentaryLock()
+                    needSync = true
+                }
+
+                // #7 Universal Feed Scroll / Swipe Quota
+                call.getBoolean("scrollQuotaEnabled")?.let {
+                    store.scrollQuotaEnabled = it
+                    if (!it) {
+                        store.clearAllScrollCooldowns()
+                        com.sentinelcam.app.coach.CoachScrollQuotaEngine.resetAllSessions()
+                    }
+                    needSync = true
+                }
+                call.getInt("scrollQuotaLimit")?.let { store.scrollQuotaLimit = it }
+                call.getInt("scrollQuotaCooldownMin")?.let { store.scrollQuotaCooldownMin = it }
+
+                // #12 Drip-Feed Mode ("Compte-gouttes")
+                call.getBoolean("dripFeedEnabled")?.let {
+                    store.dripFeedEnabled = it
+                    if (it) {
+                        store.dripWindowStartMs = now
+                        store.dripUsedSecInWindow = 0
+                    }
+                    needSync = true
+                }
+                call.getInt("dripSliceMin")?.let { store.dripSliceMin = it; needSync = true }
+                call.getInt("dripIntervalMin")?.let { store.dripIntervalMin = it; needSync = true }
+
+                // #14 Persistent Audio Volume Cap & #15 Auto Kill Media
+                call.getBoolean("volumeCapEnabled")?.let {
+                    store.volumeCapEnabled = it
+                    if (it) {
+                        com.sentinelcam.app.coach.CoachAudioControlHelper.startObserver(context)
+                        com.sentinelcam.app.coach.CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store)
+                    }
+                    needSync = true
+                }
+                call.getInt("volumeCapPct")?.let {
+                    store.volumeCapPct = it
+                    if (store.volumeCapEnabled) {
+                        com.sentinelcam.app.coach.CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store)
+                    }
+                }
+                call.getBoolean("volumeCapOnlyDistractions")?.let {
+                    store.volumeCapOnlyDistractions = it
+                    if (store.volumeCapEnabled) {
+                        com.sentinelcam.app.coach.CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store)
+                    }
+                }
+                call.getBoolean("autoKillMediaOnOrder")?.let { store.autoKillMediaOnOrder = it }
+
+                // #17 Mindful Friction Gate (10-30s)
+                call.getBoolean("frictionGateEnabled")?.let {
+                    store.frictionGateEnabled = it
+                    if (!it) com.sentinelcam.app.coach.CoachFrictionGateActivity.clearAllGrace()
+                    needSync = true
+                }
+                call.getInt("frictionGateSec")?.let { store.frictionGateSec = it }
+                call.getBoolean("frictionGateRequireReason")?.let { store.frictionGateRequireReason = it }
+
+                // #18 Hourly & Daily Pickup Quota + Automatic Cooldown
+                call.getBoolean("pickupGuardEnabled")?.let {
+                    store.pickupGuardEnabled = it
+                    if (!it) store.pickupCooldownUntilMs = 0L
+                    needSync = true
+                }
+                call.getInt("maxPickupsPerHour")?.let { store.maxPickupsPerHour = it }
+                call.getInt("dailyPickupLimit")?.let { store.dailyPickupLimit = it }
+                call.getInt("pickupCooldownMin")?.let { store.pickupCooldownMin = it }
+                if (call.getBoolean("clearPickupCooldownNow") == true) {
+                    store.pickupCooldownUntilMs = 0L
+                    needSync = true
+                }
+
+                if (needSync) {
+                    CameraForegroundService.syncAccessChannels(context)
+                }
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Mise à jour des contrôles v43 impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun killCoachMediaNow(call: PluginCall) {
+        Thread {
+            try {
+                com.sentinelcam.app.coach.CoachAudioControlHelper.killActiveMediaPlayback(context)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Coupure média impossible.")
             }
         }.start()
     }

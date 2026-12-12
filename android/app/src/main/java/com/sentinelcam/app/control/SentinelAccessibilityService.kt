@@ -210,6 +210,20 @@ class SentinelAccessibilityService : AccessibilityService() {
                 val meaningfulScroll = abs(dy) >= 60 || indexChanged || (isTikTok && (dy != 0 || event.itemCount > 1 || fromIdx >= 0))
                 if (meaningfulScroll && activePkg.isNotEmpty()) {
                     trackReelsSwipeIfApplicable(activePkg, now)
+                    // #7 Universal Feed Scroll / Swipe Quota (in addition to Shorts/Reels guard!)
+                    val scrollHit = com.sentinelcam.app.coach.CoachScrollQuotaEngine.onFeedScrollDetected(
+                        applicationContext,
+                        activePkg,
+                        now
+                    )
+                    if (scrollHit?.limitReached == true) {
+                        launchShieldDirect(
+                            mode = AppBlockActivity.MODE_SCROLL_QUOTA,
+                            pkg = activePkg,
+                            appName = scrollHit.appName,
+                            untilMs = scrollHit.cooldownUntilMs
+                        )
+                    }
                 }
             }
         }

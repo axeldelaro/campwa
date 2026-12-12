@@ -217,6 +217,32 @@ export interface SentinelNativePluginContract {
     freezeScreenSec?: number;
     startNuclearDetoxHours?: number;
   }): Promise<CoachState>;
+  updateCoachV43Controls(options: {
+    sedentaryGuardEnabled?: boolean;
+    sedentaryScreenMin?: number;
+    sedentaryRequiredSteps?: number;
+    triggerSedentaryBreakSteps?: number;
+    clearSedentaryLockNow?: boolean;
+    scrollQuotaEnabled?: boolean;
+    scrollQuotaLimit?: number;
+    scrollQuotaCooldownMin?: number;
+    dripFeedEnabled?: boolean;
+    dripSliceMin?: number;
+    dripIntervalMin?: number;
+    volumeCapEnabled?: boolean;
+    volumeCapPct?: number;
+    volumeCapOnlyDistractions?: boolean;
+    autoKillMediaOnOrder?: boolean;
+    frictionGateEnabled?: boolean;
+    frictionGateSec?: number;
+    frictionGateRequireReason?: boolean;
+    pickupGuardEnabled?: boolean;
+    maxPickupsPerHour?: number;
+    dailyPickupLimit?: number;
+    pickupCooldownMin?: number;
+    clearPickupCooldownNow?: boolean;
+  }): Promise<CoachState>;
+  killCoachMediaNow(): Promise<CoachState>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void

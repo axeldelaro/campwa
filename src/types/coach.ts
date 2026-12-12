@@ -336,6 +336,36 @@ export interface CoachState {
   quarantineNewApps?: boolean;
   incognitoBlockEnabled?: boolean;
 
+  // V43 Control Suite (#3, #7, #12, #14, #15, #17, #18)
+  sedentaryGuardEnabled?: boolean;
+  sedentaryScreenMin?: number;
+  sedentaryRequiredSteps?: number;
+  sedentaryLockActive?: boolean;
+  sedentaryStepsDone?: number;
+  scrollQuotaEnabled?: boolean;
+  scrollQuotaLimit?: number;
+  scrollQuotaCooldownMin?: number;
+  scrollSwipesToday?: number;
+  scrollSessionMax?: number;
+  dripFeedEnabled?: boolean;
+  dripSliceMin?: number;
+  dripIntervalMin?: number;
+  dripRemainingSec?: number;
+  dripNextWindowAtMs?: number;
+  volumeCapEnabled?: boolean;
+  volumeCapPct?: number;
+  volumeCapOnlyDistractions?: boolean;
+  autoKillMediaOnOrder?: boolean;
+  frictionGateEnabled?: boolean;
+  frictionGateSec?: number;
+  frictionGateRequireReason?: boolean;
+  frictionResistedToday?: number;
+  pickupGuardEnabled?: boolean;
+  maxPickupsPerHour?: number;
+  pickupCooldownMin?: number;
+  pickupsThisHour?: number;
+  pickupCooldownUntilMs?: number;
+
   managedPackages: string[];
   blockedCategories: string[];
   dnsCategories: string[];

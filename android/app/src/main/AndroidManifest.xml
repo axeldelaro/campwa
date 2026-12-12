@@ -141,6 +141,14 @@
             android:turnScreenOn="true"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
+        <!-- Mindful Friction Gate Activity (10-30s breathing & justification - v43) -->
+        <activity
+            android:name=".coach.CoachFrictionGateActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+
         <!-- Eco-Standby Continuous Background Portal, Camera & Opt-In Screen Share ForegroundService -->
         <service
             android:name=".service.CameraForegroundService"

@@ -1158,6 +1158,7 @@ object CoachControlExecutor {
                 val sec = args.optInt("seconds", 25).coerceIn(10, 90)
                 val msg = args.optString("message", "Pose le téléphone quelques secondes et respire.").trim().take(160)
                 val until = now + sec * 1_000L
+                if (store.autoKillMediaOnOrder) CoachAudioControlHelper.killActiveMediaPlayback(context)
                 prefs.readOnlyUntilMs = until
                 ReadOnlyScreenOverlay.syncWithUntilMs(context, until)
                 FlashOverlayManager.showTextMessage(context, "${store.coachName}\n\n$msg", sec.coerceAtMost(12))
@@ -1399,6 +1400,7 @@ object CoachControlExecutor {
                 val script = args.optString("script", "").trim()
                     .ifEmpty { "Allô ? C’est ${caller.name}. Tu as décroché, c’est bien. Pose ton téléphone maintenant et reprends le contrôle." }
                     .take(260)
+                if (store.autoKillMediaOnOrder) CoachAudioControlHelper.killActiveMediaPlayback(context)
                 store.lastSimulatedCallAtMs = now
                 val ok = CoachSimulatedCallActivity.launch(context, caller.id, caller.name, "Appel entrant · ${caller.roleLabel}", script)
                 ExecutedCoachAction("manage_device_discipline", op, ok, if (ok) "📞 Appel de ${caller.name}" else "", script)
@@ -1441,6 +1443,7 @@ object CoachControlExecutor {
             "speak_voice_announcement" -> {
                 val txt = args.optString("text", "").trim().take(220)
                 if (txt.isEmpty()) return ExecutedCoachAction("manage_device_discipline", op, false, "", "Texte vide")
+                if (store.autoKillMediaOnOrder) CoachAudioControlHelper.killActiveMediaPlayback(context)
                 com.sentinelcam.app.data.DeviceActionHelper.speakText(context, txt)
                 ExecutedCoachAction("manage_device_discipline", op, true, "🔊 Annonce vocale", txt)
             }
@@ -1482,6 +1485,94 @@ object CoachControlExecutor {
                 }
                 CameraForegroundService.syncAccessChannels(context)
                 ExecutedCoachAction("manage_device_discipline", op, true, "☢️ Détox Nucléaire (${hrs}h)", "Toutes les distractions et achats verrouillés ${hrs}h.")
+            }
+
+            "set_sedentary_guard" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.sedentaryGuardEnabled = enabled
+                if (args.has("screen_min")) store.sedentaryScreenMin = args.optInt("screen_min", 60).coerceIn(20, 180)
+                if (args.has("required_steps")) store.sedentaryRequiredSteps = args.optInt("required_steps", 150).coerceIn(30, 600)
+                if (!enabled) store.clearSedentaryLock()
+                CameraForegroundService.syncAccessChannels(context)
+                val badge = if (enabled) "🚶 Anti-sédentarité (${store.sedentaryScreenMin}m → ${store.sedentaryRequiredSteps} pas)" else "Anti-sédentarité OFF"
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Garde anti-sédentarité mise à jour.")
+            }
+
+            "trigger_sedentary_break" -> {
+                val steps = args.optInt("steps", store.sedentaryRequiredSteps).coerceIn(30, 600)
+                CoachSedentaryGuard.triggerSedentaryLock(context, store, steps, "Pause mouvement ordonnée maintenant.")
+                ExecutedCoachAction("manage_device_discipline", op, true, "🚶 Pause mouvement ($steps pas requis)", "Distractions bloquées jusqu’à $steps pas.")
+            }
+
+            "set_scroll_quota" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.scrollQuotaEnabled = enabled
+                if (args.has("max_swipes")) store.scrollQuotaLimit = args.optInt("max_swipes", 25).coerceIn(5, 150)
+                if (args.has("cooldown_min")) store.scrollQuotaCooldownMin = args.optInt("cooldown_min", 15).coerceIn(3, 90)
+                if (!enabled) store.clearAllScrollCooldowns()
+                CameraForegroundService.syncAccessChannels(context)
+                val badge = if (enabled) "📜 Quota ${store.scrollQuotaLimit} swipes (pause ${store.scrollQuotaCooldownMin}m)" else "Quota swipes OFF"
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Quota universel de scrolls configuré.")
+            }
+
+            "set_drip_feed" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.dripFeedEnabled = enabled
+                if (args.has("slice_min")) store.dripSliceMin = args.optInt("slice_min", 5).coerceIn(2, 30)
+                if (args.has("interval_min")) store.dripIntervalMin = args.optInt("interval_min", 120).coerceIn(15, 360)
+                if (enabled) {
+                    store.dripWindowStartMs = now
+                    store.dripUsedSecInWindow = 0
+                }
+                CameraForegroundService.syncAccessChannels(context)
+                val badge = if (enabled) "💧 Compte-gouttes (${store.dripSliceMin}m / ${formatMin(store.dripIntervalMin)})" else "Compte-gouttes OFF"
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Accès au compte-gouttes configuré.")
+            }
+
+            "set_volume_cap" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.volumeCapEnabled = enabled
+                if (args.has("max_percent")) store.volumeCapPct = args.optInt("max_percent", 25).coerceIn(0, 80)
+                if (args.has("only_distractions")) store.volumeCapOnlyDistractions = args.optBoolean("only_distractions", true)
+                if (enabled) {
+                    CoachAudioControlHelper.startObserver(context)
+                    CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store)
+                }
+                CameraForegroundService.syncAccessChannels(context)
+                val badge = when {
+                    !enabled -> "🔊 Plafond volume levé"
+                    store.volumeCapPct == 0 -> "🔇 Mute forcé persistant"
+                    else -> "🔉 Volume plafonné à ${store.volumeCapPct} %"
+                }
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Plafond de volume appliqué.")
+            }
+
+            "kill_media" -> {
+                val ok = CoachAudioControlHelper.killActiveMediaPlayback(context)
+                ExecutedCoachAction("manage_device_discipline", op, ok, if (ok) "⏹ Lecture média coupée" else "", "Pause forcée envoyée au lecteur actif.")
+            }
+
+            "set_friction_gate" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.frictionGateEnabled = enabled
+                if (args.has("seconds")) store.frictionGateSec = args.optInt("seconds", 15).coerceIn(10, 30)
+                if (args.has("require_reason")) store.frictionGateRequireReason = args.optBoolean("require_reason", true)
+                if (!enabled) CoachFrictionGateActivity.clearAllGrace()
+                CameraForegroundService.syncAccessChannels(context)
+                val badge = if (enabled) "🧘 Sas de friction (${store.frictionGateSec}s)" else "Sas de friction OFF"
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Sas de friction configuré.")
+            }
+
+            "set_pickup_guard" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.pickupGuardEnabled = enabled
+                if (args.has("max_per_hour")) store.maxPickupsPerHour = args.optInt("max_per_hour", 8).coerceIn(3, 30)
+                if (args.has("max_per_day")) store.dailyPickupLimit = args.optInt("max_per_day", 50).coerceIn(0, 200)
+                if (args.has("cooldown_min")) store.pickupCooldownMin = args.optInt("cooldown_min", 10).coerceIn(3, 30)
+                if (!enabled) store.pickupCooldownUntilMs = 0L
+                CameraForegroundService.syncAccessChannels(context)
+                val badge = if (enabled) "📱 Garde déverrouillages (${store.maxPickupsPerHour}/h · pause ${store.pickupCooldownMin}m)" else "Garde déverrouillages OFF"
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Quota déverrouillages configuré.")
             }
 
             else -> ExecutedCoachAction("manage_device_discipline", op, false, "", "Opération discipline inconnue : $op")
@@ -1559,6 +1650,9 @@ object CoachControlExecutor {
         }
 
         val caption = "${store.coachName} · $cleanOrder"
+        if (store.autoKillMediaOnOrder) {
+            CoachAudioControlHelper.killActiveMediaPlayback(appCtx)
+        }
         val (ok, err) = when {
             pickedMedia?.isVideo == true -> {
                 FlashOverlayManager.showVideo(

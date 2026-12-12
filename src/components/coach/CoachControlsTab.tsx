@@ -5,11 +5,13 @@ import {
   BellOff,
   CheckCircle2,
   Clock,
+  Droplets,
   Footprints,
   Globe,
   Lock,
   MessageSquare,
   Moon,
+  PauseCircle,
   Plus,
   Scissors,
   ScrollText,
@@ -19,6 +21,9 @@ import {
   Sun,
   Timer,
   Unlock,
+  Volume2,
+  VolumeX,
+  Wind,
   X,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
@@ -67,6 +72,15 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
   const patchV42 = async (patch: Parameters<typeof SentinelNative.updateCoachV42Settings>[0]) => {
     try {
       const next = await SentinelNative.updateCoachV42Settings(patch);
+      onStateUpdated?.(next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const patchV43 = async (patch: Parameters<typeof SentinelNative.updateCoachV43Controls>[0]) => {
+    try {
+      const next = await SentinelNative.updateCoachV43Controls(patch);
       onStateUpdated?.(next);
     } catch {
       // ignore
@@ -554,6 +568,359 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
               ☢️ Détox 2h
             </button>
           </div>
+        </div>
+      </div>
+
+      {/* V43 Suite: #3 Sedentary, #7 Scroll Quota, #12 Drip-Feed, #14 Volume Cap + #15 Kill Media, #17 Friction Gate, #18 Pickup Quota */}
+      <div className="sc-card p-4 space-y-3.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <Shield className="h-4 w-4 text-rose-600" />
+            <span>Contrôles chirurgicaux & anti-réflexes</span>
+          </div>
+          <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            Pilotés par le Conseil
+          </span>
+        </div>
+
+        {/* #7 Universal Feed Scroll / Swipe Quota (in addition to Shorts/Reels blocker) */}
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 space-y-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                📜 Quota de Swipes universel
+              </p>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                En plus du bloqueur Reels/Shorts : compte tes scrolls sur Insta, TikTok, X, Reddit, YT… ({state.scrollSwipesToday || 0} auj.)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void patchV43({ scrollQuotaEnabled: !state.scrollQuotaEnabled })}
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+                state.scrollQuotaEnabled
+                  ? 'bg-rose-600 text-white sc-solid-white'
+                  : 'bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+              }`}
+            >
+              {state.scrollQuotaEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          {state.scrollQuotaEnabled && (
+            <div className="grid grid-cols-3 gap-1.5">
+              {[15, 25, 40].map((lim) => (
+                <button
+                  key={lim}
+                  type="button"
+                  onClick={() => void patchV43({ scrollQuotaLimit: lim })}
+                  className={`rounded-lg border py-1 text-[10.5px] font-bold ${
+                    (state.scrollQuotaLimit || 25) === lim
+                      ? 'border-rose-600 bg-rose-600 text-white sc-solid-white'
+                      : 'border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300'
+                  }`}
+                >
+                  {lim} swipes
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* #12 Drip-Feed Mode ("Compte-gouttes") */}
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 space-y-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                <Droplets className="h-3.5 w-3.5 text-sky-500" />
+                <span>Mode Compte-gouttes</span>
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                {state.dripFeedEnabled
+                  ? `${state.dripSliceMin || 5} min max / ${Math.round((state.dripIntervalMin || 120) / 60)}h · ${Math.ceil((state.dripRemainingSec || 0) / 60)} min rest. sur cette tranche`
+                  : 'Distribue ton accès par petites tranches (ex. 5 min toutes les 2h).'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void patchV43({ dripFeedEnabled: !state.dripFeedEnabled })}
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+                state.dripFeedEnabled
+                  ? 'bg-sky-600 text-white sc-solid-white'
+                  : 'bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+              }`}
+            >
+              {state.dripFeedEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          {state.dripFeedEnabled && (
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { s: 5, i: 120, lbl: '5m / 2h' },
+                { s: 5, i: 60, lbl: '5m / 1h' },
+                { s: 10, i: 120, lbl: '10m / 2h' },
+              ].map((p) => (
+                <button
+                  key={p.lbl}
+                  type="button"
+                  onClick={() => void patchV43({ dripSliceMin: p.s, dripIntervalMin: p.i })}
+                  className={`rounded-lg border py-1 text-[10.5px] font-bold ${
+                    (state.dripSliceMin || 5) === p.s && (state.dripIntervalMin || 120) === p.i
+                      ? 'border-sky-600 bg-sky-600 text-white sc-solid-white'
+                      : 'border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300'
+                  }`}
+                >
+                  {p.lbl}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* #14 Persistent Audio Volume Cap + #15 Kill Media Playback */}
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 space-y-2.5 dark:border-white/[0.06] dark:bg-white/[0.03]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                {(state.volumeCapPct ?? 25) === 0 && state.volumeCapEnabled ? (
+                  <VolumeX className="h-3.5 w-3.5 text-rose-500" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 text-indigo-500" />
+                )}
+                <span>Plafond Volume & Coupure Média</span>
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                {state.volumeCapEnabled
+                  ? `Volume bloqué à ${state.volumeCapPct ?? 25} % (${state.volumeCapOnlyDistractions !== false ? 'distractions' : 'global'})`
+                  : 'Bride ou coupe le son média en continu + pause instantanée de la lecture.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void patchV43({ volumeCapEnabled: !state.volumeCapEnabled })}
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+                state.volumeCapEnabled
+                  ? 'bg-indigo-600 text-white sc-solid-white'
+                  : 'bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+              }`}
+            >
+              {state.volumeCapEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          {state.volumeCapEnabled && (
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { pct: 0, lbl: 'Mute 0%' },
+                  { pct: 15, lbl: '15 %' },
+                  { pct: 25, lbl: '25 %' },
+                  { pct: 40, lbl: '40 %' },
+                ].map((opt) => (
+                  <button
+                    key={opt.pct}
+                    type="button"
+                    onClick={() => void patchV43({ volumeCapPct: opt.pct })}
+                    className={`rounded-lg border py-1 text-[10.5px] font-bold ${
+                      (state.volumeCapPct ?? 25) === opt.pct
+                        ? 'border-indigo-600 bg-indigo-600 text-white sc-solid-white'
+                        : 'border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.lbl}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void patchV43({ volumeCapOnlyDistractions: !(state.volumeCapOnlyDistractions !== false) })}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-slate-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300"
+              >
+                Portée : {state.volumeCapOnlyDistractions !== false ? 'Distractions uniquement' : 'Tout l’appareil'}
+              </button>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                void SentinelNative.killCoachMediaNow()
+                  .then((n) => onStateUpdated?.(n))
+                  .catch(() => {})
+              }
+              className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2 text-[11px] font-bold text-white sc-solid-white dark:bg-indigo-600"
+            >
+              <PauseCircle className="h-3.5 w-3.5" />
+              <span>Couper lecture</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void patchV43({ autoKillMediaOnOrder: !(state.autoKillMediaOnOrder !== false) })}
+              className={`rounded-xl border py-2 text-[10.5px] font-semibold ${
+                state.autoKillMediaOnOrder !== false
+                  ? 'border-indigo-500/40 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200'
+                  : 'border-slate-200 bg-white text-slate-500 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400'
+              }`}
+            >
+              Auto sur ordre : {state.autoKillMediaOnOrder !== false ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+
+        {/* #17 Mindful Friction Gate (10-30s Breathing & Justification) */}
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 space-y-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                <Wind className="h-3.5 w-3.5 text-emerald-500" />
+                <span>Sas de Friction ({state.frictionGateSec || 15}s)</span>
+                {(state.frictionResistedToday || 0) > 0 && (
+                  <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                    {state.frictionResistedToday} résisté(s)
+                  </span>
+                )}
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                Pause respiration + justification courte au Conseil avant d’ouvrir une distraction.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void patchV43({ frictionGateEnabled: !state.frictionGateEnabled })}
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+                state.frictionGateEnabled
+                  ? 'bg-emerald-600 text-white sc-solid-white'
+                  : 'bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+              }`}
+            >
+              {state.frictionGateEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          {state.frictionGateEnabled && (
+            <div className="grid grid-cols-4 gap-1.5">
+              {[10, 15, 20, 30].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => void patchV43({ frictionGateSec: sec })}
+                  className={`rounded-lg border py-1 text-[10.5px] font-bold ${
+                    (state.frictionGateSec || 15) === sec
+                      ? 'border-emerald-600 bg-emerald-600 text-white sc-solid-white'
+                      : 'border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300'
+                  }`}
+                >
+                  {sec}s
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* #18 Hourly & Daily Pickup Quota + Automatic Cooldown */}
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 space-y-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                <Smartphone className="h-3.5 w-3.5 text-amber-500" />
+                <span>Quota Déverrouillages ({state.pickupsThisHour || 0}/{state.maxPickupsPerHour || 8}/h)</span>
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                {(state.pickupCooldownUntilMs || 0) > now
+                  ? `Cooldown actif : ${Math.max(1, Math.ceil(((state.pickupCooldownUntilMs || 0) - now) / 60_000))} min restantes.`
+                  : `Cooldown auto de ${state.pickupCooldownMin || 10} min si tu déverrouilles trop souvent.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void patchV43({ pickupGuardEnabled: !state.pickupGuardEnabled })}
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+                state.pickupGuardEnabled
+                  ? 'bg-amber-600 text-white sc-solid-white'
+                  : 'bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+              }`}
+            >
+              {state.pickupGuardEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          {state.pickupGuardEnabled && (
+            <div className="grid grid-cols-3 gap-1.5">
+              {[6, 8, 12].map((hrLim) => (
+                <button
+                  key={hrLim}
+                  type="button"
+                  onClick={() => void patchV43({ maxPickupsPerHour: hrLim })}
+                  className={`rounded-lg border py-1 text-[10.5px] font-bold ${
+                    (state.maxPickupsPerHour || 8) === hrLim
+                      ? 'border-amber-600 bg-amber-600 text-white sc-solid-white'
+                      : 'border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300'
+                  }`}
+                >
+                  Max {hrLim}/h
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* #3 Anti-Sedentary Guard ("Bouge pour débloquer") */}
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 space-y-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                <Footprints className="h-3.5 w-3.5 text-teal-600" />
+                <span>Anti-Sédentarité (« Bouge pour débloquer »)</span>
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                {state.sedentaryLockActive
+                  ? `Verrou actif : ${state.sedentaryStepsDone || 0} / ${state.sedentaryRequiredSteps || 150} pas effectués.`
+                  : `Après ${state.sedentaryScreenMin || 60} min d’écran sans marcher → ${state.sedentaryRequiredSteps || 150} pas requis.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void patchV43({ sedentaryGuardEnabled: !state.sedentaryGuardEnabled })}
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+                state.sedentaryGuardEnabled
+                  ? 'bg-teal-600 text-white sc-solid-white'
+                  : 'bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+              }`}
+            >
+              {state.sedentaryGuardEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          {state.sedentaryLockActive && (
+            <div className="h-2 w-full overflow-hidden rounded-full bg-teal-100 dark:bg-teal-950">
+              <div
+                className="h-full rounded-full bg-teal-500 transition-all"
+                style={{
+                  width: `${Math.min(100, Math.round(((state.sedentaryStepsDone || 0) / Math.max(1, state.sedentaryRequiredSteps || 150)) * 100))}%`,
+                }}
+              />
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-1.5">
+            {[100, 150, 250].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => void patchV43({ sedentaryRequiredSteps: st })}
+                className={`rounded-lg border py-1 text-[10.5px] font-bold ${
+                  (state.sedentaryRequiredSteps || 150) === st
+                    ? 'border-teal-600 bg-teal-600 text-white sc-solid-white'
+                    : 'border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300'
+                }`}
+              >
+                {st} pas
+              </button>
+            ))}
+          </div>
+          {!state.sedentaryLockActive && (
+            <button
+              type="button"
+              onClick={() => void patchV43({ triggerSedentaryBreakSteps: state.sedentaryRequiredSteps || 150 })}
+              className="w-full rounded-xl border border-teal-200 bg-teal-50 py-1.5 text-[11px] font-bold text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/15 dark:text-teal-200"
+            >
+              🚶 Imposer une pause marche maintenant ({state.sedentaryRequiredSteps || 150} pas)
+            </button>
+          )}
         </div>
       </div>
 

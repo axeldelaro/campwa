@@ -88,6 +88,7 @@ class AppLockMonitor(
                     activeSessionStartMs = 0L
                     AccessibilityPinShieldOverlay.hide()
                     ScreenTimeHelper.notifyScreenOff()
+                    com.sentinelcam.app.coach.CoachDripFeedEngine.notifyLeftDistraction(System.currentTimeMillis(), coachStore)
                     handler.removeCallbacks(pollRunnable)
                     handler.removeCallbacks(quotaDeadlineRunnable)
                 }
@@ -164,10 +165,20 @@ class AppLockMonitor(
                 scStore.getWeeklySchedules().isNotEmpty()
             )
 
+        val v43HasWork = coachStore.coachEnabled && (
+            coachStore.sedentaryLockActive ||
+                coachStore.pickupCooldownUntilMs > now ||
+                coachStore.scrollQuotaEnabled ||
+                coachStore.hasAnyActiveScrollCooldown(now) ||
+                coachStore.dripFeedEnabled ||
+                coachStore.volumeCapEnabled ||
+                coachStore.frictionGateEnabled
+            )
+
         if (!lostEnabled && !mandatoryPending &&
             pausedUntil == 0L && !curfewConfigured && !hasEnabledSchedules &&
             schoolUntil == 0L && reelsCooldownUntil == 0L && globalCapMin == 0 && blockedCats.isEmpty() &&
-            rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !scHasAnyWork
+            rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !scHasAnyWork && !v43HasWork
         ) {
             return // 0% CPU idle
         }
@@ -191,6 +202,20 @@ class AppLockMonitor(
             candidates.add(usageFg)
         }
         val detectedFg = a11yPkg?.takeIf { it.isNotEmpty() } ?: usageFg
+
+        // #14 Persistent Audio Volume Cap enforcement at 0ms on foreground app switch
+        if (coachStore.coachEnabled && coachStore.volumeCapEnabled) {
+            com.sentinelcam.app.coach.CoachAudioControlHelper.enforceVolumeCapIfApplicable(
+                appContext,
+                coachStore,
+                detectedFg.orEmpty()
+            )
+        }
+        if (coachStore.coachEnabled && coachStore.dripFeedEnabled &&
+            (detectedFg.isNullOrEmpty() || !coachStore.isDistractionPackage(detectedFg))
+        ) {
+            com.sentinelcam.app.coach.CoachDripFeedEngine.notifyLeftDistraction(now, coachStore)
+        }
 
         if (lostEnabled) {
             val isCallApp = candidates.any {
@@ -233,6 +258,48 @@ class AppLockMonitor(
 
             // v37: Honor active paid/rewarded Coach Passes at 0 ms!
             if (coachStore.hasActivePassFor(fgPkg, now)) continue
+
+            // === v43 AUTONOMOUS COUNCIL DISCIPLINE CONTROLS (#3, #7, #12, #18) ===
+            if (coachStore.coachEnabled) {
+                val fgNameV43 = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
+                val isDistractionV43 = coachStore.isDistractionPackage(fgPkg)
+
+                // #3 Anti-Sedentary Guard ("Bouge pour débloquer")
+                if (coachStore.sedentaryLockActive && isDistractionV43) {
+                    launchShield(AppBlockActivity.MODE_SEDENTARY, fgPkg, fgNameV43, now + 3_600_000L)
+                    break
+                }
+
+                // #18 Hourly / Daily Pickup Quota Automatic Cooldown
+                val pickupCool = coachStore.pickupCooldownUntilMs
+                if (pickupCool > now && isDistractionV43) {
+                    launchShield(AppBlockActivity.MODE_PICKUP_COOLDOWN, fgPkg, fgNameV43, pickupCool)
+                    break
+                }
+
+                // #7 Universal Feed Scroll Quota Cooldown
+                val scrollCool = coachStore.getScrollCooldownUntilMs(fgPkg, now)
+                if (scrollCool > now) {
+                    launchShield(AppBlockActivity.MODE_SCROLL_QUOTA, fgPkg, fgNameV43, scrollCool)
+                    break
+                }
+
+                // #12 Drip-Feed Mode ("Compte-gouttes" : X min every Y min)
+                if (coachStore.dripFeedEnabled && isDistractionV43) {
+                    val drip = com.sentinelcam.app.coach.CoachDripFeedEngine.evaluateForegroundDistraction(
+                        appContext,
+                        coachStore,
+                        fgPkg,
+                        now
+                    )
+                    if (drip.blocked) {
+                        launchShield(AppBlockActivity.MODE_DRIP_FEED, fgPkg, fgNameV43, drip.nextWindowAtMs)
+                        break
+                    } else {
+                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, drip.remainingMs)
+                    }
+                }
+            }
 
             // === v28 SELF-CONTROL GEO-VAULT ENFORCEMENT ===
             if (scOn) {
@@ -513,6 +580,23 @@ class AppLockMonitor(
                     if (blocked) break
                 }
             }
+
+            // #17 Mindful Friction Gate (10-30s breathing + Council justification BEFORE opening an allowed leisure app!)
+            if (coachStore.coachEnabled && coachStore.frictionGateEnabled &&
+                coachStore.isDistractionPackage(fgPkg) &&
+                !com.sentinelcam.app.coach.CoachFrictionGateActivity.hasActiveGrace(fgPkg, now) &&
+                (now - lastFrictionLaunchMs) > 2_500L
+            ) {
+                lastFrictionLaunchMs = now
+                val label = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
+                com.sentinelcam.app.coach.CoachFrictionGateActivity.launch(
+                    appContext,
+                    fgPkg,
+                    label,
+                    coachStore.frictionGateSec
+                )
+                break
+            }
         }
 
         if (!detectedFg.isNullOrEmpty()) {
@@ -594,7 +678,16 @@ class AppLockMonitor(
             prefs.getActiveAppLockRules(now).isNotEmpty() ||
             prefs.getAppQuotas().isNotEmpty() ||
             prefs.getAppGroupQuotas().isNotEmpty() ||
-            scStore.selfControlEnabled
+            scStore.selfControlEnabled ||
+            (coachStore.coachEnabled && (
+                coachStore.sedentaryLockActive ||
+                    coachStore.pickupCooldownUntilMs > now ||
+                    coachStore.scrollQuotaEnabled ||
+                    coachStore.hasAnyActiveScrollCooldown(now) ||
+                    coachStore.dripFeedEnabled ||
+                    coachStore.volumeCapEnabled ||
+                    coachStore.frictionGateEnabled
+                ))
         if (hasWork) {
             handler.post(pollRunnable)
         }

@@ -558,6 +558,146 @@ object CoachOfflineBrain {
             )
         }
 
+        // 0c-quater. V43 NATURAL COMMANDS (#3 Sedentary, #7 Scroll Quota, #12 Drip-Feed, #14 Volume Cap, #15 Kill Media, #17 Friction Gate, #18 Pickup Guard)
+        if (matchesAny(norm, "coupe la musique", "coupe la lecture", "stop musique", "pause media", "arrete la musique", "coupe spotify", "kill media")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "kill_media")
+            })
+            return CoachBrainDecision(
+                reply = "Lecture coupée net$uName. Maintenant tu es attentif.",
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "✋"
+            )
+        }
+
+        if (matchesAny(norm, "plafond volume", "bride le volume", "plafonne le son", "mute force", "coupe le son force", "enleve le plafond volume")) {
+            val disable = matchesAny(norm, "enleve", "desactive", "retire", "libere")
+            val pct = when {
+                matchesAny(norm, "mute", "zero", "0%") -> 0
+                else -> (requestedAmount ?: 25).coerceIn(0, 80)
+            }
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_volume_cap")
+                put("enabled", !disable)
+                put("max_percent", pct)
+                put("only_distractions", true)
+            })
+            val txt = when {
+                disable -> "Plafond de volume levé$uName."
+                pct == 0 -> "Mute forcé activé sur tes distractions$uName : impossible de remonter le son."
+                else -> "Volume média plafonné à $pct % sur tes distractions$uName. Si tu remontes le bouton, je le rabaisse aussitôt."
+            }
+            return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline")
+        }
+
+        if (matchesAny(norm, "quota swipe", "quota scroll", "limite de swipe", "limite scroll", "bloque le scroll")) {
+            val disable = matchesAny(norm, "desactive", "enleve", "retire", "stop quota")
+            val maxSw = (requestedAmount ?: 20).coerceIn(5, 100)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_scroll_quota")
+                put("enabled", !disable)
+                put("max_swipes", maxSw)
+                put("cooldown_min", 15)
+            })
+            val txt = if (disable) {
+                "Quota de swipes désactivé$uName."
+            } else {
+                "Quota universel activé$uName : $maxSw swipes max sur tes flux sociaux (en plus du bloqueur Reels/Shorts), puis pause de 15 min."
+            }
+            return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline")
+        }
+
+        if (matchesAny(norm, "compte goutte", "compte-goutte", "drip feed", "par tranche")) {
+            val disable = matchesAny(norm, "desactive", "enleve", "retire")
+            val slice = (requestedMin ?: 5).coerceIn(2, 20)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_drip_feed")
+                put("enabled", !disable)
+                put("slice_min", slice)
+                put("interval_min", 120)
+            })
+            val txt = if (disable) {
+                "Mode compte-gouttes désactivé$uName."
+            } else {
+                "Mode compte-gouttes armé$uName : $slice min autorisées toutes les 2h sur tes distractions, pas plus."
+            }
+            return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline")
+        }
+
+        if (matchesAny(norm, "sas de friction", "friction", "pause avant ouverture")) {
+            val disable = matchesAny(norm, "desactive", "enleve", "retire")
+            val sec = (requestedAmount ?: 15).coerceIn(10, 30)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_friction_gate")
+                put("enabled", !disable)
+                put("seconds", sec)
+                put("require_reason", true)
+            })
+            val txt = if (disable) {
+                "Sas de friction désactivé$uName."
+            } else {
+                "Sas de friction activé ($sec s)$uName : avant d’ouvrir une distraction, tu respires et tu nous expliques pourquoi."
+            }
+            return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline")
+        }
+
+        if (matchesAny(norm, "anti sedentarite", "fais moi bouger", "bouge pour debloquer", "pause mouvement")) {
+            val disable = matchesAny(norm, "desactive", "enleve", "retire")
+            val immediate = matchesAny(norm, "fais moi bouger", "maintenant", "pause mouvement")
+            if (immediate && !disable) {
+                val reqSteps = (requestedAmount ?: 150).coerceIn(50, 400)
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "trigger_sedentary_break")
+                    put("steps", reqSteps)
+                })
+                return CoachBrainDecision(
+                    "Parfait$uName : lève-toi maintenant. Tes distractions restent bloquées jusqu’à ce que tu marches $reqSteps pas réels.",
+                    moodDelta - 2, moodReason, null, actions, "offline", userReaction = "🔥"
+                )
+            }
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_sedentary_guard")
+                put("enabled", !disable)
+                put("screen_min", 60)
+                put("required_steps", 150)
+            })
+            val txt = if (disable) {
+                "Garde anti-sédentarité désactivée$uName."
+            } else {
+                "Anti-sédentarité activée$uName : après 60 min d’écran sans bouger, il faudra 150 pas réels pour rouvrir tes distractions."
+            }
+            return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline")
+        }
+
+        if (matchesAny(norm, "garde deverrouillage", "quota deverrouillage", "cooldown deverrouillage", "limite pickup")) {
+            val disable = matchesAny(norm, "desactive", "enleve", "retire")
+            val perHr = (requestedAmount ?: 8).coerceIn(3, 25)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_pickup_guard")
+                put("enabled", !disable)
+                put("max_per_hour", perHr)
+                put("cooldown_min", 10)
+            })
+            val txt = if (disable) {
+                "Garde déverrouillages désactivée$uName."
+            } else {
+                "Garde déverrouillages activée$uName : max $perHr ouvertures/heure, sinon cooldown automatique de 10 min."
+            }
+            return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline")
+        }
+
         if (matchesAny(norm, "mode examen", "liste blanche", "exam mode")) {
             val dur = (requestedMin ?: 60).coerceIn(20, 180)
             actions.put(JSONObject().apply {

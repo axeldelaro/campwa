@@ -30,6 +30,10 @@ object CoachStepCounterHelper {
                 val store = CoachStore(ctx)
                 if (!store.coachEnabled) return
                 val steps = store.updateSensorStepCounter(total)
+                // #3 Auto-unlock Anti-Sedentary Guard the instant user walks required real steps!
+                if (store.sedentaryLockActive) {
+                    CoachSedentaryGuard.checkAndUnlockIfStepsMet(ctx, store, steps)
+                }
                 // Auto-clear morning anti-snooze gate once user walks >= 35 steps!
                 if (store.isMorningRoutinePendingNow() && steps >= 35) {
                     store.markMorningRoutineDone()
