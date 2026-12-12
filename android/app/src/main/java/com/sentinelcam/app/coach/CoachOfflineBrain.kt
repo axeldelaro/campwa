@@ -17,7 +17,9 @@ data class CoachBrainDecision(
     val memoryNote: String?,
     val actions: JSONArray,
     val engineSource: String,
-    val trustDelta: Int = 0
+    val trustDelta: Int = 0,
+    val bubbles: List<String> = emptyList(),
+    val userReaction: String? = null
 )
 
 /**
@@ -116,6 +118,79 @@ object CoachOfflineBrain {
         val requestedMin = extractMinutes(norm)
         val requestedAmount = extractCreditsAmount(norm)
         val mentionedDomain = extractDomain(norm)
+
+        // 0-pre. EVALUATE PENDING JUSTIFICATION ("Pour faire quoi exactement sur <App> ?")
+        if (store.hasPendingJustification(now) && !isBoundaryTest && !isArguing && norm.length >= 2) {
+            val jPkg = store.awaitingJustificationPkg
+            val jApp = store.awaitingJustificationAppName
+            val jMin = store.awaitingJustificationMin
+            store.clearPendingJustification()
+
+            val isWeakExcuse = matchesAny(
+                norm,
+                "rien", "je sais pas", "jsp", "comme ca", "m'ennuie", "ennui", "scroller", "scroll",
+                "passer le temps", "pour voir", "juste regarder", "par habitude", "bof"
+            )
+            val isConcreteReason = !isWeakExcuse && (
+                norm.length >= 16 || matchesAny(
+                    norm,
+                    "fini", "termine", "message", "repondre", "ami", "famille", "cours", "tuto",
+                    "tutoriel", "boulot", "travail", "info", "actu", "musique", "sport", "pause", "merite"
+                )
+            )
+            if (isWeakExcuse) {
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_challenges")
+                    put("op", "propose_challenge")
+                    put("title", "30 min productives loin de $jApp")
+                    put("description", "Remplace l’ennui par 30 minutes utiles avant de revenir me voir.")
+                    put("category", "focus")
+                    put("duration_min", 30)
+                    put("reward_credits", 40)
+                })
+                return CoachBrainDecision(
+                    reply = "Au moins t’es honnête. Mais non : je ne t’ouvre pas $jApp juste pour combler un vide. Prends ce défi de 30 min ou trouve mieux à faire.",
+                    moodDelta = moodDelta + 3,
+                    moodReason = moodReason ?: "Justification faible sur $jApp",
+                    memoryNote = null,
+                    actions = actions,
+                    engineSource = "offline",
+                    trustDelta = +1,
+                    bubbles = listOf(
+                        "Au moins t’es honnête.",
+                        "Mais non : je ne t’ouvre pas $jApp juste pour tuer le temps.",
+                        "Prends ce défi de 30 min, on en reparle après."
+                    ),
+                    userReaction = "😏"
+                )
+            }
+            if (isConcreteReason) {
+                val capped = if (mood == CoachStore.MOOD_INFLEXIBLE) jMin.coerceAtMost(15) else jMin.coerceAtMost(30)
+                val price = store.computePassPrice(capped, jPkg, now)
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_wallet")
+                    put("op", "create_pass_quote")
+                    put("pkg", jPkg)
+                    put("app_name", jApp)
+                    put("duration_min", capped)
+                    put("price", price)
+                })
+                return CoachBrainDecision(
+                    reply = "OK, ça se tient. Je te fais un pass de $capped min sur $jApp à $price $cur. Ne déborde pas.",
+                    moodDelta = moodDelta - 2,
+                    moodReason = moodReason,
+                    memoryNote = null,
+                    actions = actions,
+                    engineSource = "offline",
+                    trustDelta = +2,
+                    bubbles = listOf(
+                        "OK, ça se tient.",
+                        "Je te fais $capped min sur $jApp à $price $cur. Tu prends ?"
+                    ),
+                    userReaction = "✓"
+                )
+            }
+        }
 
         // 0. CHECK-IN ANSWER EVALUATION (User responds to her spontaneous mandatory check-in!)
         if (store.hasPendingCheckin(now) && !isBoundaryTest && !isArguing && norm.length >= 4) {
@@ -786,17 +861,51 @@ object CoachOfflineBrain {
 
             store.lastDiscussedPkg = targetPkg
             store.lastDiscussedAppName = targetName
+            store.unlockRequestsInRow += 1
 
             // Check if spending is frozen
             if (store.isSpendingFrozenNow(now)) {
                 val remMin = (((store.spendingFreezeUntilMs - now) / 60_000L).coerceAtLeast(1L)).toInt()
                 return CoachBrainDecision(
-                    "Inutile de demander pour $targetName : tes achats sont encore gelés pour $remMin minutes. Tu attends.",
-                    4,
-                    "Demande pendant un gel d’achats",
-                    null,
-                    actions,
-                    "offline"
+                    reply = "Inutile de demander pour $targetName : tes achats sont encore gelés pour $remMin minutes. Tu attends.",
+                    moodDelta = moodDelta + 4,
+                    moodReason = "Demande pendant un gel d’achats",
+                    memoryNote = null,
+                    actions = actions,
+                    engineSource = "offline",
+                    bubbles = listOf("Non.", "Tes achats sont encore gelés pour $remMin minutes. Tu attends."),
+                    userReaction = "✋"
+                )
+            }
+
+            // Human counter-questioning! Ask "Pour faire quoi exactement ?" before deciding if user gave a bare request!
+            val gaveReasonAlready = norm.length >= 42 || matchesAny(norm, "parce que", "pour repondre", "pour le", "j'ai fini", "besoin de")
+            if (!gaveReasonAlready && !isLateNight &&
+                (mood == CoachStore.MOOD_VIGILANTE || mood == CoachStore.MOOD_SEVERITE) &&
+                store.unlockRequestsInRow >= 2 && Random.nextInt(100) < 55
+            ) {
+                store.awaitingJustificationPkg = targetPkg
+                store.awaitingJustificationAppName = targetName
+                store.awaitingJustificationMin = dur
+                store.awaitingJustificationAtMs = now
+                val txNote = if (store.unlockRequestsInRow >= 3) {
+                    "Tu remarques que tu ne m’écris presque plus que pour réclamer des déblocages ?"
+                } else {
+                    "Pour faire quoi exactement sur $targetName ?"
+                }
+                return CoachBrainDecision(
+                    reply = "Attends. $txNote Dis-moi franchement si tu as fini ce que tu devais faire avant.",
+                    moodDelta = moodDelta + 2,
+                    moodReason = moodReason,
+                    memoryNote = null,
+                    actions = actions,
+                    engineSource = "offline",
+                    bubbles = listOf(
+                        "Attends.",
+                        txNote,
+                        "Dis-moi franchement si tu as fini ce que tu devais faire avant."
+                    ),
+                    userReaction = "👀"
                 )
             }
 

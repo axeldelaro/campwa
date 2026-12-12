@@ -122,16 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v39.0.${{ github.run_number }}
-          name: "AdminHub v39.0.${{ github.run_number }} (Audit complet · Moteur de Scénarios · 120+ Actions · Rituels & Rangs)"
+          tag_name: v40.0.${{ github.run_number }}
+          name: "AdminHub v40.0.${{ github.run_number }} (Discussion Ultra-Naturelle · Multi-Bulles · Vu & Frappe Live · Réactions)"
           body: |
-            ### AdminHub v39.0 (`v39.0.${{ github.run_number }}`)
+            ### AdminHub v40.0 (`v40.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (~21 Mo · Android 8.0 à Android 15+).
 
-            - **Audit complet & 16 correctifs critiques** : batterie KeepAlive en mode autonome (15 min au lieu de 60s), Mode Focus (`MODE_SCHOOL`) et pause Anti-scroll (`MODE_REELS`) stabilisés dans `AccessibilityPinShieldOverlay`, anti-rejeu des anciens devis, file sérialisée des messages, propagation complète des sautes d’humeur organiques, notification persistante mise à jour en temps réel et réactions immédiates sur tentative de désinstallation / retrait Admin / coupe VPN / onglet privé / nouvelle appli installée / blocage Web DNS.
-            - **Moteur de Scénarios autonomes & Voix 2D (6 postures psychologiques)** : patrouille anti-scroll matinal, verdict de midi (remise fidélité -20 % si matinée propre), rafales de déverrouillages (6×/15 min), préparation au couvre-feu (-30 min : luminosité + son coupés), alerte batterie faible/charge tardive, frein budgétaire automatique sur rythme mensuel, échelle d’escalade 4 niveaux, caps de série et bilan de fin de contrat.
-            - **120+ capacités privées locales (zéro SMS externe)** : Pomodoro auto-vérifié, Sprint Silence, Mode Nuit immédiat, verrouillage temporaire navigateurs, remise fidélité, coffre d’épargne scellable (+10 %/sem.), prolongation de contrat, rituels quotidiens (*Matin · Focus · Soir*), 10 Rangs de discipline + XP et messagerie SMS optimiste 0 ms avec pastille d’alerte.
+            - **Cadence SMS réellement humaine (1 à 3 bulles séquentielles)** : tes messages passent d’abord de `Envoyé ✓` à `Vu ✓✓` avec un délai adapté à son humeur, puis elle écrit en temps réel (`écrit...` animé) avant d’envoyer 1 à 3 petites bulles naturelles groupées comme un vrai fil SMS.
+            - **Présence vivante & Réactions natives** : statut dynamique dans l’en-tête (`en ligne`, `écrit...`, `attend ta réponse`, `vu il y a X min`), réactions subtiles sur tes messages (`🤨`, `👀`, `😏`, `🔥`, `✓`, `✋`) et filtre anti-IA supprimant toute tournure robotique ou markdown.
+            - **Psychologie & Mémoire émotionnelle** : contre-interrogatoire avant d’accorder un pass (*« Pour faire quoi exactement ? »*), remarque naturelle si tu ne lui écris que pour négocier, inertie émotionnelle (*tension* ou *élan positif* entre les échanges), relance en cas de silence prolongé (> 18h), et 3 styles de voix réglables (*Taquine · Directe · Exigeante*) + directives personnelles modifiables à tout moment.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

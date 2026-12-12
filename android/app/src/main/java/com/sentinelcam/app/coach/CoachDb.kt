@@ -15,7 +15,9 @@ data class CoachMessage(
     val engineSource: String, // "gemini" | "groq" | "offline" | "system"
     val actionsJson: String = "[]",
     val quoteId: String? = null,
-    val challengeId: String? = null
+    val challengeId: String? = null,
+    val reaction: String? = null,
+    val readAt: Long = 0L
 )
 
 data class CoachTransaction(
@@ -121,7 +123,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 engine_source TEXT NOT NULL,
                 actions_json TEXT NOT NULL DEFAULT '[]',
                 quote_id TEXT,
-                challenge_id TEXT
+                challenge_id TEXT,
+                reaction TEXT,
+                read_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -232,6 +236,10 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 3) {
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN reaction TEXT") } catch (_: Throwable) {}
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0") } catch (_: Throwable) {}
+        }
     }
 
     /* ==================== CHAT MESSAGES ==================== */
@@ -249,6 +257,8 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 put("actions_json", msg.actionsJson)
                 if (msg.quoteId != null) put("quote_id", msg.quoteId) else putNull("quote_id")
                 if (msg.challengeId != null) put("challenge_id", msg.challengeId) else putNull("challenge_id")
+                if (msg.reaction != null) put("reaction", msg.reaction) else putNull("reaction")
+                put("read_at", msg.readAt)
             }
             db.insertWithOnConflict("chat_messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             db.execSQL(
@@ -262,12 +272,30 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun markMessageRead(msgId: String, readAtMs: Long = System.currentTimeMillis()) {
+        try {
+            val cv = ContentValues().apply { put("read_at", readAtMs) }
+            writableDatabase.update("chat_messages", cv, "id = ?", arrayOf(msgId))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun setMessageReaction(msgId: String, emoji: String) {
+        val clean = emoji.trim().take(8)
+        if (clean.isEmpty()) return
+        try {
+            val cv = ContentValues().apply { put("reaction", clean) }
+            writableDatabase.update("chat_messages", cv, "id = ?", arrayOf(msgId))
+        } catch (_: Throwable) {
+        }
+    }
+
     fun queryRecentMessages(limit: Int = 80): List<CoachMessage> {
         val out = ArrayList<CoachMessage>()
         try {
             readableDatabase.rawQuery(
                 """
-                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id
+                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at
                 FROM chat_messages ORDER BY ts DESC LIMIT ?
                 """.trimIndent(),
                 arrayOf(limit.coerceIn(1, 200).toString())
@@ -283,7 +311,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                             engineSource = c.getString(5),
                             actionsJson = c.getString(6) ?: "[]",
                             quoteId = if (c.isNull(7)) null else c.getString(7),
-                            challengeId = if (c.isNull(8)) null else c.getString(8)
+                            challengeId = if (c.isNull(8)) null else c.getString(8),
+                            reaction = if (c.isNull(9)) null else c.getString(9),
+                            readAt = c.getLong(10)
                         )
                     )
                 }
@@ -758,7 +788,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "coach_autonomous_v37.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         @Volatile
         private var instance: CoachDb? = null

@@ -15,7 +15,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
-import type { CoachState } from '../../types/coach';
+import type { CoachState, CoachVoiceStyle } from '../../types/coach';
 import type { NativePortalState } from '../../types/sentinel';
 import { CoachAvatar, compressAvatarFile, getMoodAccent } from './CoachAvatar';
 import { PhotoBankPickerCard } from './PhotoBankPickerCard';
@@ -50,6 +50,8 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
   const [exitPin, setExitPin] = useState('');
   const [exitBusy, setExitBusy] = useState(false);
   const [testingPhotoOrder, setTestingPhotoOrder] = useState(false);
+  const [bioDraft, setBioDraft] = useState(state.customBio || '');
+  const [savingVoice, setSavingVoice] = useState(false);
 
   const now = Date.now();
   const periodExpired = state.commitmentEndMs > 0 && now >= state.commitmentEndMs;
@@ -288,9 +290,13 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
               />
             </div>
             <p className="mt-1 truncate text-[10px] text-slate-400">
-              {state.manipulationCountToday > 0
-                ? `${state.manipulationCountToday} bluff(s) repéré(s) aujourd’hui`
-                : 'Comportement surveillé'}
+              {state.grudgeActive
+                ? 'Tension active · tolérance réduite'
+                : state.softSpotActive
+                  ? 'Élan positif · satisfaite de toi'
+                  : state.manipulationCountToday > 0
+                    ? `${state.manipulationCountToday} bluff(s) repéré(s) aujourd’hui`
+                    : 'Comportement surveillé'}
             </p>
           </div>
         </div>
@@ -326,6 +332,76 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
                 {opt.label}
               </button>
             ))}
+          </div>
+        </div>
+
+        {/* Conversational Voice Style & Personal Directives */}
+        <div className="mt-3.5 border-t border-slate-100 pt-3 dark:border-white/[0.06] space-y-2.5">
+          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Style de discussion
+          </p>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'teasing', label: 'Taquine' },
+                { id: 'direct', label: 'Directe' },
+                { id: 'mentor', label: 'Exigeante' },
+              ] as Array<{ id: CoachVoiceStyle; label: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  void SentinelNative.updateCoachVoiceProfile({ voiceStyle: opt.id })
+                    .then((next) => {
+                      onStateUpdated(next);
+                      setFeedback({ ok: true, text: `Voix réglée sur « ${opt.label} » ✓` });
+                    })
+                    .catch(() => {});
+                }}
+                className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
+                  (state.voiceStyle || 'teasing') === opt.id
+                    ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              Directives & objectifs perso (mémorisés en discussion)
+            </label>
+            <textarea
+              rows={2}
+              maxLength={360}
+              value={bioDraft}
+              onChange={(e) => setBioDraft(e.target.value)}
+              placeholder="Ex : Deep work le matin, sport 4×/sem., zéro scroll tard le soir..."
+              className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-slate-900 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+            />
+            <button
+              type="button"
+              disabled={savingVoice}
+              onClick={() => {
+                setSavingVoice(true);
+                setFeedback(null);
+                void SentinelNative.updateCoachVoiceProfile({ customBio: bioDraft })
+                  .then((next) => {
+                    onStateUpdated(next);
+                    setFeedback({ ok: true, text: 'Directives enregistrées ✓' });
+                  })
+                  .catch((err) => {
+                    setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur sauvegarde.' });
+                  })
+                  .finally(() => setSavingVoice(false));
+              }}
+              className="w-full rounded-xl border border-slate-200 bg-slate-100 py-1.5 text-xs font-bold text-slate-800 transition active:scale-[0.98] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.07] dark:text-white"
+            >
+              {savingVoice ? 'Enregistrement...' : 'Enregistrer les directives'}
+            </button>
           </div>
         </div>
       </div>

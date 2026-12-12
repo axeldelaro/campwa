@@ -628,6 +628,72 @@ class CoachStore(context: Context) {
         prefs.edit().putLong("scen_cd_$key", nowMs).commit()
     }
 
+    /* ==================== V40 HUMAN CONVERSATIONAL REALISM, STYLE, GRUDGE & JUSTIFICATION ==================== */
+
+    /** "direct" (tranchante/froide) | "teasing" (taquine/psychologue) | "mentor" (exigeante/protectrice) */
+    var voiceStyle: String
+        get() = prefs.getString(K_VOICE_STYLE, "teasing") ?: "teasing"
+        set(value) { prefs.edit().putString(K_VOICE_STYLE, value).commit() }
+
+    /** Optional personal directives / context written by the user (e.g. goals, habits to push) */
+    var customBio: String
+        get() = prefs.getString(K_CUSTOM_BIO, "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString(K_CUSTOM_BIO, value.trim().take(360)).commit() }
+
+    /** Emotional momentum: carries tension ("grudge") or warmth ("softSpot") across turns like a real person! */
+    var grudgeUntilMs: Long
+        get() = prefs.getLong(K_GRUDGE_UNTIL, 0L)
+        set(value) { prefs.edit().putLong(K_GRUDGE_UNTIL, value).commit() }
+
+    var softSpotUntilMs: Long
+        get() = prefs.getLong(K_SOFTSPOT_UNTIL, 0L)
+        set(value) { prefs.edit().putLong(K_SOFTSPOT_UNTIL, value).commit() }
+
+    var lastInteractionTone: String
+        get() = prefs.getString(K_LAST_TONE, "neutral") ?: "neutral"
+        set(value) { prefs.edit().putString(K_LAST_TONE, value).commit() }
+
+    var lastUserMessageAtMs: Long
+        get() = prefs.getLong(K_LAST_USER_MSG_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_USER_MSG_MS, value).commit() }
+
+    var lastCoachMessageAtMs: Long
+        get() = prefs.getLong(K_LAST_COACH_MSG_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_COACH_MSG_MS, value).commit() }
+
+    /** Tracks consecutive purely transactional unlock requests so she calls out "tu ne m'écris que pour négocier" */
+    var unlockRequestsInRow: Int
+        get() = prefs.getInt(K_UNLOCK_IN_ROW, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_UNLOCK_IN_ROW, value.coerceAtLeast(0)).commit() }
+
+    /** Counter-questioning memory: when she asks "Pour faire quoi exactement ?" before deciding! */
+    var awaitingJustificationPkg: String
+        get() = prefs.getString(K_JUST_PKG, "") ?: ""
+        set(value) { prefs.edit().putString(K_JUST_PKG, value).commit() }
+
+    var awaitingJustificationAppName: String
+        get() = prefs.getString(K_JUST_APP, "") ?: ""
+        set(value) { prefs.edit().putString(K_JUST_APP, value).commit() }
+
+    var awaitingJustificationMin: Int
+        get() = prefs.getInt(K_JUST_MIN, 15).coerceIn(5, 90)
+        set(value) { prefs.edit().putInt(K_JUST_MIN, value.coerceIn(5, 90)).commit() }
+
+    var awaitingJustificationAtMs: Long
+        get() = prefs.getLong(K_JUST_AT, 0L)
+        set(value) { prefs.edit().putLong(K_JUST_AT, value).commit() }
+
+    fun hasPendingJustification(nowMs: Long = System.currentTimeMillis()): Boolean =
+        awaitingJustificationPkg.isNotEmpty() && awaitingJustificationAtMs > 0L && (nowMs - awaitingJustificationAtMs) < 12 * 60_000L
+
+    fun clearPendingJustification() {
+        prefs.edit()
+            .putString(K_JUST_PKG, "")
+            .putString(K_JUST_APP, "")
+            .putLong(K_JUST_AT, 0L)
+            .commit()
+    }
+
     /** Deterministic bank debit (returns null on insufficient funds). */
     fun debit(amount: Int, kind: String, title: String, detail: String, allowZeroFloor: Boolean = false): CoachTransaction? {
         val cleanAmt = amount.coerceAtLeast(1)
@@ -1163,6 +1229,18 @@ class CoachStore(context: Context) {
         private const val K_LOYALTY_DISC_PCT = "loyalty_disc_pct"
         private const val K_LOYALTY_DISC_UNTIL = "loyalty_disc_until"
         private const val K_GRAD_ANNOUNCED = "grad_announced_end"
+        private const val K_VOICE_STYLE = "voice_style"
+        private const val K_CUSTOM_BIO = "custom_bio"
+        private const val K_GRUDGE_UNTIL = "grudge_until_ms"
+        private const val K_SOFTSPOT_UNTIL = "softspot_until_ms"
+        private const val K_LAST_TONE = "last_interaction_tone"
+        private const val K_LAST_USER_MSG_MS = "last_user_msg_ms"
+        private const val K_LAST_COACH_MSG_MS = "last_coach_msg_ms"
+        private const val K_UNLOCK_IN_ROW = "unlock_requests_in_row"
+        private const val K_JUST_PKG = "await_just_pkg"
+        private const val K_JUST_APP = "await_just_app"
+        private const val K_JUST_MIN = "await_just_min"
+        private const val K_JUST_AT = "await_just_at"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

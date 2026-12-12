@@ -107,11 +107,19 @@ class SentinelNativePlugin : Plugin() {
         }
     }
 
+    private val coachPushExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     private val coachStateListener: () -> Unit = {
-        activity?.runOnUiThread {
+        coachPushExecutor.execute {
             try {
                 val json = CoachEventEngine.buildCoachStateJson(context)
-                notifyListeners("coachStateChanged", JSObject(json.toString()))
+                val js = JSObject(json.toString())
+                activity?.runOnUiThread {
+                    try {
+                        notifyListeners("coachStateChanged", js)
+                    } catch (_: Throwable) {
+                    }
+                }
             } catch (_: Throwable) {
             }
         }
@@ -1487,6 +1495,9 @@ class SentinelNativePlugin : Plugin() {
                 val proactivityLevel = (call.getInt("proactivityLevel") ?: 3).coerceIn(1, 3)
                 val enableDefaultNightCurfew = call.getBoolean("enableDefaultNightCurfew", true) ?: true
                 val enableReelsGuard = call.getBoolean("enableReelsGuard", true) ?: true
+                val voiceStyle = call.getString("voiceStyle", "teasing")?.trim().orEmpty()
+                    .let { if (it in setOf("direct", "teasing", "mentor")) it else "teasing" }
+                val customBio = call.getString("customBio", "")?.trim().orEmpty()
 
                 val managedPkgs = ArrayList<String>()
                 call.getArray("managedPackages")?.let { arr ->
@@ -1569,6 +1580,8 @@ class SentinelNativePlugin : Plugin() {
                 }
 
                 store.proactivityLevel = proactivityLevel
+                store.voiceStyle = voiceStyle
+                store.customBio = customBio
                 if (enableDefaultNightCurfew) {
                     prefs.curfewEnabled = true
                     prefs.curfewStartMin = 23 * 60 + 30
@@ -1602,15 +1615,21 @@ class SentinelNativePlugin : Plugin() {
                 CoachEventEngine.start(context)
                 CoachNotificationHelper.ensureChannel(context)
 
-                // Send natural opening message right away!
+                // Send natural 2-bubble opening right away tailored to voiceStyle & strictness!
                 val uGreeting = if (userName.isNotEmpty()) " $userName" else ""
-                val introMsg = when (baseStrictness) {
-                    4 -> "C’est parti$uGreeting. Je prends la main pour les $commitmentDays prochains jours. Ton salaire fixe de $monthlySalary $currencyLabel est sur ton compte — gère-le bien, parce qu’avec moi rien n’est offert."
-                    3 -> "Parfait$uGreeting, je prends le relais pour $commitmentDays jours. Tu démarres avec $monthlySalary $currencyLabel. Si tu veux débloquer une appli, tu viens me parler ici et tu assumes le tarif."
-                    2 -> "C’est en place$uGreeting. On part sur $commitmentDays jours avec un budget fixe de $monthlySalary $currencyLabel. On va garder un rythme propre et efficace."
-                    else -> "Bienvenue$uGreeting. Je t’accompagne pendant $commitmentDays jours avec ton budget de $monthlySalary $currencyLabel. Écris-moi dès que tu as besoin d’un pass ou d’un défi."
+                val intro1 = when (voiceStyle) {
+                    "direct" -> "C’est en place$uGreeting. Je prends la main pour $commitmentDays jours."
+                    "mentor" -> "C’est parti$uGreeting. On se donne $commitmentDays jours propres ensemble."
+                    else -> "Parfait$uGreeting. C’est moi qui tiens les rênes pour les $commitmentDays prochains jours."
                 }
-                CoachEventEngine.postProactiveCoachMessage(context, store, introMsg, notify = false)
+                val intro2 = when (baseStrictness) {
+                    4 -> "Ton salaire fixe de $monthlySalary $currencyLabel est crédité. Gère-le bien : avec moi, rien n’est offert."
+                    3 -> "Tu démarres avec $monthlySalary $currencyLabel. Si tu veux ouvrir une appli, tu viens m’écrire ici et tu assumes le tarif."
+                    2 -> "Budget fixe : $monthlySalary $currencyLabel. On va garder un rythme net et sans dérive."
+                    else -> "Ton compte démarre à $monthlySalary $currencyLabel. Écris-moi ici dès que tu veux un pass ou un défi."
+                }
+                CoachEventEngine.postProactiveCoachMessage(context, store, intro1, notify = false)
+                CoachEventEngine.postProactiveCoachMessage(context, store, intro2, notify = false)
                 resolveCoachState(call)
             } catch (t: Throwable) {
                 call.reject(t.message ?: "Impossible d’activer le Coach.")
@@ -1837,6 +1856,33 @@ class SentinelNativePlugin : Plugin() {
                 resolveCoachState(call)
             } catch (t: Throwable) {
                 call.reject(t.message ?: "Mise à jour impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateCoachVoiceProfile(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                call.getString("voiceStyle")?.trim()?.let { style ->
+                    if (style in setOf("direct", "teasing", "mentor")) {
+                        store.voiceStyle = style
+                    }
+                }
+                if (call.data.has("customBio")) {
+                    store.customBio = call.getString("customBio", "")?.trim().orEmpty()
+                }
+                call.getString("coachName")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    store.coachName = it.take(24)
+                }
+                if (call.data.has("userName")) {
+                    store.userName = call.getString("userName", "")?.trim().orEmpty().take(24)
+                }
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Mise à jour du profil vocal impossible.")
             }
         }.start()
     }

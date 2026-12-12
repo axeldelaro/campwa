@@ -134,6 +134,12 @@ export interface SentinelNativePluginContract {
     dailyPickupLimit?: number;
     continuousSessionLimitMin?: number;
   }): Promise<CoachState>;
+  updateCoachVoiceProfile(options: {
+    voiceStyle?: 'direct' | 'teasing' | 'mentor';
+    customBio?: string;
+    coachName?: string;
+    userName?: string;
+  }): Promise<CoachState>;
   completeCoachRitual(options: { kind: 'morning' | 'focus' | 'evening' }): Promise<CoachState>;
   lockCoachSavingsVault(options: { days: number }): Promise<CoachState>;
   extendCoachCommitment(options: { days: number }): Promise<CoachState>;

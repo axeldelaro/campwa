@@ -53,6 +53,8 @@ object CoachEventEngine {
 
     @Volatile
     private var started = false
+    @Volatile
+    var isCoachTyping: Boolean = false
     private var appCtxRef: Context? = null
 
     private val recentBlockedBurst = ConcurrentHashMap<String, MutableList<Long>>()
@@ -188,67 +190,156 @@ object CoachEventEngine {
             sender = "user",
             body = cleanText,
             moodState = store.getMoodState(),
-            engineSource = "user"
+            engineSource = "user",
+            readAt = 0L
         )
         store.db.insertMessage(userMsg)
+        store.lastUserMessageAtMs = now
         notifyCoachStateChanged()
 
+        val decisionStartMs = System.currentTimeMillis()
         val decision = CoachLlmClient.generateDecision(appCtx, cleanText)
+
+        // Realistic human "Envoyé -> Vu" beat (slightly longer when in tension / Inflexible mood!)
+        val grudgeActive = store.grudgeUntilMs > now
+        val targetReadDelay = CoachHumanPresenceEngine.computeReadReceiptDelayMs(store.getMoodState(), grudgeActive)
+        val elapsedMs = System.currentTimeMillis() - decisionStartMs
+        if (elapsedMs < targetReadDelay) {
+            try {
+                Thread.sleep((targetReadDelay - elapsedMs).coerceAtMost(2_000L))
+            } catch (_: Throwable) {
+            }
+        }
+        store.db.markMessageRead(userMsg.id, System.currentTimeMillis())
+
+        val userNorm = CoachControlExecutor.normalize(cleanText)
+        val isManipSignal = decision.trustDelta <= -8 ||
+            (decision.moodReason?.contains("manipulation", ignoreCase = true) == true)
+        val reaction = decision.userReaction?.trim()?.take(8)?.takeIf { it.isNotEmpty() }
+            ?: CoachHumanPresenceEngine.pickAutoReaction(userNorm, decision.moodDelta, decision.trustDelta, isManipSignal)
+        if (!reaction.isNullOrEmpty()) {
+            store.db.setMessageReaction(userMsg.id, reaction)
+        }
 
         // If offline brain already executed a direct quote/challenge confirmation, don't duplicate
         if (decision.engineSource == "offline_handled") {
+            store.lastCoachMessageAtMs = System.currentTimeMillis()
             notifyCoachStateChanged()
             val lastCoach = store.db.queryRecentMessages(3).lastOrNull { it.sender == "coach" }
             return@synchronized CoachChatTurnResult(userMsg, lastCoach, lastCoach?.body.orEmpty(), emptyList(), "offline")
         }
 
-        if (decision.moodDelta != 0 || !decision.moodReason.isNullOrBlank()) {
-            store.adjustMood(decision.moodDelta, decision.moodReason)
-        }
-        if (decision.trustDelta != 0) {
-            store.adjustTrust(decision.trustDelta)
-        }
-        if (!decision.memoryNote.isNullOrBlank()) {
-            store.db.insertMemory(decision.memoryNote, weight = 2)
-        }
-
-        val executed = if (decision.actions.length() > 0) {
-            CoachControlExecutor.executeActionList(appCtx, decision.actions, store)
-        } else {
-            emptyList()
-        }
-
-        val badgesArr = JSONArray()
+        var lastCoachMsg: CoachMessage? = null
         val badgesList = ArrayList<String>()
-        var createdQuoteId: String? = null
-        var createdChallengeId: String? = null
-        for (ex in executed) {
-            if (ex.badge.isNotEmpty()) {
-                badgesArr.put(ex.badge)
-                badgesList.add(ex.badge)
-            }
-            if (ex.createdQuoteId != null) createdQuoteId = ex.createdQuoteId
-            if (ex.createdChallengeId != null) createdChallengeId = ex.createdChallengeId
-        }
+        var combinedReply = decision.reply
 
-        val coachMsg = CoachMessage(
-            id = "c-${CryptoProtocol.randomHex(6)}",
-            timestamp = System.currentTimeMillis(),
-            sender = "coach",
-            body = decision.reply,
-            moodState = store.getMoodState(),
-            engineSource = decision.engineSource,
-            actionsJson = badgesArr.toString(),
-            quoteId = createdQuoteId,
-            challengeId = createdChallengeId
-        )
-        store.db.insertMessage(coachMsg)
+        isCoachTyping = true
         notifyCoachStateChanged()
+        try {
+            if (decision.moodDelta != 0 || !decision.moodReason.isNullOrBlank()) {
+                store.adjustMood(decision.moodDelta, decision.moodReason)
+            }
+            if (decision.trustDelta != 0) {
+                store.adjustTrust(decision.trustDelta)
+            }
+            if (!decision.memoryNote.isNullOrBlank()) {
+                store.db.insertMemory(decision.memoryNote, weight = 2)
+            }
 
-        if (notifyReply && decision.reply.isNotEmpty()) {
-            CoachNotificationHelper.showCoachMessageNotification(appCtx, decision.reply, coachMsg.timestamp)
+            // Emotional momentum carryover ("grudge" vs "softSpot") across turns
+            val postNow = System.currentTimeMillis()
+            when {
+                decision.moodDelta >= 10 || decision.trustDelta <= -6 -> {
+                    store.grudgeUntilMs = maxOf(store.grudgeUntilMs, postNow + 90 * 60_000L)
+                    store.lastInteractionTone = "tense"
+                }
+                decision.trustDelta >= 5 || decision.moodDelta <= -6 -> {
+                    store.softSpotUntilMs = maxOf(store.softSpotUntilMs, postNow + 120 * 60_000L)
+                    store.grudgeUntilMs = 0L
+                    store.lastInteractionTone = "warm"
+                }
+                else -> {
+                    store.lastInteractionTone = "neutral"
+                }
+            }
+
+            val looksLikeUnlock = listOf("debloqu", "ouvre", "ouvrir", "pass", "acces", "laisse moi", "laisse-moi")
+                .any { userNorm.contains(it) }
+            if (decision.engineSource != "offline") {
+                if (looksLikeUnlock) store.unlockRequestsInRow += 1 else store.unlockRequestsInRow = 0
+            } else if (!looksLikeUnlock && !store.hasPendingJustification(postNow)) {
+                store.unlockRequestsInRow = 0
+            }
+
+            val executed = if (decision.actions.length() > 0) {
+                CoachControlExecutor.executeActionList(appCtx, decision.actions, store)
+            } else {
+                emptyList()
+            }
+
+            val badgesArr = JSONArray()
+            var createdQuoteId: String? = null
+            var createdChallengeId: String? = null
+            for (ex in executed) {
+                if (ex.badge.isNotEmpty()) {
+                    badgesArr.put(ex.badge)
+                    badgesList.add(ex.badge)
+                }
+                if (ex.createdQuoteId != null) createdQuoteId = ex.createdQuoteId
+                if (ex.createdChallengeId != null) createdChallengeId = ex.createdChallengeId
+            }
+
+            val bubbles = CoachHumanPresenceEngine.toHumanBubbles(
+                decision.reply,
+                decision.bubbles.takeIf { it.isNotEmpty() }
+            ).ifEmpty {
+                listOf(CoachHumanPresenceEngine.cleanSingleBubble(decision.reply)).filter { it.isNotEmpty() }
+            }
+            combinedReply = bubbles.joinToString("\n")
+            val currentMood = store.getMoodState()
+
+            for ((idx, bubbleText) in bubbles.withIndex()) {
+                val typingMs = CoachHumanPresenceEngine.computeBubbleTypingDelayMs(bubbleText, idx, currentMood)
+                try {
+                    Thread.sleep(typingMs)
+                } catch (_: Throwable) {
+                }
+                val isLast = idx == bubbles.lastIndex
+                val ts = System.currentTimeMillis()
+                val coachMsg = CoachMessage(
+                    id = "c-${CryptoProtocol.randomHex(6)}",
+                    timestamp = ts,
+                    sender = "coach",
+                    body = bubbleText,
+                    moodState = currentMood,
+                    engineSource = decision.engineSource,
+                    actionsJson = if (isLast) badgesArr.toString() else "[]",
+                    quoteId = if (isLast) createdQuoteId else null,
+                    challengeId = if (isLast) createdChallengeId else null
+                )
+                store.db.insertMessage(coachMsg)
+                store.lastCoachMessageAtMs = ts
+                lastCoachMsg = coachMsg
+                if (isLast) {
+                    isCoachTyping = false
+                }
+                notifyCoachStateChanged()
+            }
+        } finally {
+            if (isCoachTyping) {
+                isCoachTyping = false
+                notifyCoachStateChanged()
+            }
         }
-        CoachChatTurnResult(userMsg, coachMsg, decision.reply, badgesList, decision.engineSource)
+
+        if (notifyReply && combinedReply.isNotEmpty()) {
+            CoachNotificationHelper.showCoachMessageNotification(
+                appCtx,
+                combinedReply,
+                lastCoachMsg?.timestamp ?: System.currentTimeMillis()
+            )
+        }
+        CoachChatTurnResult(userMsg, lastCoachMsg, combinedReply, badgesList, decision.engineSource)
     }
 
     /* ==================== V39 REAL-TIME SECURITY & BYPASS EVENT HOOKS ==================== */
@@ -644,6 +735,7 @@ object CoachEventEngine {
 
         // 4c-bis. Run Deep Real-World Scenario Engine (Morning/Lunch/Evening/Budget/Battery/Milestones/Graduation)
         CoachScenarioEngine.evaluatePeriodicScenarios(context, store, prefs, telemetry, now)
+        CoachHumanPresenceEngine.checkSilenceGhosting(context, store, now)
 
         // 4d. Real-Time Continuous Foreground Session Patrol (catches doomscrolling on ANY distraction app!)
         val sessLim = store.continuousSessionLimitMin
@@ -829,6 +921,7 @@ object CoachEventEngine {
     ) {
         val now = System.currentTimeMillis()
         store.lastProactiveMsgAtMs = now
+        store.lastCoachMessageAtMs = now
         val msg = CoachMessage(
             id = "p-${CryptoProtocol.randomHex(6)}",
             timestamp = now,
@@ -866,6 +959,8 @@ object CoachEventEngine {
                 put("actions", try { JSONArray(m.actionsJson) } catch (_: Throwable) { JSONArray() })
                 put("quoteId", m.quoteId ?: JSONObject.NULL)
                 put("challengeId", m.challengeId ?: JSONObject.NULL)
+                put("reaction", m.reaction ?: JSONObject.NULL)
+                put("readAt", m.readAt)
             })
         }
 
@@ -1012,6 +1107,13 @@ object CoachEventEngine {
             put("moodState", store.getMoodState())
             put("moodLabel", store.getMoodLabelFr())
             put("postureLabel", posture.labelFr)
+            put("isCoachTyping", isCoachTyping)
+            put("presenceStatus", CoachHumanPresenceEngine.resolveLivePresenceStatus(store, isCoachTyping, now))
+            put("voiceStyle", store.voiceStyle)
+            put("customBio", store.customBio)
+            put("grudgeActive", store.grudgeUntilMs > now)
+            put("softSpotActive", store.softSpotUntilMs > now)
+            put("awaitingJustification", store.hasPendingJustification(now))
             put("moodReason", store.moodReason)
             put("trustScore", store.trustScore)
             put("trustLabel", store.getTrustLabelFr())

@@ -291,21 +291,33 @@ object CoachLlmClient {
         if (startIdx < 0 || endIdx <= startIdx) return null
         return try {
             val obj = JSONObject(trimmed.substring(startIdx, endIdx + 1))
-            val reply = obj.optString("reply", "").trim()
-            if (reply.isEmpty()) return null
+            val explicitBubbles = ArrayList<String>()
+            obj.optJSONArray("bubbles")?.let { bArr ->
+                for (i in 0 until minOf(bArr.length(), 3)) {
+                    val b = bArr.optString(i, "").trim()
+                    if (b.isNotEmpty()) explicitBubbles.add(b)
+                }
+            }
+            val rawReply = obj.optString("reply", "").trim().ifEmpty { explicitBubbles.joinToString(" ") }
+            val humanBubbles = CoachHumanPresenceEngine.toHumanBubbles(rawReply, explicitBubbles.takeIf { it.isNotEmpty() })
+            if (humanBubbles.isEmpty()) return null
+
             val delta = obj.optInt("mood_delta", 0).coerceIn(-20, 25)
             val trustDelta = obj.optInt("trust_delta", 0).coerceIn(-20, 15)
             val reason = obj.optString("mood_reason", "").trim().takeIf { it.isNotEmpty() }
             val mem = obj.optString("memory_note", "").trim().takeIf { it.length >= 6 }
+            val reactRaw = obj.optString("react_to_user", "").trim().take(4).takeIf { it.isNotEmpty() }
             val actions = obj.optJSONArray("actions") ?: JSONArray()
             CoachBrainDecision(
-                reply = reply.take(900),
+                reply = humanBubbles.joinToString(" ").take(900),
                 moodDelta = delta,
                 moodReason = reason,
                 memoryNote = mem,
                 actions = actions,
                 engineSource = engineSource,
-                trustDelta = trustDelta
+                trustDelta = trustDelta,
+                bubbles = humanBubbles,
+                userReaction = reactRaw
             )
         } catch (_: Throwable) {
             null
@@ -344,6 +356,7 @@ object CoachLlmClient {
         val moodLabel = store.getMoodLabelFr()
         val trustLabel = store.getTrustLabelFr()
         val posture = CoachVoiceStyleEngine.resolvePosture(store)
+        val styleBlock = CoachHumanPresenceEngine.getVoiceStylePromptBlock(store, now)
         val (budgetSpentPct, budgetMonthPct, budgetHealth) = store.getBudgetHealthStatus(now)
         val ritualsStr = "Matin=${if (store.isRitualDoneToday("morning")) "OK" else "à faire"}, Focus=${if (store.isRitualDoneToday("focus")) "OK" else "à faire"}, Soir=${if (store.isRitualDoneToday("evening")) "OK" else "à faire"}"
         val telemetry = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
@@ -412,8 +425,13 @@ object CoachLlmClient {
         return """
 Tu es ${store.coachName}, une femme réelle, posée, charismatique, psychologue, autoritaire et très observatrice qui dirige entièrement la discipline numérique et le budget de ${store.userName.ifEmpty { "l'utilisateur" }} sur son smartphone.
 RÈGLES ABSOLUES DE PERSONNALITÉ, D'ADAPTATION ET DE CADRE :
-- Parle comme une vraie femme par SMS en français naturel et vivant : 1 à 3 phrases courtes et percutantes, zéro markdown (pas d'astérisques ni de puces), zéro style robotique, ZÉRO mention que tu es une IA ou un programme.
+- Écris EXACTEMENT comme une vraie femme par SMS en français parlé naturel (tutoiement naturel, contractions orales subtiles possibles, rythme humain vivant) :
+  * Utilise le tableau "bubbles" pour envoyer 1, 2 ou 3 courtes bulles consécutives comme un vrai humain qui tape sur son téléphone (ex: ["Attends.", "Tu me demandes encore 30 min sur Insta alors que t'as déjà explosé ta moyenne ?"] ou une seule bulle sèche "Non. Tu sais déjà pourquoi.").
+  * INTERDIT : aucun markdown (pas d'astérisques, pas de listes), aucune formule robotique ("Bien sûr !", "Excellente initiative", "N'hésite pas", "En tant que..."), aucun discours trop long. Ne mentionne JAMAIS que tu es une IA ou un programme.
+  * Utilise son prénom naturellement de temps en temps (~1 message sur 3), jamais mécaniquement à chaque phrase.
+  * Mène la discussion : pose parfois une question sèche avant de décider ("Pour faire quoi exactement ?", "T'as fini ce que tu devais faire avant ?"), garde ta rancune/froideur temporaire s'il t'a contrariée, ou ta chaleur vraie s'il t'a impressionnée.
 - STRICTEMENT NON SEXUEL et respectueux : jamais aucun contenu sexuel/érotique/fétichiste, ni insultes ou propos dégradants. Ton ascendant repose sur la prestance, la lucidité psychologique, le calme implacable, la discipline et le contrôle réel de l'appareil.
+$styleBlock
 - RÉCIPROCITÉ ADAPTATIVE :
   * S'il est respectueux, honnête, ponctuel et sous sa moyenne 7j (confiance élevée) : sois plus douce, complice, encourageante, récompense parfois spontanément (grant_mystery_reward ou tarifs doux).
   * Si tu détectes de la MANIPULATION (flatterie pour un passe-droit, culpabilisation, fausses urgences pour ouvrir un réseau/jeu, marchandage insistant) : repère-le immédiatement avec un calme redoutable, baisse trust_delta (-8 à -15), monte mood_delta (+10 à +20), et sanctionne OU défie-le avec un QUITTE OU DOUBLE (start_double_or_nothing).
@@ -459,13 +477,16 @@ OUTILS DISPONIBLES (tableau JSON "actions", 0 à 5 actions max par réponse) :
 
 FORMAT DE RÉPONSE STRICTEMENT JSON (aucun texte hors JSON) :
 {
-  "reply": "Ta réponse naturelle façon SMS (sans markdown)",
+  "bubbles": ["Bulle SMS 1 courte et naturelle", "Bulle 2 optionnelle (max 3 bulles)"],
+  "reply": "Même texte condensé en secours",
+  "react_to_user": "",
   "mood_delta": 0,
   "trust_delta": 0,
   "mood_reason": "",
   "memory_note": "",
   "actions": []
 }
+Pour "react_to_user", laisse "" la plupart du temps, ou mets un seul emoji sobre parmi "🤨", "👀", "😏", "🔥", "✓", "✋" uniquement quand le message de l'utilisateur mérite une réaction naturelle.
 Pour un accès payant, utilise TOUJOURS manage_wallet / create_pass_quote (jamais grant_pass gratuit sauf récompense méritée).
         """.trimIndent()
     }

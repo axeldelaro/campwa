@@ -18,7 +18,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
-import type { CoachState } from '../../types/coach';
+import type { CoachState, CoachVoiceStyle } from '../../types/coach';
 import type { NativePortalState } from '../../types/sentinel';
 import { CoachAvatar, compressAvatarFile } from './CoachAvatar';
 import { PhotoBankPickerCard } from './PhotoBankPickerCard';
@@ -100,6 +100,8 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(null);
   const [baseStrictness, setBaseStrictness] = useState(3);
   const [moodVolatility, setMoodVolatility] = useState(3);
+  const [voiceStyle, setVoiceStyle] = useState<CoachVoiceStyle>('teasing');
+  const [customBio, setCustomBio] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Step 2: Fixed Salary, Duration, Emergency PIN, Apps & Web
@@ -245,6 +247,8 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
         proactivityLevel,
         enableDefaultNightCurfew,
         enableReelsGuard,
+        voiceStyle,
+        customBio: customBio.trim() || undefined,
       });
       onActivated(state);
     } catch (err) {
@@ -422,6 +426,54 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
               })}
             </div>
           </div>
+
+          <div className="sc-card p-4 space-y-2.5">
+            <span className="text-xs font-semibold text-slate-900 dark:text-white">
+              Style de discussion & Directives perso
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'teasing', label: 'Taquine', desc: 'Fine psychologue' },
+                  { id: 'direct', label: 'Directe', desc: 'Sèche & glaciale' },
+                  { id: 'mentor', label: 'Exigeante', desc: 'Ferme & protectrice' },
+                ] as const
+              ).map((s) => {
+                const active = voiceStyle === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setVoiceStyle(s.id)}
+                    className={`rounded-xl border px-2 py-2 text-center transition ${
+                      active
+                        ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-200'
+                    }`}
+                  >
+                    <p className="text-xs font-bold">{s.label}</p>
+                    <p className={`mt-0.5 text-[10px] ${active ? 'opacity-85' : 'text-slate-500 dark:text-slate-400'}`}>
+                      {s.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Tes objectifs ou règles perso qu’elle doit retenir (optionnel)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={360}
+                value={customBio}
+                onChange={(e) => setCustomBio(e.target.value)}
+                placeholder="Ex : Bosser 2h sans téléphone le matin, sport 4×/semaine, zéro scroll après 22h30..."
+                className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-slate-900 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+              />
+            </div>
+          </div>
+
           <div className="sc-card p-4 space-y-2.5">
             <span className="text-xs font-semibold text-slate-900 dark:text-white">
               Proactivité en temps réel

@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  CheckCheck,
   Clock,
   CreditCard,
   Send,
   Snowflake,
-  Sparkles,
   Target,
   X,
 } from 'lucide-react';
@@ -72,7 +72,7 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [state.messages?.length, sending, optimisticText]);
+  }, [state.messages?.length, state.isCoachTyping, sending, optimisticText]);
 
   const sendText = async (rawText: string) => {
     const clean = rawText.trim();
@@ -148,6 +148,14 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
   const moodAccent = getMoodAccent(state.moodState);
   const frozen = state.spendingFreezeUntilMs > Date.now();
   const hasPendingCheckin = Boolean(state.pendingCheckinQuestion && state.pendingCheckinDeadlineMs > 0);
+  const isTypingNow = Boolean(state.isCoachTyping);
+  const messages = state.messages || [];
+  const lastUserMsgId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].sender === 'user') return messages[i].id;
+    }
+    return null;
+  }, [messages]);
   const quickChips = [
     'Quitte ou double',
     'Donne-moi un ordre',
@@ -175,10 +183,22 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
               </h1>
               <span className={`h-2 w-2 shrink-0 rounded-full ${moodAccent.dot}`} />
             </div>
-            <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {state.postureLabel || state.moodLabel}
-              {state.loyaltyDiscountPct > 0 ? ` · -${state.loyaltyDiscountPct}% fidélité` : ''}
-              {state.activePasses.length > 0 ? ` · ${state.activePasses.length} pass actif` : ''}
+            <p
+              className={`truncate text-[11px] font-medium ${
+                isTypingNow
+                  ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {isTypingNow ? (
+                'écrit...'
+              ) : (
+                <>
+                  {state.presenceStatus || state.postureLabel || state.moodLabel}
+                  {state.loyaltyDiscountPct > 0 ? ` · -${state.loyaltyDiscountPct}%` : ''}
+                  {state.activePasses.length > 0 ? ` · ${state.activePasses.length} pass` : ''}
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -216,40 +236,81 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
       )}
 
       {/* Scrollable Message Thread */}
-      <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-4">
-        {(state.messages || []).map((msg) => {
+      <div className="flex-1 overflow-y-auto px-3.5 py-4">
+        {messages.map((msg, msgIdx) => {
           const isUser = msg.sender === 'user';
+          const prev = msgIdx > 0 ? messages[msgIdx - 1] : null;
+          const next = msgIdx < messages.length - 1 ? messages[msgIdx + 1] : null;
+          const groupedWithPrev = Boolean(
+            prev && prev.sender === msg.sender && Math.abs(msg.timestamp - prev.timestamp) < 120_000
+          );
+          const groupedWithNext = Boolean(
+            next && next.sender === msg.sender && Math.abs(next.timestamp - msg.timestamp) < 120_000
+          );
+          const showCoachAvatar = !isUser && !groupedWithNext;
+          const isRead = (msg.readAt || 0) > 0;
+          const isLatestUserMsg = isUser && msg.id === lastUserMsgId;
           const quote = msg.quoteId ? quotesById.get(msg.quoteId) : undefined;
           const chal = msg.challengeId ? challengesById.get(msg.challengeId) : undefined;
           const badges = (msg.actions || []).filter((b) => Boolean(b && b.trim()));
 
           return (
-            <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+            <div
+              key={msg.id}
+              className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} ${
+                groupedWithPrev ? 'mt-1' : msgIdx > 0 ? 'mt-3' : ''
+              } ${msg.reaction ? 'mb-2.5' : ''}`}
+            >
               <div className={`flex max-w-[86%] items-end gap-2 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
                 {!isUser && (
-                  <CoachAvatar
-                    name={state.coachName}
-                    avatarDataUrl={state.avatarDataUrl}
-                    moodState={msg.moodState}
-                    size="sm"
-                    showRing={false}
-                  />
+                  showCoachAvatar ? (
+                    <CoachAvatar
+                      name={state.coachName}
+                      avatarDataUrl={state.avatarDataUrl}
+                      moodState={msg.moodState}
+                      size="sm"
+                      showRing={false}
+                    />
+                  ) : (
+                    <div className="w-8 shrink-0" />
+                  )
                 )}
                 <div
-                  className={`rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-xs ${
+                  className={`relative rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-xs ${
                     isUser
                       ? 'rounded-br-md bg-slate-900 text-white sc-solid-white dark:bg-blue-600'
-                      : 'rounded-bl-md border border-slate-200/80 bg-white text-slate-900 dark:border-white/[0.08] dark:bg-[#171c28] dark:text-slate-100'
+                      : `${groupedWithNext ? 'rounded-bl-xl' : 'rounded-bl-md'} border border-slate-200/80 bg-white text-slate-900 dark:border-white/[0.08] dark:bg-[#171c28] dark:text-slate-100`
                   }`}
                 >
                   <p className="whitespace-pre-wrap break-words">{msg.body}</p>
-                  <div
-                    className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${
-                      isUser ? 'text-white/65' : 'text-slate-400 dark:text-slate-500'
-                    }`}
-                  >
-                    <span>{formatTime(msg.timestamp)}</span>
-                  </div>
+                  {(!groupedWithNext || isUser) && (
+                    <div
+                      className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
+                        isUser ? 'text-white/65' : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      <span>{formatTime(msg.timestamp)}</span>
+                      {isUser && (
+                        isRead ? (
+                          <span className="inline-flex items-center gap-0.5 text-sky-300">
+                            <CheckCheck className="h-3 w-3" />
+                            {isLatestUserMsg && <span className="font-semibold">Vu</span>}
+                          </span>
+                        ) : (
+                          <Check className="h-3 w-3 text-white/55" />
+                        )
+                      )}
+                    </div>
+                  )}
+                  {msg.reaction && (
+                    <span
+                      className={`absolute -bottom-2.5 ${
+                        isUser ? 'left-2' : 'right-2'
+                      } inline-flex h-5 min-w-[20px] items-center justify-center rounded-full border border-slate-200 bg-white px-1.5 text-[11px] leading-none shadow-xs dark:border-white/15 dark:bg-[#1d2433]`}
+                    >
+                      {msg.reaction}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -390,18 +451,21 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
           );
         })}
 
-        {/* Optimistic User Message Bubble (0-ms instant feedback) */}
-        {optimisticText && !(state.messages || []).slice(-2).some((m) => m.sender === 'user' && m.body === optimisticText) && (
-          <div className="flex flex-col items-end">
+        {/* Optimistic User Message Bubble (0-ms instant feedback before SQLite save) */}
+        {optimisticText && !messages.slice(-2).some((m) => m.sender === 'user' && m.body === optimisticText) && (
+          <div className="mt-3 flex flex-col items-end">
             <div className="max-w-[86%] rounded-2xl rounded-br-md bg-slate-900 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-white sc-solid-white opacity-90 dark:bg-blue-600">
               <p className="whitespace-pre-wrap break-words">{optimisticText}</p>
+              <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-white/55">
+                <Check className="h-3 w-3" />
+              </div>
             </div>
           </div>
         )}
 
-        {/* Natural Typing Bubble */}
-        {sending && (
-          <div className="flex items-end gap-2">
+        {/* Realistic Animated 3-Dot SMS Typing Indicator (triggers right after "Vu ✓✓"!) */}
+        {isTypingNow && (
+          <div className="mt-2.5 flex items-end gap-2">
             <CoachAvatar
               name={state.coachName}
               avatarDataUrl={state.avatarDataUrl}
@@ -409,11 +473,10 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
               size="sm"
               showRing={false}
             />
-            <div className="rounded-2xl rounded-bl-md border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs text-slate-400 dark:border-white/[0.08] dark:bg-[#171c28]">
-              <span className="inline-flex items-center gap-1">
-                <Sparkles className="h-3 w-3 animate-pulse" />
-                {state.coachName} écrit...
-              </span>
+            <div className="flex items-center gap-1 rounded-2xl rounded-bl-md border border-slate-200/80 bg-white px-4 py-3 shadow-xs dark:border-white/[0.08] dark:bg-[#171c28]">
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400 [animation-delay:0ms] dark:bg-slate-400" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400 [animation-delay:150ms] dark:bg-slate-400" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400 [animation-delay:300ms] dark:bg-slate-400" />
             </div>
           </div>
         )}
@@ -453,7 +516,11 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder={`Écrire à ${state.coachName}...`}
+            placeholder={
+              state.awaitingJustification
+                ? `Réponds franchement à ${state.coachName}...`
+                : `Écrire à ${state.coachName}...`
+            }
             disabled={sending}
             className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-white/10 dark:bg-white/[0.05] dark:text-white dark:focus:border-blue-500"
           />

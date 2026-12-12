@@ -1,4 +1,5 @@
 export type CoachMoodState = 'SATISFAITE' | 'VIGILANTE' | 'SEVERITE' | 'INFLEXIBLE';
+export type CoachVoiceStyle = 'direct' | 'teasing' | 'mentor';
 
 export interface CoachMessageItem {
   id: string;
@@ -10,6 +11,8 @@ export interface CoachMessageItem {
   actions: string[];
   quoteId?: string | null;
   challengeId?: string | null;
+  reaction?: string | null;
+  readAt?: number;
 }
 
 export interface CoachQuoteItem {
@@ -110,6 +113,13 @@ export interface CoachState {
   moodState: CoachMoodState;
   moodLabel: string;
   postureLabel?: string;
+  isCoachTyping?: boolean;
+  presenceStatus?: string;
+  voiceStyle?: CoachVoiceStyle;
+  customBio?: string;
+  grudgeActive?: boolean;
+  softSpotActive?: boolean;
+  awaitingJustification?: boolean;
   moodReason: string;
   trustScore: number;
   trustLabel: string;
@@ -222,6 +232,8 @@ export interface CoachSetupPayload {
   proactivityLevel?: number;
   enableDefaultNightCurfew?: boolean;
   enableReelsGuard?: boolean;
+  voiceStyle?: CoachVoiceStyle;
+  customBio?: string;
 }
 
 export interface FolderBrowserEntry {
