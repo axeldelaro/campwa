@@ -22,7 +22,8 @@ data class CoachMessage(
     val imageThumb: String? = null,
     val proofStatus: String? = null, // "approved" | "rejected" | "pending"
     val speakerId: String? = null,
-    val speakerName: String? = null
+    val speakerName: String? = null,
+    val choicesJson: String = "[]"
 )
 
 data class CoachTransaction(
@@ -241,7 +242,8 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 image_thumb TEXT,
                 proof_status TEXT,
                 speaker_id TEXT,
-                speaker_name TEXT
+                speaker_name TEXT,
+                choices_json TEXT NOT NULL DEFAULT '[]'
             )
             """.trimIndent()
         )
@@ -528,6 +530,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             try { db.execSQL("ALTER TABLE coach_quotes ADD COLUMN debt_lock_min INTEGER NOT NULL DEFAULT 0") } catch (_: Throwable) {}
             try { db.execSQL("ALTER TABLE coach_quotes ADD COLUMN debt_start_hour INTEGER NOT NULL DEFAULT 20") } catch (_: Throwable) {}
         }
+        if (oldVersion < 6) {
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN choices_json TEXT NOT NULL DEFAULT '[]'") } catch (_: Throwable) {}
+        }
     }
 
     /* ==================== CHAT MESSAGES ==================== */
@@ -552,6 +557,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 if (msg.proofStatus != null) put("proof_status", msg.proofStatus) else putNull("proof_status")
                 if (msg.speakerId != null) put("speaker_id", msg.speakerId) else putNull("speaker_id")
                 if (msg.speakerName != null) put("speaker_name", msg.speakerName) else putNull("speaker_name")
+                put("choices_json", msg.choicesJson)
             }
             db.insertWithOnConflict("chat_messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             db.execSQL(
@@ -596,7 +602,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         try {
             readableDatabase.rawQuery(
                 """
-                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at, contract_id, image_thumb, proof_status, speaker_id, speaker_name
+                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at, contract_id, image_thumb, proof_status, speaker_id, speaker_name, choices_json
                 FROM chat_messages ORDER BY ts DESC LIMIT ?
                 """.trimIndent(),
                 arrayOf(limit.coerceIn(1, 200).toString())
@@ -619,7 +625,8 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                             imageThumb = if (c.isNull(12)) null else c.getString(12),
                             proofStatus = if (c.isNull(13)) null else c.getString(13),
                             speakerId = if (c.isNull(14)) null else c.getString(14),
-                            speakerName = if (c.isNull(15)) null else c.getString(15)
+                            speakerName = if (c.isNull(15)) null else c.getString(15),
+                            choicesJson = if (c.isNull(16)) "[]" else (c.getString(16) ?: "[]")
                         )
                     )
                 }
@@ -1661,7 +1668,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "coach_autonomous_v37.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
 
         @Volatile
         private var instance: CoachDb? = null

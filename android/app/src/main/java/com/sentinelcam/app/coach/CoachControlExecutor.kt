@@ -198,15 +198,18 @@ object CoachControlExecutor {
         scStore: SelfControlStore = SelfControlStore(context)
     ): List<ExecutedCoachAction> {
         val results = ArrayList<ExecutedCoachAction>()
-        val maxActions = minOf(actionsArray.length(), 6) // hard guardrail: max 6 tool actions per turn
+        val maxActions = minOf(actionsArray.length(), 7) // guardrail: max 7 tool actions per turn
         var needMonitorSync = false
         var needDnsReload = false
 
         for (i in 0 until maxActions) {
-            val obj = actionsArray.optJSONObject(i) ?: continue
-            val tool = obj.optString("tool", "").trim().lowercase(Locale.US)
-            val op = obj.optString("op", "").trim().lowercase(Locale.US)
-            if (tool.isEmpty() || op.isEmpty()) continue
+            val rawObj = actionsArray.optJSONObject(i) ?: continue
+            val obj = normalizeActionArgs(rawObj)
+            val rawOp = obj.optString("op", "").ifBlank { obj.optString("action", "") }.trim().lowercase(Locale.US)
+            val op = normalizeOpAlias(rawOp)
+            if (op.isEmpty()) continue
+            val rawTool = obj.optString("tool", "").trim().lowercase(Locale.US)
+            val tool = resolveToolForOp(rawTool, op)
 
             val res = when (tool) {
                 "manage_app_access" -> {
@@ -236,6 +239,7 @@ object CoachControlExecutor {
         }
 
         if (needMonitorSync) {
+            try { CameraForegroundService.ensureRunningSafely(context) } catch (_: Throwable) {}
             CameraForegroundService.syncAccessChannels(context)
         }
         if (needDnsReload) {
@@ -243,6 +247,172 @@ object CoachControlExecutor {
         }
         return results
     }
+
+    /** Normalizes common LLM parameter aliases so no action fails because Gemini wrote `credits` instead of `amount`! */
+    private fun normalizeActionArgs(src: JSONObject): JSONObject {
+        val out = JSONObject(src.toString())
+        if (!out.has("amount")) {
+            val alt = when {
+                out.has("credits") -> out.optInt("credits", -1)
+                out.has("fine") -> out.optInt("fine", -1)
+                out.has("montant") -> out.optInt("montant", -1)
+                out.has("penalty") -> out.optInt("penalty", -1)
+                else -> -1
+            }
+            if (alt > 0) out.put("amount", alt)
+        }
+        if (!out.has("duration_min")) {
+            val alt = when {
+                out.has("minutes") -> out.optInt("minutes", -1)
+                out.has("duration") -> out.optInt("duration", -1)
+                out.has("duree") -> out.optInt("duree", -1)
+                out.has("dur_min") -> out.optInt("dur_min", -1)
+                else -> -1
+            }
+            if (alt > 0) out.put("duration_min", alt)
+        }
+        if (!out.has("pkg") && !out.has("app_name")) {
+            val altPkg = out.optString("app", "").ifBlank { out.optString("target", "") }.trim()
+            if (altPkg.isNotEmpty()) out.put("pkg", altPkg)
+        }
+        if (!out.has("reason") && out.has("motif")) {
+            out.put("reason", out.optString("motif", ""))
+        }
+        return out
+    }
+
+    private fun normalizeOpAlias(rawOp: String): String = when (rawOp) {
+        "fine", "apply_fine", "penalite", "amende", "deduct", "deduct_credits", "debit", "sanction_fine" -> "charge_fine"
+        "bonus", "reward", "credit", "give_bonus" -> "grant_bonus"
+        "quote", "offer_pass", "pass_quote", "create_quote" -> "create_pass_quote"
+        "freeze", "freeze_wallet", "block_spending" -> "freeze_spending"
+        "unfreeze", "unfreeze_wallet" -> "unfreeze_spending"
+        "lock", "block", "block_app" -> "lock_app"
+        "unlock", "unblock", "unblock_app" -> "unlock_app"
+        "mute", "silence_media" -> "mute_media"
+        "volume_cap", "cap_volume" -> "set_volume_cap"
+        "pause_media", "stop_media" -> "kill_media"
+        "freeze_screen" -> "freeze_screen_readonly"
+        "challenge", "create_challenge" -> "propose_challenge"
+        "call", "sim_call", "simulated_call" -> "trigger_simulated_call"
+        "takeover", "live_takeover", "pilot_screen" -> "start_live_takeover"
+        "quarantine", "quarantine_photos" -> "quarantine_media"
+        "detox", "nuclear_detox" -> "activate_nuclear_detox"
+        "sedentary_break", "force_walk", "impose_steps" -> "trigger_sedentary_break"
+        else -> rawOp
+    }
+
+    private fun resolveToolForOp(rawTool: String, op: String): String {
+        if (rawTool in setOf(
+                "manage_app_access", "manage_wallet", "manage_schedules_and_modes",
+                "manage_web_dns", "manage_challenges", "manage_nudges_and_presence",
+                "manage_device_discipline"
+            )
+        ) return rawTool
+
+        return when (op) {
+            "lock_app", "unlock_app", "grant_pass", "revoke_pass", "lock_category", "unlock_category",
+            "set_app_quota", "clear_app_quota", "add_app_bonus", "set_global_daily_cap",
+            "enable_reels_guard", "trigger_reels_cooldown", "lock_all_distractions",
+            "quarantine_new_apps", "set_app_group_quota" -> "manage_app_access"
+
+            "create_pass_quote", "charge_fine", "grant_bonus", "freeze_spending", "unfreeze_spending",
+            "set_price_boost", "clear_price_boost", "deposit_savings", "withdraw_savings",
+            "advance_micro_credit" -> "manage_wallet"
+
+            "pause_device", "unpause_device", "freeze_screen_readonly", "unfreeze_screen_readonly",
+            "set_night_curfew", "disable_night_curfew", "add_schedule_slot",
+            "enable_focus_whitelist", "disable_focus_whitelist", "lock_screen_now",
+            "grant_short_reprieve" -> "manage_schedules_and_modes"
+
+            "enable_dns_category", "disable_dns_category", "block_domain", "unblock_domain",
+            "toggle_safesearch", "toggle_incognito_block", "strict_web_lockdown" -> "manage_web_dns"
+
+            "propose_challenge", "activate_challenge", "complete_challenge", "fail_challenge" -> "manage_challenges"
+
+            "send_flash_message", "trigger_photo_order", "trigger_video_order", "trigger_media_order",
+            "show_floating_presence", "send_mandatory_ack", "update_mood", "save_memory",
+            "vibrate_nudge" -> "manage_nudges_and_presence"
+
+            else -> "manage_device_discipline"
+        }
+    }
+
+    /**
+     * V45 Reply-to-Action Consistency Enforcer:
+     * Guarantees that if the LLM explicitly declares a fine (e.g. "je te colle 25€ d'amende", "-30 cr"),
+     * a purchase freeze, or muting media in its French prose WITHOUT emitting the JSON action,
+     * Kotlin executes it immediately so her words ALWAYS match real consequences!
+     */
+    fun enforceReplyTextConsistency(
+        context: Context,
+        replyText: String,
+        alreadyExecuted: List<ExecutedCoachAction>,
+        store: CoachStore = CoachStore(context),
+        prefs: PortalPreferences = PortalPreferences(context)
+    ): List<ExecutedCoachAction> {
+        val extra = JSONArray()
+        val norm = normalize(replyText)
+        val alreadyFined = alreadyExecuted.any { it.op == "charge_fine" && it.ok }
+        val alreadyFroze = alreadyExecuted.any { it.op == "freeze_spending" && it.ok }
+        val alreadyMuted = alreadyExecuted.any { it.op in setOf("mute_media", "set_volume_cap", "kill_media") && it.ok }
+
+        // 1. Detect unapplied announced fine!
+        if (!alreadyFined && !matchesAnyText(norm, "pas d'amende", "sans amende", "j'annule l'amende", "si tu ", "sinon ", "option ")) {
+            val finePatterns = listOf(
+                Regex("(?:amende|penalite|sanction)\\s+(?:de\\s+)?(\\d{1,3})\\b"),
+                Regex("(?:je te |on te )(?:retire|preleve|colle|mets|facture|enleve|deduis)\\s+(?:une amende de\\s+)?(\\d{1,3})\\b"),
+                Regex("(?<![a-z0-9])-(\\d{1,3})\\s*(?:cr|credit|credits|€|eur|euros|piece|pieces|jeton|jetons)\\b")
+            )
+            var detectedAmt: Int? = null
+            for (rx in finePatterns) {
+                val m = rx.find(norm)
+                if (m != null) {
+                    val v = m.groupValues[1].toIntOrNull()
+                    if (v != null && v in 5..400) {
+                        detectedAmt = v
+                        break
+                    }
+                }
+            }
+            if (detectedAmt != null) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_wallet")
+                    put("op", "charge_fine")
+                    put("amount", detectedAmt)
+                    put("reason", "Sanction décidée par le Conseil")
+                })
+            }
+        }
+
+        // 2. Detect unapplied purchase freeze!
+        if (!alreadyFroze && !matchesAnyText(norm, "pas de gel", "degele", "si tu ") &&
+            matchesAnyText(norm, "je gele tes achats", "achats geles", "tes achats sont geles")
+        ) {
+            extra.put(JSONObject().apply {
+                put("tool", "manage_wallet")
+                put("op", "freeze_spending")
+                put("duration_min", 40)
+            })
+        }
+
+        // 3. Detect unapplied audio mute!
+        if (!alreadyMuted && matchesAnyText(norm, "je te coupe le son", "je coupe ton son", "mute force")) {
+            extra.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_volume_cap")
+                put("enabled", true)
+                put("max_percent", 0)
+                put("only_distractions", true)
+            })
+        }
+
+        if (extra.length() == 0) return emptyList()
+        return executeActionList(context, extra, store, prefs)
+    }
+
+    private fun matchesAnyText(norm: String, vararg phrases: String): Boolean =
+        phrases.any { norm.contains(it) }
 
     /* ==================== 1. MANAGE APP ACCESS (20+ OPERATIONS) ==================== */
 
@@ -507,12 +677,38 @@ object CoachControlExecutor {
             }
 
             "charge_fine" -> {
-                val maxFine = (store.monthlySalary / 8).coerceIn(30, 150)
-                val amt = args.optInt("amount", 20).coerceIn(5, maxFine)
+                val maxFine = (store.monthlySalary / 4).coerceIn(50, 400)
+                val amt = args.optInt("amount", 25).coerceIn(5, maxFine)
                 val reason = args.optString("reason", "Écart de discipline").trim().take(100)
-                val tx = store.debit(amt, "fine", "Pénalité · $reason", "Appliquée par ${store.coachName}.", allowZeroFloor = true)
-                val actual = -(tx?.amount ?: 0)
-                ExecutedCoachAction("manage_wallet", op, true, "⚡ -$actual $cur ($reason)", "Pénalité de $actual $cur prélevée.")
+                val balBefore = store.balance
+                val tx = if (balBefore > 0) {
+                    store.debit(amt, "fine", "Amende · $reason", "Appliquée par ${store.coachName}.", allowZeroFloor = true)
+                } else null
+                val paidNow = -(tx?.amount ?: 0)
+                val unpaidDebt = (amt - paidNow).coerceAtLeast(0)
+                if (unpaidDebt > 0) {
+                    store.pendingAdvanceDebt += unpaidDebt
+                    store.db.insertTransaction(
+                        CoachTransaction(
+                            id = "tx-debt-${CryptoProtocol.randomHex(5)}",
+                            timestamp = now,
+                            kind = "fine",
+                            amount = -unpaidDebt,
+                            balanceAfter = store.balance,
+                            title = "Amende reportée · $reason",
+                            detail = "Solde insuffisant : -$unpaidDebt $cur retenus sur le prochain salaire."
+                        )
+                    )
+                    if (store.pendingAdvanceDebt >= 40) {
+                        store.austerityModeActive = true
+                    }
+                }
+                val badge = if (unpaidDebt > 0) {
+                    "⚡ -$amt $cur (dont $unpaidDebt dette salaire)"
+                } else {
+                    "⚡ -$paidNow $cur ($reason)"
+                }
+                ExecutedCoachAction("manage_wallet", op, true, badge, "Amende de $amt $cur appliquée.")
             }
 
             "grant_bonus" -> {

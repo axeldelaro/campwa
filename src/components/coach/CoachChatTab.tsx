@@ -512,6 +512,23 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
                 </div>
               )}
 
+              {/* V45 Interactive Negotiation / Dilemma Choice Chips */}
+              {!isUser && Array.isArray(msg.choices) && msg.choices.length > 0 && msgIdx >= messages.length - 3 && (
+                <div className="mt-2 ml-10 flex max-w-[86%] flex-wrap gap-1.5">
+                  {msg.choices.slice(0, 3).map((choice, cIdx) => (
+                    <button
+                      key={`${msg.id}-ch-${cIdx}`}
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void sendText(choice)}
+                      className="rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-1.5 text-[11.5px] font-bold text-rose-800 shadow-xs transition active:scale-95 disabled:opacity-45 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-200"
+                    >
+                      {choice}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {/* Interactive Payable Quote Card */}
               {!isUser && quote && (
                 <div className="mt-2 ml-10 w-[82%] max-w-xs rounded-2xl border border-slate-200 bg-white p-3 shadow-xs dark:border-white/10 dark:bg-[#171c28]">

@@ -166,7 +166,8 @@ class AppLockMonitor(
             )
 
         val v43HasWork = coachStore.coachEnabled && (
-            coachStore.sedentaryLockActive ||
+            scStore.nuclearDetoxUntilMs > now ||
+                coachStore.sedentaryLockActive ||
                 coachStore.pickupCooldownUntilMs > now ||
                 coachStore.scrollQuotaEnabled ||
                 coachStore.hasAnyActiveScrollCooldown(now) ||
@@ -259,10 +260,17 @@ class AppLockMonitor(
             // v37: Honor active paid/rewarded Coach Passes at 0 ms!
             if (coachStore.hasActivePassFor(fgPkg, now)) continue
 
-            // === v43 AUTONOMOUS COUNCIL DISCIPLINE CONTROLS (#3, #7, #12, #18) ===
+            // === v43/v45 AUTONOMOUS COUNCIL DISCIPLINE CONTROLS (Nuclear Detox, #3, #7, #12, #18) ===
             if (coachStore.coachEnabled) {
                 val fgNameV43 = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
                 val isDistractionV43 = coachStore.isDistractionPackage(fgPkg)
+
+                // Nuclear Detox Mode (enforced directly for Coach Mode even with legacy SelfControl off!)
+                val coachDetoxUntil = scStore.nuclearDetoxUntilMs
+                if (coachDetoxUntil > now && !scStore.getNuclearWhitelistPackages().contains(fgPkg)) {
+                    launchShield(AppBlockActivity.MODE_DETOX, fgPkg, fgNameV43, coachDetoxUntil)
+                    break
+                }
 
                 // #3 Anti-Sedentary Guard ("Bouge pour débloquer")
                 if (coachStore.sedentaryLockActive && isDistractionV43) {
@@ -680,7 +688,8 @@ class AppLockMonitor(
             prefs.getAppGroupQuotas().isNotEmpty() ||
             scStore.selfControlEnabled ||
             (coachStore.coachEnabled && (
-                coachStore.sedentaryLockActive ||
+                scStore.nuclearDetoxUntilMs > now ||
+                    coachStore.sedentaryLockActive ||
                     coachStore.pickupCooldownUntilMs > now ||
                     coachStore.scrollQuotaEnabled ||
                     coachStore.hasAnyActiveScrollCooldown(now) ||

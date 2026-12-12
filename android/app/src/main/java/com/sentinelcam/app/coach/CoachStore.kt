@@ -810,7 +810,7 @@ class CoachStore(context: Context) {
     }
 
     var morningRoutineEnabled: Boolean
-        get() = prefs.getBoolean(K_MORNING_GATE, false)
+        get() = prefs.getBoolean(K_MORNING_GATE, true)
         set(value) { prefs.edit().putBoolean(K_MORNING_GATE, value).commit() }
 
     fun isMorningRoutinePendingNow(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -826,7 +826,7 @@ class CoachStore(context: Context) {
     }
 
     var procrastinationTaxEnabled: Boolean
-        get() = prefs.getBoolean(K_PROCRAST_TAX, false)
+        get() = prefs.getBoolean(K_PROCRAST_TAX, true)
         set(value) { prefs.edit().putBoolean(K_PROCRAST_TAX, value).commit() }
 
     var lastProcrastinationTaxMs: Long
@@ -940,7 +940,7 @@ class CoachStore(context: Context) {
 
     // #3 Anti-Sedentary Guard ("Bouge pour débloquer")
     var sedentaryGuardEnabled: Boolean
-        get() = prefs.getBoolean(K_SED_ENABLED, false)
+        get() = prefs.getBoolean(K_SED_ENABLED, true)
         set(value) { prefs.edit().putBoolean(K_SED_ENABLED, value).commit() }
 
     var sedentaryScreenMin: Int
@@ -984,7 +984,7 @@ class CoachStore(context: Context) {
 
     // #7 Universal Feed Scroll / Swipe Quota (in addition to Shorts/Reels blocker)
     var scrollQuotaEnabled: Boolean
-        get() = prefs.getBoolean(K_SCROLL_QUOTA_ON, false)
+        get() = prefs.getBoolean(K_SCROLL_QUOTA_ON, true)
         set(value) { prefs.edit().putBoolean(K_SCROLL_QUOTA_ON, value).commit() }
 
     var scrollQuotaLimit: Int
@@ -1057,11 +1057,11 @@ class CoachStore(context: Context) {
 
     // #12 Drip-Feed Mode ("Compte-gouttes" : X min every Y min)
     var dripFeedEnabled: Boolean
-        get() = prefs.getBoolean(K_DRIP_ENABLED, false)
+        get() = prefs.getBoolean(K_DRIP_ENABLED, true)
         set(value) { prefs.edit().putBoolean(K_DRIP_ENABLED, value).commit() }
 
     var dripSliceMin: Int
-        get() = prefs.getInt(K_DRIP_SLICE_MIN, 5).coerceIn(2, 30)
+        get() = prefs.getInt(K_DRIP_SLICE_MIN, 10).coerceIn(2, 30)
         set(value) { prefs.edit().putInt(K_DRIP_SLICE_MIN, value.coerceIn(2, 30)).commit() }
 
     var dripIntervalMin: Int
@@ -1078,11 +1078,11 @@ class CoachStore(context: Context) {
 
     // #14 Persistent Audio Volume Cap / Force Mute + #15 Auto Kill Media
     var volumeCapEnabled: Boolean
-        get() = prefs.getBoolean(K_VOL_CAP_ON, false)
+        get() = prefs.getBoolean(K_VOL_CAP_ON, true)
         set(value) { prefs.edit().putBoolean(K_VOL_CAP_ON, value).commit() }
 
     var volumeCapPct: Int
-        get() = prefs.getInt(K_VOL_CAP_PCT, 25).coerceIn(0, 80)
+        get() = prefs.getInt(K_VOL_CAP_PCT, 35).coerceIn(0, 80)
         set(value) { prefs.edit().putInt(K_VOL_CAP_PCT, value.coerceIn(0, 80)).commit() }
 
     var volumeCapOnlyDistractions: Boolean
@@ -1095,7 +1095,7 @@ class CoachStore(context: Context) {
 
     // #17 Friction Gate (10-30s Breathing & Justification before opening leisure app)
     var frictionGateEnabled: Boolean
-        get() = prefs.getBoolean(K_FRICTION_ON, false)
+        get() = prefs.getBoolean(K_FRICTION_ON, true)
         set(value) { prefs.edit().putBoolean(K_FRICTION_ON, value).commit() }
 
     var frictionGateSec: Int
@@ -1119,11 +1119,11 @@ class CoachStore(context: Context) {
 
     // #18 Hourly & Daily Pickup Quota with Automatic Cooldown
     var pickupGuardEnabled: Boolean
-        get() = prefs.getBoolean(K_PICKUP_GUARD_ON, false)
+        get() = prefs.getBoolean(K_PICKUP_GUARD_ON, true)
         set(value) { prefs.edit().putBoolean(K_PICKUP_GUARD_ON, value).commit() }
 
     var maxPickupsPerHour: Int
-        get() = prefs.getInt(K_MAX_PICKUPS_HR, 8).coerceIn(3, 30)
+        get() = prefs.getInt(K_MAX_PICKUPS_HR, 10).coerceIn(3, 30)
         set(value) { prefs.edit().putInt(K_MAX_PICKUPS_HR, value.coerceIn(3, 30)).commit() }
 
     var pickupCooldownMin: Int
@@ -1219,6 +1219,106 @@ class CoachStore(context: Context) {
         3 -> 12 * 60_000L
         2 -> 25 * 60_000L
         else -> 55 * 60_000L
+    }
+
+    /* ==================== V45 TOTAL AUTONOMOUS CONTROL & INTERACTIVE DILEMMAS ==================== */
+
+    /** "punishment" | "negotiation" | "" */
+    var pendingDilemmaKind: String
+        get() = prefs.getString(K_DILEMMA_KIND, "") ?: ""
+        set(value) { prefs.edit().putString(K_DILEMMA_KIND, value).commit() }
+
+    var pendingDilemmaTargetPkg: String
+        get() = prefs.getString(K_DILEMMA_PKG, "") ?: ""
+        set(value) { prefs.edit().putString(K_DILEMMA_PKG, value).commit() }
+
+    var pendingDilemmaTargetName: String
+        get() = prefs.getString(K_DILEMMA_APP, "") ?: ""
+        set(value) { prefs.edit().putString(K_DILEMMA_APP, value).commit() }
+
+    var pendingDilemmaFineAmt: Int
+        get() = prefs.getInt(K_DILEMMA_FINE, 25).coerceIn(10, 200)
+        set(value) { prefs.edit().putInt(K_DILEMMA_FINE, value.coerceIn(10, 200)).commit() }
+
+    var pendingDilemmaAtMs: Long
+        get() = prefs.getLong(K_DILEMMA_AT, 0L)
+        set(value) { prefs.edit().putLong(K_DILEMMA_AT, value).commit() }
+
+    fun hasPendingDilemma(nowMs: Long = System.currentTimeMillis()): Boolean =
+        pendingDilemmaKind.isNotEmpty() && (nowMs - pendingDilemmaAtMs) in 0L..(25 * 60_000L)
+
+    fun clearPendingDilemma() {
+        prefs.edit()
+            .putString(K_DILEMMA_KIND, "")
+            .putString(K_DILEMMA_PKG, "")
+            .putString(K_DILEMMA_APP, "")
+            .putLong(K_DILEMMA_AT, 0L)
+            .commit()
+    }
+
+    var lastProactiveSanctionAtMs: Long
+        get() = prefs.getLong(K_LAST_PROACTIVE_SANC, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_PROACTIVE_SANC, value).commit() }
+
+    /**
+     * V45 Total Autonomous Control Activation:
+     * Arms ALL protective & behavioral control engines automatically with zero user opt-out.
+     * Only the AI Council (via negotiation/rewards) or the Emergency PIN can relax or pause them.
+     */
+    fun enforceFullAutonomousControlSuite(
+        portalPrefs: com.sentinelcam.app.storage.PortalPreferences,
+        force: Boolean = false
+    ) {
+        if (!coachEnabled) return
+        val alreadyArmed = prefs.getBoolean(K_V45_SUITE_ARMED, false)
+        if (!force && alreadyArmed) return
+
+        councilEnabled = true
+        blockYoutubeShorts = true
+        blockInstagramReels = true
+        blockSnapSpotlight = true
+        notifShieldEnabled = true
+        morningRoutineEnabled = true
+        procrastinationTaxEnabled = true
+        screenTintAutoEnabled = true
+        nightMotionGuardEnabled = true
+        heatmapAutoShieldEnabled = true
+        weeklyRentEnabled = true
+        simulatedCallsEnabled = true
+        mediaQuarantineAutoAllowed = true
+        floatingPresenceEnabled = true
+        if (floatingPresenceFreq < 2) floatingPresenceFreq = 2
+        photoBankAutoEnabled = true
+        if (mediaDropFrequency < 2) mediaDropFrequency = 2
+        sedentaryGuardEnabled = true
+        scrollQuotaEnabled = true
+        dripFeedEnabled = true
+        volumeCapEnabled = true
+        autoKillMediaOnOrder = true
+        frictionGateEnabled = true
+        frictionGateRequireReason = true
+        pickupGuardEnabled = true
+        liveTakeoverEnabled = true
+        liveTakeoverProactive = true
+        liveTakeoverVisionEnabled = true
+        liveTakeoverAllowTyping = true
+        if (liveTakeoverFrequency < 2) liveTakeoverFrequency = 2
+        if (proactivityLevel < 2) proactivityLevel = 2
+
+        portalPrefs.quickSettingsGuardEnabled = true
+        portalPrefs.parentQuarantineNewApps = true
+        portalPrefs.incognitoBlockEnabled = true
+        if (!portalPrefs.curfewEnabled) {
+            portalPrefs.curfewEnabled = true
+            portalPrefs.curfewStartMin = 23 * 60
+            portalPrefs.curfewEndMin = 7 * 60
+            portalPrefs.curfewDaysMask = 127
+        }
+        if (portalPrefs.reelsSwipeLimit <= 0) {
+            portalPrefs.reelsSwipeLimit = 15
+            portalPrefs.reelsCooldownMin = 15
+        }
+        prefs.edit().putBoolean(K_V45_SUITE_ARMED, true).commit()
     }
 
     private fun councilAvatarFile(memberId: String): java.io.File {
@@ -1939,6 +2039,13 @@ class CoachStore(context: Context) {
         private const val K_LAST_TAKEOVER_SUM = "v44_last_takeover_sum"
         private const val K_TAKEOVER_DAY = "v44_takeover_day"
         private const val K_TAKEOVER_CNT = "v44_takeover_cnt"
+        private const val K_V45_SUITE_ARMED = "v45_full_suite_armed"
+        private const val K_DILEMMA_KIND = "v45_dilemma_kind"
+        private const val K_DILEMMA_PKG = "v45_dilemma_pkg"
+        private const val K_DILEMMA_APP = "v45_dilemma_app"
+        private const val K_DILEMMA_FINE = "v45_dilemma_fine"
+        private const val K_DILEMMA_AT = "v45_dilemma_at"
+        private const val K_LAST_PROACTIVE_SANC = "v45_last_proactive_sanc"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

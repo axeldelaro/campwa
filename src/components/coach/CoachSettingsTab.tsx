@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   Cpu,
   Footprints,
-  Ghost,
   Globe,
   Image as ImageIcon,
   KeyRound,
@@ -329,38 +328,14 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
           </div>
         </div>
 
-        {/* Live Proactivity Intensity Switcher */}
-        <div className="mt-3.5 border-t border-slate-100 pt-3 dark:border-white/[0.06]">
-          <p className="mb-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-            Proactivité temps réel
+        {/* Live Proactivity Intensity (Read-Only — Managed by AI Council) */}
+        <div className="mt-3.5 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-white/[0.06]">
+          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Proactivité & sanctions autonomes
           </p>
-          <div className="grid grid-cols-3 gap-1.5">
-            {[
-              { lvl: 1, label: 'Normale' },
-              { lvl: 2, label: 'Très proactive' },
-              { lvl: 3, label: 'Omniprésente' },
-            ].map((opt) => (
-              <button
-                key={opt.lvl}
-                type="button"
-                onClick={() => {
-                  void SentinelNative.updateCoachProactivity({ proactivityLevel: opt.lvl })
-                    .then((next) => {
-                      onStateUpdated(next);
-                      setFeedback({ ok: true, text: `Proactivité réglée sur « ${opt.label} » ✓` });
-                    })
-                    .catch(() => {});
-                }}
-                className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
-                  state.proactivityLevel === opt.lvl
-                    ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            Contrôle Total IA (niv. {state.proactivityLevel}/3)
+          </span>
         </div>
 
         {/* Conversational Voice Style & Personal Directives */}
@@ -738,115 +713,22 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
         )}
       </div>
 
-      {/* V42 Simulated Audio Call Card (#2) */}
+      {/* V42/V45 Simulated Audio Call & Floating Presence (Read-Only AI-Managed) */}
       <div className="sc-card p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <PhoneCall className="h-4 w-4 text-emerald-600" />
             <span className="text-xs font-bold text-slate-900 dark:text-white">
-              Coup de fil de recadrage (Audio IA local)
+              Appels simulés & Présence flottante
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              void SentinelNative.updateCoachV42Settings({
-                simulatedCallsEnabled: !(state.simulatedCallsEnabled ?? true),
-              }).then(onStateUpdated)
-            }
-            className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
-              (state.simulatedCallsEnabled ?? true)
-                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
-            }`}
-          >
-            {(state.simulatedCallsEnabled ?? true) ? 'Activé' : 'OFF'}
-          </button>
+          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+            ACTIF · IA
+          </span>
         </div>
         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-          Sonnerie locale plein écran avec son portrait et sa voix parlée FR (TTS) pour un recadrage direct de 30 s.
+          Le Conseil déclenche librement les coups de fil vocaux de recadrage et les apparitions flottantes selon ton comportement.
         </p>
-        <button
-          type="button"
-          onClick={() => {
-            void SentinelNative.testCoachSimulatedCall()
-              .then(onStateUpdated)
-              .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur appel.' }));
-          }}
-          className="w-full rounded-xl border border-emerald-200 bg-emerald-50 py-2 text-xs font-bold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200"
-        >
-          📞 Tester un appel entrant maintenant
-        </button>
-      </div>
-
-      {/* V41 Floating Presence Mascot ("Petit Diable / Présence Live") */}
-      <div className="sc-card p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Ghost className="h-4 w-4 text-rose-500" />
-            <span className="text-xs font-bold text-slate-900 dark:text-white">
-              Présence flottante (« Petit Diable »)
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void SentinelNative.updateCoachAdvancedControls({
-                floatingPresenceEnabled: !(state.floatingPresenceEnabled ?? true),
-              }).then(onStateUpdated);
-            }}
-            className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
-              (state.floatingPresenceEnabled ?? true)
-                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
-            }`}
-          >
-            {(state.floatingPresenceEnabled ?? true) ? 'Activée' : 'Désactivée'}
-          </button>
-        </div>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-          Apparaît occasionnellement par-dessus tes applis avec son portrait et une remarque live (déplaçable, disparaît toute seule).
-        </p>
-        <div className="grid grid-cols-3 gap-1.5">
-          {[
-            { lvl: 1, label: 'Discrète' },
-            { lvl: 2, label: 'Normale' },
-            { lvl: 3, label: 'Fréquente' },
-          ].map((opt) => (
-            <button
-              key={opt.lvl}
-              type="button"
-              onClick={() => {
-                void SentinelNative.updateCoachAdvancedControls({ floatingPresenceFreq: opt.lvl })
-                  .then((next) => {
-                    onStateUpdated(next);
-                    setFeedback({ ok: true, text: `Présence flottante : ${opt.label} ✓` });
-                  });
-              }}
-              className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
-                (state.floatingPresenceFreq ?? 2) === opt.lvl
-                  ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
-                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            void SentinelNative.testCoachFloatingPresence()
-              .then((next) => {
-                onStateUpdated(next);
-                setFeedback({ ok: true, text: 'Bulle flottante affichée ✓' });
-              })
-              .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur overlay.' }));
-          }}
-          className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-800 dark:border-white/15 dark:bg-white/[0.06] dark:text-white"
-        >
-          Tester l’apparition flottante maintenant
-        </button>
       </div>
 
       {/* V41 Device Wallpaper & Chat Background Theme */}

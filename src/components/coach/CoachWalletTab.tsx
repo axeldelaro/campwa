@@ -139,12 +139,18 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
 
         {state.austerityModeActive && (
           <div className="mt-2.5 rounded-xl bg-amber-500/25 px-3 py-2 text-xs font-semibold text-amber-100">
-            ⚠️ Mode Austérité actif (+35% tarifs · loyer impayé). Valide un défi pour en sortir !
+            ⚠️ Mode Austérité actif (+35% tarifs · loyer/amendes impayés). Valide un défi pour en sortir !
+          </div>
+        )}
+
+        {(state.pendingAdvanceDebt || 0) > 0 && (
+          <div className="mt-2 rounded-xl bg-rose-500/20 px-3 py-1.5 text-[11px] font-semibold text-rose-100">
+            ⚡ Amendes / avances reportées sur prochain salaire : -{state.pendingAdvanceDebt} {cur}
           </div>
         )}
       </div>
 
-      {/* V42 Weekly Monday Rent & Scheduled Time Debts (#19 & #21) */}
+      {/* V42/V45 Weekly Monday Rent & Scheduled Time Debts (Read-Only AI-Managed) */}
       <div className="sc-card p-4 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div>
@@ -155,23 +161,9 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
               {state.weeklyRentAmount || 150} {cur}/sem. · bascule en Mode Austérité si impayé
             </p>
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void runAction(
-                () => SentinelNative.updateCoachV42Settings({ weeklyRentEnabled: !(state.weeklyRentEnabled ?? true) }),
-                'Loyer hebdomadaire mis à jour ✓'
-              )
-            }
-            className={`rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
-              (state.weeklyRentEnabled ?? true)
-                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
-            }`}
-          >
-            {(state.weeklyRentEnabled ?? true) ? 'Actif' : 'OFF'}
-          </button>
+          <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+            ACTIF · IA
+          </span>
         </div>
 
         {(state.timeDebts || []).length > 0 && (

@@ -18,6 +18,7 @@ export interface CoachMessageItem {
   proofStatus?: 'pending' | 'approved' | 'rejected' | null;
   speakerId?: string | null;
   speakerName?: string | null;
+  choices?: string[];
 }
 
 export interface CoachCouncilMemberItem {

@@ -259,14 +259,20 @@ Format JSON additionnel attendu :
 
             if (other != null && isNegotiation) {
                 val intro = if (target.strictness <= 2 && isRespectful) {
-                    "J’ai plaidé ta cause dans notre canal privé, mais on vote à plusieurs ici…"
+                    listOf(
+                        "J’ai essayé d’appuyer ta demande auprès des autres, promis…",
+                        "Moi j’aurais dit oui, j’ai plaidé ta cause, mais je ne décide pas toute seule."
+                    ).random()
                 } else {
-                    "Tu viens me chercher moi en espérant m’attendrir ? Mauvaise pioche, j’ai demandé l’avis des autres."
+                    listOf(
+                        "Tu viens me voir moi en espérant m’attendrir ? Mauvaise pioche, j’ai demandé aux autres.",
+                        "C’est mignon d’essayer de me prendre à part, mais on décide ensemble."
+                    ).random()
                 }
                 outBubbles.add(CouncilMemberBubble(target.id, target.name, intro))
                 val mainText = baseBubbles.joinToString(" ")
                 val secondLine = if (votesForStrict > votesForSoft) {
-                    "Vote tranché ($votesSummary). $mainText"
+                    listOf("Pas question de lâcher aussi vite. $mainText", "On reste carrées. $mainText").random()
                 } else {
                     mainText
                 }
@@ -274,11 +280,17 @@ Format JSON additionnel attendu :
             } else {
                 for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(target.id, target.name, b))
             }
-        } else if (isNegotiation && softAdvocate != null && hardBlocker != null && softAdvocate.id != hardBlocker.id) {
+        } else if (isNegotiation && softAdvocate != null && hardBlocker != null && softAdvocate.id != hardBlocker.id && Random.nextInt(100) < 60) {
             val opener = if (votesForStrict >= votesForSoft) {
-                "On vient d’en délibérer entre nous. ${softAdvocate.name} voulait t’accorder un peu de mou, mais la majorité a voté ferme."
+                listOf(
+                    "${softAdvocate.name} voulait t’accorder un peu de mou, mais on a dit non.",
+                    "On vient d’en parler vite fait… ${softAdvocate.name} te défendait, mais on garde la main."
+                ).random()
             } else {
-                "On en a discuté toutes ensemble : ${hardBlocker.name} n’était pas emballée, mais on te laisse une fenêtre encadrée."
+                listOf(
+                    "${hardBlocker.name} râlait un peu, mais allez on te laisse une porte ouverte.",
+                    "On en a discuté : ${hardBlocker.name} était sceptique, ne me fais pas regretter."
+                ).random()
             }
             outBubbles.add(CouncilMemberBubble(primarySpeaker.id, primarySpeaker.name, opener))
             val follower = if (primarySpeaker.id == hardBlocker.id) softAdvocate else hardBlocker

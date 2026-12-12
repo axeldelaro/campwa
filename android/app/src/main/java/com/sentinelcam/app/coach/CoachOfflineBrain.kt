@@ -21,7 +21,8 @@ data class CoachBrainDecision(
     val bubbles: List<String> = emptyList(),
     val userReaction: String? = null,
     val speakerBubbles: List<CouncilMemberBubble> = emptyList(),
-    val privateDeliberation: CouncilPrivateDeliberation? = null
+    val privateDeliberation: CouncilPrivateDeliberation? = null,
+    val choices: List<String> = emptyList()
 )
 
 /**
@@ -69,12 +70,17 @@ object CoachOfflineBrain {
             "c'est urgent", "c'est pour le travail", "c'est pour le boulot", "juste un message important",
             "je dois verifier un truc vite fait", "juste 2 secondes"
         )
-        val isArguing = matchesAny(
+        val isTradeBargain = matchesAny(
             norm,
-            "abuse", "abuses", "exagere", "exageres", "trop cher", "baisse", "reduis", "moins cher",
-            "t'es dure", "tu es dure", "chiante", "allez stp", "allez s'il te plait", "vas y", "vas-y",
-            "juste 5", "juste 10", "gratuit", "gratis", "fais un effort", "sois sympa", "lache moi",
-            "tu soules", "c'est nul", "pas juste", "injuste"
+            "en echange", "si je fais", "si je bosse", "si je travaille", "si je marche", "contre ",
+            "deal", "compromis", "marche", "je te promets", "bloque plutot", "a la place", "negoci",
+            "juste 5", "juste 10", "moins cher", "baisse", "reduis", "un effort", "moitie prix", "dette"
+        )
+        val isArguing = !isTradeBargain && matchesAny(
+            norm,
+            "abuse", "abuses", "exagere", "exageres", "trop cher",
+            "t'es dure", "tu es dure", "chiante", "gratuit", "gratis", "lache moi",
+            "tu soules", "c'est nul", "pas juste", "injuste", "tg", "ferme la"
         )
         val isBoundaryTest = matchesAny(
             norm,
@@ -120,6 +126,168 @@ object CoachOfflineBrain {
         val requestedMin = extractMinutes(norm)
         val requestedAmount = extractCreditsAmount(norm)
         val mentionedDomain = extractDomain(norm)
+
+        // 0-dilemma. V45 INTERACTIVE DILEMMA / PUNISHMENT / NEGOTIATION CHOICE RESOLUTION!
+        if (store.hasPendingDilemma(now) && norm.length >= 2) {
+            val dKind = store.pendingDilemmaKind
+            val dPkg = store.pendingDilemmaTargetPkg
+            val dApp = store.pendingDilemmaTargetName.ifEmpty { "tes applis" }
+            val dFine = store.pendingDilemmaFineAmt
+
+            if (dKind == "punishment") {
+                val pickFine = matchesAny(norm, "option a", "option 1", "amende", "payer", "je paie", "je paye", "-$dFine")
+                val pickQuar = matchesAny(norm, "option b", "option 2", "quarantaine", "media", "photo")
+                val pickWalkOrFocus = matchesAny(norm, "option c", "option 3", "150 pas", "marche", "rachat", "focus", "defi", "son coupe")
+                if (pickFine || pickQuar || pickWalkOrFocus) {
+                    store.clearPendingDilemma()
+                    return when {
+                        pickFine -> {
+                            actions.put(JSONObject().apply {
+                                put("tool", "manage_wallet")
+                                put("op", "charge_fine")
+                                put("amount", dFine)
+                                put("reason", "Sanction choisie et assumée")
+                            })
+                            CoachBrainDecision(
+                                reply = "D’accord, tu assumes cash. Je te prélève $dFine $cur, on passe à autre chose — mais ne recommence pas.",
+                                moodDelta = -4,
+                                moodReason = "A assumé sa sanction",
+                                memoryNote = "A choisi de payer une amende de $dFine $cur pour assumer un écart.",
+                                actions = actions,
+                                engineSource = "offline",
+                                trustDelta = +3,
+                                bubbles = listOf("Ok, au moins tu assumes.", "Je prélève $dFine $cur. On repart propre."),
+                                userReaction = "✓"
+                            )
+                        }
+                        pickQuar -> {
+                            actions.put(JSONObject().apply {
+                                put("tool", "manage_device_discipline")
+                                put("op", "quarantine_media")
+                                put("count", 2)
+                                put("duration_hours", 12)
+                                put("reason", "Sanction choisie par l’utilisateur")
+                            })
+                            CoachBrainDecision(
+                                reply = "Vendu. Je mets 2 médias récents au coffre pendant 12h. Rien n’est effacé, ils reviennent dès que la peine est purgée.",
+                                moodDelta = -3,
+                                moodReason = "Quarantaine choisie",
+                                memoryNote = null,
+                                actions = actions,
+                                engineSource = "offline",
+                                trustDelta = +2,
+                                bubbles = listOf("C’est noté.", "2 médias mis au coffre pour 12h. Ça t’apprendra à garder le cap."),
+                                userReaction = "😏"
+                            )
+                        }
+                        else -> {
+                            actions.put(JSONObject().apply {
+                                put("tool", "manage_device_discipline")
+                                put("op", "trigger_sedentary_break")
+                                put("steps", 150)
+                            })
+                            actions.put(JSONObject().apply {
+                                put("tool", "manage_device_discipline")
+                                put("op", "set_volume_cap")
+                                put("enabled", true)
+                                put("max_percent", 0)
+                                put("only_distractions", true)
+                            })
+                            CoachBrainDecision(
+                                reply = "J’aime quand tu choisis l’effort. Lève-toi : 150 pas réels et son coupé sur tes distractions jusqu’à ce que ce soit fait.",
+                                moodDelta = -5,
+                                moodReason = "A choisi le rachat actif",
+                                memoryNote = null,
+                                actions = actions,
+                                engineSource = "offline",
+                                trustDelta = +4,
+                                bubbles = listOf("Bon choix.", "Lève-toi pour 150 pas réels, et je te coupe le son en attendant."),
+                                userReaction = "🔥"
+                            )
+                        }
+                    }
+                }
+            } else if (dKind == "negotiation") {
+                val pickPay = matchesAny(norm, "option a", "payer", "plein pot", "je paie", "je paye")
+                val pickDebt = matchesAny(norm, "option b", "dette", "ce soir", "20h", "moitie", "verrou")
+                val pickEffort = matchesAny(norm, "option c", "150 pas", "marche", "focus", "effort", "d'abord", "gratuit")
+                if (pickPay || pickDebt || pickEffort) {
+                    store.clearPendingDilemma()
+                    val pkg = dPkg.ifEmpty { "__global__" }
+                    return when {
+                        pickDebt -> {
+                            val cheap = (store.computePassPrice(15, pkg, now) * 0.55).toInt().coerceAtLeast(10)
+                            actions.put(JSONObject().apply {
+                                put("tool", "manage_wallet")
+                                put("op", "create_pass_quote")
+                                put("pkg", pkg)
+                                put("app_name", dApp)
+                                put("duration_min", 15)
+                                put("price", cheap)
+                                put("quote_mode", "time_debt")
+                                put("debt_lock_min", 120)
+                                put("debt_start_hour", 20)
+                            })
+                            CoachBrainDecision(
+                                reply = "Deal. 15 min sur $dApp à $cheap $cur maintenant, et à 20h00 je verrouille tes distractions pendant 2h. Valide le ticket.",
+                                moodDelta = -2,
+                                moodReason = "Compromis dette de temps",
+                                memoryNote = "A négocié 15 min sur $dApp contre 2h de verrouillage le soir.",
+                                actions = actions,
+                                engineSource = "offline",
+                                trustDelta = +2,
+                                bubbles = listOf("Marché conclu.", "15 min sur $dApp pour $cheap $cur, et 2h de calme forcé à 20h. Clique pour valider."),
+                                userReaction = "😏"
+                            )
+                        }
+                        pickEffort -> {
+                            actions.put(JSONObject().apply {
+                                put("tool", "manage_challenges")
+                                put("op", "activate_challenge")
+                                put("title", "25 min Focus avant $dApp")
+                                put("description", "Tiens 25 min sans distraction : tu gagnes +35 $cur et tu pourras t’ouvrir $dApp proprement.")
+                                put("category", "focus")
+                                put("duration_min", 25)
+                                put("reward_credits", 35)
+                                put("verify_mode", "app_abstinence")
+                            })
+                            CoachBrainDecision(
+                                reply = "Là tu me plais. Chrono lancé pour 25 min propres — à la fin tu encaisses +35 $cur et tu auras gagné ta pause.",
+                                moodDelta = -5,
+                                moodReason = "A choisi de mériter son accès",
+                                memoryNote = null,
+                                actions = actions,
+                                engineSource = "offline",
+                                trustDelta = +5,
+                                bubbles = listOf("Là on parle.", "25 min de focus lancées. Termine ça proprement et on t’ouvre ta pause."),
+                                userReaction = "🔥"
+                            )
+                        }
+                        else -> {
+                            val fullP = store.computePassPrice(15, pkg, now)
+                            actions.put(JSONObject().apply {
+                                put("tool", "manage_wallet")
+                                put("op", "create_pass_quote")
+                                put("pkg", pkg)
+                                put("app_name", dApp)
+                                put("duration_min", 15)
+                                put("price", fullP)
+                            })
+                            CoachBrainDecision(
+                                reply = "Très bien, voilà le pass standard : 15 min sur $dApp pour $fullP $cur. Pas une minute de rab.",
+                                moodDelta = 0,
+                                moodReason = null,
+                                memoryNote = null,
+                                actions = actions,
+                                engineSource = "offline",
+                                bubbles = listOf("Ok, comme tu veux.", "15 min sur $dApp à $fullP $cur. Valide si tu prends."),
+                                userReaction = "✓"
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // 0-pre. EVALUATE PENDING JUSTIFICATION ("Pour faire quoi exactement sur <App> ?")
         if (store.hasPendingJustification(now) && !isBoundaryTest && !isArguing && norm.length >= 2) {
@@ -972,78 +1140,131 @@ object CoachOfflineBrain {
             )
         }
 
-        // 4. ARGUING / HAGGLING / WHINING (authentic dominant pushback + possible mood spike!)
-        if (isArguing && (pendingQuote != null || mentionedApp != null || store.lastDiscussedAppName.isNotEmpty())) {
-            store.consecutivePushbacks += 1
-            moodDelta += if (store.consecutivePushbacks >= 2) 16 else 10
-            moodReason = "Discute les conditions"
-            val targetName = mentionedApp?.appName ?: pendingQuote?.targetName ?: store.lastDiscussedAppName
-            val targetPkg = mentionedApp?.packageName ?: pendingQuote?.targetPkg ?: store.lastDiscussedPkg
+        // 4. V45 REAL HUMAN NEGOTIATION & BARGAINING + PUNISHMENT DILEMMAS!
+        if (isTradeBargain && (pendingQuote != null || mentionedApp != null || store.lastDiscussedAppName.isNotEmpty())) {
+            val targetName = mentionedApp?.appName ?: pendingQuote?.targetName ?: store.lastDiscussedAppName.ifEmpty { "tes applis" }
+            val targetPkg = mentionedApp?.packageName ?: pendingQuote?.targetPkg ?: store.lastDiscussedPkg.ifEmpty { "__global__" }
+            val wantDur = (requestedMin ?: 15).coerceIn(5, 30)
+            val normalPrice = store.computePassPrice(wantDur, targetPkg, now)
+            val debtPrice = (normalPrice * 0.55).toInt().coerceAtLeast(10)
 
-            if (store.consecutivePushbacks >= 2) {
-                if (pendingQuote != null) store.db.updateQuoteStatus(pendingQuote.id, "expired")
-                if (targetPkg.isNotEmpty() && !targetPkg.startsWith("__") && !targetPkg.startsWith("cat:")) {
-                    actions.put(JSONObject().apply {
-                        put("tool", "manage_app_access")
-                        put("op", "lock_app")
-                        put("pkg", targetPkg)
-                        put("duration_min", 90)
-                    })
-                }
-                actions.put(JSONObject().apply {
-                    put("tool", "manage_wallet")
-                    put("op", "freeze_spending")
-                    put("duration_min", 30)
-                })
-                actions.put(JSONObject().apply {
-                    put("tool", "manage_wallet")
-                    put("op", "charge_fine")
-                    put("amount", 15)
-                    put("reason", "Insistance")
-                })
-                val reply = pickUnique(
-                    store,
-                    "pushback_hard",
-                    listOf(
-                        "Ça suffit$uName. Plus tu insistes, moins tu obtiens. Je gèle tes achats 30 minutes et je te retire 15 $cur pour le principe.",
-                        "Tu continues à marchander ? Très bien : offre annulée, $targetName reste fermée et 15 $cur de pénalité. Tu reviendras quand tu seras plus calme.",
-                        "Je ne répète pas deux fois. Achats gelés 30 min. Pose ce téléphone et fais quelque chose de constructif."
-                    )
-                )
-                return CoachBrainDecision(reply, moodDelta, moodReason, "A insisté lors d’une négociation sur $targetName.", actions, "offline")
-            }
+            store.pendingDilemmaKind = "negotiation"
+            store.pendingDilemmaTargetPkg = targetPkg
+            store.pendingDilemmaTargetName = targetName
+            store.pendingDilemmaAtMs = now
 
-            // First pushback: firm warning or smaller/more expensive counter-offer
-            if (requestedMin != null && requestedMin < (pendingQuote?.durationMin ?: 30) && targetPkg.isNotEmpty()) {
-                val p = store.computePassPrice(requestedMin, targetPkg, now)
+            val offersEffort = matchesAny(norm, "en echange", "si je fais", "si je bosse", "si je marche", "sport", "travail", "promets", "bloque plutot")
+            if (offersEffort) {
+                val fairPrice = (normalPrice * 0.72).toInt().coerceAtLeast(10)
                 actions.put(JSONObject().apply {
                     put("tool", "manage_wallet")
                     put("op", "create_pass_quote")
                     put("pkg", targetPkg)
                     put("app_name", targetName)
-                    put("duration_min", requestedMin)
-                    put("price", p)
+                    put("duration_min", wantDur)
+                    put("price", fairPrice)
                 })
                 return CoachBrainDecision(
-                    "Bon. $requestedMin minutes sur $targetName, ça te coûte $p $cur. À prendre ou à laisser, et ne discute plus le prix.",
-                    6,
-                    "A marchandé la durée",
-                    null,
-                    actions,
-                    "offline"
+                    reply = "J’aime bien quand tu proposes un vrai deal au lieu de râler. Je te descends $targetName ($wantDur min) à $fairPrice $cur, ou alors tu prends une des options en dessous.",
+                    moodDelta = -2,
+                    moodReason = "Négociation constructive",
+                    memoryNote = null,
+                    actions = actions,
+                    engineSource = "offline",
+                    trustDelta = +2,
+                    bubbles = listOf(
+                        "J’aime bien quand tu négocies intelligemment.",
+                        "Je baisse $targetName ($wantDur min) à $fairPrice $cur, ou tu choisis un autre deal :"
+                    ),
+                    userReaction = "😏",
+                    choices = listOf(
+                        "⚖️ Dette 2h ce soir ($debtPrice $cur)",
+                        "🎯 25 min Focus d’abord (+35 $cur)",
+                        "💳 Payer $fairPrice $cur maintenant"
+                    )
                 )
             }
 
-            val reply = pickUnique(
-                store,
-                "pushback_soft",
-                listOf(
-                    "Ce n’est pas un marché ici$uName. Le tarif tient compte de ton rythme et de mon humeur du moment. Tu prends ou tu passes ton tour.",
-                    "Si c’est trop cher pour toi, c’est justement le signe que tu n’as pas besoin d’ouvrir $targetName maintenant.",
-                    "Je suis dure ? Non, je fais ce que toi tu n’arrives pas à faire seul. Décide-toi ou gagne des crédits avec un défi."
+            return CoachBrainDecision(
+                reply = "Tu essaies de gratter sur $targetName ? Allez, je te laisse choisir ton deal :",
+                moodDelta = +2,
+                moodReason = "Négociation tarif",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                bubbles = listOf(
+                    "Tu veux négocier $targetName ? Ok, je suis joueuse.",
+                    "Je te pose trois options sur la table, tu prends laquelle ?"
+                ),
+                userReaction = "🤨",
+                choices = listOf(
+                    "💳 Option A · Payer $normalPrice $cur",
+                    "⚖️ Option B · $debtPrice $cur + 2h verrou ce soir",
+                    "🎯 Option C · 25 min Focus d’abord"
                 )
             )
-            return CoachBrainDecision(reply, moodDelta, moodReason, null, actions, "offline")
+        }
+
+        if (isArguing && (pendingQuote != null || mentionedApp != null || store.lastDiscussedAppName.isNotEmpty())) {
+            store.consecutivePushbacks += 1
+            moodDelta += if (store.consecutivePushbacks >= 2) 14 else 8
+            moodReason = "Râle sans proposer de contrepartie"
+            val targetName = mentionedApp?.appName ?: pendingQuote?.targetName ?: store.lastDiscussedAppName
+            val targetPkg = mentionedApp?.packageName ?: pendingQuote?.targetPkg ?: store.lastDiscussedPkg
+            val fineAmt = if (mood == CoachStore.MOOD_INFLEXIBLE) 35 else 25
+
+            if (store.consecutivePushbacks >= 2) {
+                if (pendingQuote != null) store.db.updateQuoteStatus(pendingQuote.id, "expired")
+                store.pendingDilemmaKind = "punishment"
+                store.pendingDilemmaTargetPkg = targetPkg
+                store.pendingDilemmaTargetName = targetName
+                store.pendingDilemmaFineAmt = fineAmt
+                store.pendingDilemmaAtMs = now
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_wallet")
+                    put("op", "charge_fine")
+                    put("amount", 15)
+                    put("reason", "Insistance / mauvais ton")
+                })
+                return CoachBrainDecision(
+                    reply = "Là tu forces vraiment$uName. Déjà -15 $cur pour le ton, et maintenant tu choisis toi-même la suite :",
+                    moodDelta = moodDelta,
+                    moodReason = moodReason,
+                    memoryNote = "A râlé avec insistance sur $targetName.",
+                    actions = actions,
+                    engineSource = "offline",
+                    trustDelta = -5,
+                    bubbles = listOf(
+                        "Là tu tires vraiment sur la corde$uName.",
+                        "Déjà -15 $cur pour le principe. Et pour la suite, c’est toi qui choisis ta punition :"
+                    ),
+                    userReaction = "✋",
+                    choices = listOf(
+                        "⚡ Option A · Amende -$fineAmt $cur",
+                        "📦 Option B · 2 médias en quarantaine 12h",
+                        "🚶 Option C · 150 pas + son coupé"
+                    )
+                )
+            }
+
+            return CoachBrainDecision(
+                reply = "Râler tout seul ça ne fait pas baisser le prix$uName. Propose-moi un vrai échange (du focus, des pas, ou un verrou ce soir) et là je t’écoute.",
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                bubbles = listOf(
+                    "Râler dans le vide ça marche pas avec moi$uName.",
+                    "Propose un vrai deal — un effort, des pas ou un verrou ce soir — et là on discute."
+                ),
+                userReaction = "🤨",
+                choices = listOf(
+                    "⚖️ OK · Dette 2h ce soir",
+                    "🎯 Je fais 25 min Focus d’abord",
+                    "Tant pis je lâche"
+                )
+            )
         }
 
         // 5. WALLET / SAVINGS / ADVANCE / SALARY QUESTIONS
@@ -1435,12 +1656,29 @@ object CoachOfflineBrain {
             val memRecall = CoachVoiceStyleEngine.recallRelevantMemoryHint(store, targetName)
             val memLine = if (memRecall != null && Random.nextInt(100) < 35) " Je n’ai pas oublié ton historique dessus." else ""
             val reply = when (mood) {
-                CoachStore.MOOD_INFLEXIBLE -> "$targetName ? Si tu y tiens vraiment, ce sera $price $cur pour $cappedDur minutes, pas une de plus.$capNote$usageNote$memLine"
-                CoachStore.MOOD_SEVERITE -> "Je veux bien t’ouvrir $targetName pour $cappedDur min, mais ça te coûte $price $cur.$capNote$usageNote$memLine À toi de voir si ça vaut le coup."
-                CoachStore.MOOD_VIGILANTE -> "D’accord pour $cappedDur minutes sur $targetName : c’est $price $cur (il te reste ${store.balance} $cur).$usageNote Tu valides ?"
-                else -> "Je peux t’accorder $cappedDur min sur $targetName pour $price $cur. Clique sur le devis si tu veux l’activer."
+                CoachStore.MOOD_INFLEXIBLE -> "$targetName ? Si tu y tiens vraiment, ce sera $price $cur pour $cappedDur min.$capNote$usageNote$memLine Ou tu proposes un vrai échange."
+                CoachStore.MOOD_SEVERITE -> "Je peux t’ouvrir $targetName $cappedDur min pour $price $cur.$capNote$usageNote$memLine Tu prends ou tu veux négocier autrement ?"
+                CoachStore.MOOD_VIGILANTE -> "Ok pour $cappedDur min sur $targetName : c’est $price $cur (il te reste ${store.balance} $cur).$usageNote On part là-dessus ?"
+                else -> "Allez, $cappedDur min sur $targetName pour $price $cur — ou on fait un deal avec du focus / ce soir si tu veux garder tes sous."
             }
-            return CoachBrainDecision(reply, moodDelta + if (todayUsageMin >= 40) 4 else 0, moodReason, null, actions, "offline")
+            val debtP = (price * 0.55).toInt().coerceAtLeast(10)
+            store.pendingDilemmaKind = "negotiation"
+            store.pendingDilemmaTargetPkg = targetPkg
+            store.pendingDilemmaTargetName = targetName
+            store.pendingDilemmaAtMs = now
+            return CoachBrainDecision(
+                reply = reply,
+                moodDelta = moodDelta + if (todayUsageMin >= 40) 4 else 0,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                choices = listOf(
+                    "⚖️ $debtP $cur + 2h verrou ce soir",
+                    "🎯 25 min Focus d’abord",
+                    "On baisse à 10 min ?"
+                )
+            )
         }
 
         // 9. STATUS / STATS / MOOD / RULES CHECK

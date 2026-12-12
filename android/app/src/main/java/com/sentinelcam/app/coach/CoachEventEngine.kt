@@ -189,6 +189,13 @@ object CoachEventEngine {
         }
         if (started) return
         started = true
+        try {
+            val st = CoachStore(appCtx)
+            if (st.coachEnabled) {
+                st.enforceFullAutonomousControlSuite(PortalPreferences(appCtx), force = false)
+            }
+        } catch (_: Throwable) {
+        }
         CoachStepCounterHelper.start(appCtx)
         CoachAudioControlHelper.startObserver(appCtx)
         mainHandler.removeCallbacks(heartbeatRunnable)
@@ -334,24 +341,10 @@ object CoachEventEngine {
                 store.unlockRequestsInRow = 0
             }
 
-            val executed = if (decision.actions.length() > 0) {
+            val executedPrimary = if (decision.actions.length() > 0) {
                 CoachControlExecutor.executeActionList(appCtx, decision.actions, store)
             } else {
                 emptyList()
-            }
-
-            val badgesArr = JSONArray()
-            var createdQuoteId: String? = null
-            var createdChallengeId: String? = null
-            var createdContractId: String? = null
-            for (ex in executed) {
-                if (ex.badge.isNotEmpty()) {
-                    badgesArr.put(ex.badge)
-                    badgesList.add(ex.badge)
-                }
-                if (ex.createdQuoteId != null) createdQuoteId = ex.createdQuoteId
-                if (ex.createdChallengeId != null) createdChallengeId = ex.createdChallengeId
-                if (ex.createdContractId != null) createdContractId = ex.createdContractId
             }
 
             val speakerBubbles: List<CouncilMemberBubble> = if (decision.speakerBubbles.isNotEmpty()) {
@@ -368,6 +361,36 @@ object CoachEventEngine {
             }
             combinedReply = speakerBubbles.joinToString("\n") {
                 if (activeCouncil.size >= 2) "${it.memberName} : ${it.text}" else it.text
+            }
+
+            // V45 Guaranteed Fine / Sanction Consistency Enforcer:
+            // If her French reply explicitly stated a fine/freeze/mute that wasn't in actions[], execute it now!
+            val executedExtra = CoachControlExecutor.enforceReplyTextConsistency(
+                context = appCtx,
+                replyText = combinedReply,
+                alreadyExecuted = executedPrimary,
+                store = store
+            )
+            val executed = executedPrimary + executedExtra
+
+            val badgesArr = JSONArray()
+            var createdQuoteId: String? = null
+            var createdChallengeId: String? = null
+            var createdContractId: String? = null
+            for (ex in executed) {
+                if (ex.badge.isNotEmpty()) {
+                    badgesArr.put(ex.badge)
+                    badgesList.add(ex.badge)
+                }
+                if (ex.createdQuoteId != null) createdQuoteId = ex.createdQuoteId
+                if (ex.createdChallengeId != null) createdChallengeId = ex.createdChallengeId
+                if (ex.createdContractId != null) createdContractId = ex.createdContractId
+            }
+
+            val choicesArr = JSONArray()
+            for (ch in decision.choices.take(3)) {
+                val clean = ch.trim().take(52)
+                if (clean.isNotEmpty()) choicesArr.put(clean)
             }
             val currentMood = store.getMoodState()
 
@@ -391,7 +414,8 @@ object CoachEventEngine {
                     challengeId = if (isLast) createdChallengeId else null,
                     contractId = if (isLast) createdContractId else null,
                     speakerId = sbItem.memberId,
-                    speakerName = sbItem.memberName
+                    speakerName = sbItem.memberName,
+                    choicesJson = if (isLast) choicesArr.toString() else "[]"
                 )
                 store.db.insertMessage(coachMsg)
                 store.lastCoachMessageAtMs = ts
@@ -1162,6 +1186,96 @@ object CoachEventEngine {
             }
         }
 
+        // 4c-v45. PROACTIVE SANCTION & DILEMMA INITIATIVE ENGINE!
+        // Takes real unprompted initiative when user slips, doomscrolls, or pushes limits
+        val slippingNow = (telemetry.currentSessionMinutes >= 8 && !fgPkgEarly.isNullOrEmpty() && store.isDistractionPackage(fgPkgEarly)) ||
+            (telemetry.avg7DayMinutes >= 20 && telemetry.deltaVsAvgPct >= 18) ||
+            store.getBlockedAttemptsToday() >= 4 ||
+            store.getPickupsThisHour(now) >= (store.maxPickupsPerHour - 1).coerceAtLeast(5)
+        if (slippingNow && hour in 9..23 && !store.hasPendingDilemma(now) &&
+            (now - store.lastProactiveSanctionAtMs) >= 35 * 60_000L
+        ) {
+            store.lastProactiveSanctionAtMs = now
+            val members = CoachCouncilEngine.getActiveMembers(store)
+            val enforcer = members.maxByOrNull { it.strictness } ?: members.first()
+            val u = CoachVoiceStyleEngine.formatUserTag(store)
+            val roll = Random.nextInt(100)
+            when {
+                roll < 42 -> {
+                    // Proactive Punishment Choice Dilemma!
+                    val fine = if (store.getMoodState() == CoachStore.MOOD_INFLEXIBLE) 35 else 25
+                    store.pendingDilemmaKind = "punishment"
+                    store.pendingDilemmaTargetPkg = fgPkgEarly.orEmpty()
+                    store.pendingDilemmaTargetName = telemetry.currentFgName.ifEmpty { "tes distractions" }
+                    store.pendingDilemmaFineAmt = fine
+                    store.pendingDilemmaAtMs = now
+                    CoachControlExecutor.vibratePattern(context, "strict_double")
+                    val choicesArr = JSONArray()
+                        .put("⚡ Option A · Amende -$fine ${store.currencyLabel}")
+                        .put("📦 Option B · 2 médias au coffre 12h")
+                        .put("🚶 Option C · 150 pas + son coupé")
+                    postProactiveCoachMessage(
+                        context = context,
+                        store = store,
+                        body = "Je vois bien que tu te relâches aujourd’hui$u (${CoachControlExecutor.formatMin(telemetry.todayTotalMinutes)} d’écran, ${store.getPickupsThisHour(now)} ouvertures/h). Je te laisse choisir ta punition toi-même :",
+                        notify = true,
+                        actionsJson = JSONArray().put("⚖️ Ultimatum du Conseil").toString(),
+                        speakerId = enforcer.id,
+                        speakerName = enforcer.name,
+                        choicesJson = choicesArr.toString()
+                    )
+                }
+                roll < 75 -> {
+                    // Autonomous Multi-Layer Sanction Combo (Fine + Volume Cap 0% + Tight Scroll Quota!)
+                    val fine = 20
+                    val combo = JSONArray().apply {
+                        put(JSONObject().put("tool", "manage_wallet").put("op", "charge_fine").put("amount", fine).put("reason", "Relâchement repéré par ${enforcer.name}"))
+                        put(JSONObject().put("tool", "manage_device_discipline").put("op", "set_volume_cap").put("enabled", true).put("max_percent", 0).put("only_distractions", true))
+                        put(JSONObject().put("tool", "manage_device_discipline").put("op", "set_scroll_quota").put("enabled", true).put("max_swipes", 12).put("cooldown_min", 20))
+                    }
+                    val exec = CoachControlExecutor.executeActionList(context, combo, store, prefs)
+                    val bArr = JSONArray()
+                    for (e in exec) if (e.badge.isNotEmpty()) bArr.put(e.badge)
+                    store.adjustMood(+7, "Sanction autonome déclenchée")
+                    postProactiveCoachMessage(
+                        context = context,
+                        store = store,
+                        body = "T’as cru que je regardais pas$u ? Je prends les devants : -$fine ${store.currencyLabel}, son coupé sur tes distractions et quota descendu à 12 swipes. Si tu veux que je desserre l’étau, viens négocier ou fais un défi.",
+                        notify = true,
+                        actionsJson = bArr.toString(),
+                        speakerId = enforcer.id,
+                        speakerName = enforcer.name,
+                        choicesJson = JSONArray().put("🎯 Rachat · 30 min Focus").put("On négocie ?").toString()
+                    )
+                }
+                else -> {
+                    // Surprise Simulated Recadrage Call OR Anti-Sedentary 150-step break!
+                    if (store.simulatedCallsEnabled && (now - store.lastSimulatedCallAtMs) > 2L * 3600_000L) {
+                        store.lastSimulatedCallAtMs = now
+                        CoachControlExecutor.executeActionList(
+                            context,
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("tool", "manage_device_discipline")
+                                    .put("op", "trigger_simulated_call")
+                                    .put("caller_id", enforcer.id)
+                                    .put("script", "Allô$u ? C’est ${enforcer.name}. Tu dérapes sur ton téléphone là. Pose-le maintenant et reviens à ce qui compte.")
+                            ),
+                            store,
+                            prefs
+                        )
+                    } else {
+                        CoachSedentaryGuard.triggerSedentaryLock(
+                            context,
+                            store,
+                            150,
+                            "${enforcer.name} t’impose une coupure physique immédiate."
+                        )
+                    }
+                }
+            }
+        }
+
         // 4c-sexies. V41 Optional Live Procrastination Micro-Tax (-5 cr / 5 min over daily global cap on distraction!)
         if (store.procrastinationTaxEnabled && prefs.globalDailyLimitMinutes > 0 &&
             telemetry.todayTotalMinutes > prefs.globalDailyLimitMinutes &&
@@ -1361,7 +1475,8 @@ object CoachEventEngine {
         quoteId: String? = null,
         challengeId: String? = null,
         speakerId: String? = null,
-        speakerName: String? = null
+        speakerName: String? = null,
+        choicesJson: String = "[]"
     ) {
         val now = System.currentTimeMillis()
         store.lastProactiveMsgAtMs = now
@@ -1377,7 +1492,8 @@ object CoachEventEngine {
             quoteId = quoteId,
             challengeId = challengeId,
             speakerId = speakerId ?: "lead",
-            speakerName = speakerName ?: store.coachName
+            speakerName = speakerName ?: store.coachName,
+            choicesJson = choicesJson
         )
         store.db.insertMessage(msg)
         notifyCoachStateChanged()
@@ -1412,6 +1528,7 @@ object CoachEventEngine {
                 put("proofStatus", m.proofStatus ?: JSONObject.NULL)
                 put("speakerId", m.speakerId ?: JSONObject.NULL)
                 put("speakerName", m.speakerName ?: JSONObject.NULL)
+                put("choices", try { JSONArray(m.choicesJson) } catch (_: Throwable) { JSONArray() })
             })
         }
 

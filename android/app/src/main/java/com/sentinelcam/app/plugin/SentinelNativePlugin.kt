@@ -1611,6 +1611,9 @@ class SentinelNativePlugin : Plugin() {
                     )
                 )
 
+                // V45: Automatically arm 100% of autonomous controls with zero user opt-out!
+                store.enforceFullAutonomousControlSuite(prefs, force = true)
+
                 // Start background service & real-time Coach engine
                 CameraForegroundService.startFromUi(context)
                 CameraForegroundService.syncAccessChannels(context)
@@ -1837,14 +1840,17 @@ class SentinelNativePlugin : Plugin() {
                     store.photoBankFolderPath = it.trim()
                     CoachPhotoBankHelper.invalidateCache()
                 }
-                call.getBoolean("autoEnabled")?.let { store.photoBankAutoEnabled = it }
-                call.getBoolean("videosEnabled")?.let { store.photoBankVideosEnabled = it }
-                call.getBoolean("videoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
-                call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
-                val minSec = call.getInt("minSec")?.coerceIn(10, 180)
-                val maxSec = call.getInt("maxSec")?.coerceIn(10, 180)
-                if (minSec != null) store.photoBankMinSec = minSec
-                if (maxSec != null) store.photoBankMaxSec = maxSec.coerceAtLeast(store.photoBankMinSec)
+                // V45: When Coach is active, user cannot disable/weaken media drops — only set the folder path!
+                if (!store.coachEnabled) {
+                    call.getBoolean("autoEnabled")?.let { store.photoBankAutoEnabled = it }
+                    call.getBoolean("videosEnabled")?.let { store.photoBankVideosEnabled = it }
+                    call.getBoolean("videoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
+                    call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
+                    val minSec = call.getInt("minSec")?.coerceIn(10, 180)
+                    val maxSec = call.getInt("maxSec")?.coerceIn(10, 180)
+                    if (minSec != null) store.photoBankMinSec = minSec
+                    if (maxSec != null) store.photoBankMaxSec = maxSec.coerceAtLeast(store.photoBankMinSec)
+                }
                 CoachEventEngine.notifyCoachStateChanged()
                 resolveCoachState(call)
             } catch (t: Throwable) {
@@ -1856,16 +1862,12 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun updateCoachProactivity(call: PluginCall) {
         Thread {
-            try {
-                val store = CoachStore(context)
-                call.getInt("proactivityLevel")?.let { store.proactivityLevel = it.coerceIn(1, 3) }
-                call.getInt("dailyPickupLimit")?.let { store.dailyPickupLimit = it.coerceIn(0, 200) }
-                call.getInt("continuousSessionLimitMin")?.let { store.continuousSessionLimitMin = it.coerceIn(0, 120) }
-                CoachEventEngine.notifyCoachStateChanged()
-                resolveCoachState(call)
-            } catch (t: Throwable) {
-                call.reject(t.message ?: "Mise à jour impossible.")
+            val store = CoachStore(context)
+            if (store.coachEnabled) {
+                call.reject("Contrôle verrouillé par le Conseil. Négocie dans le chat ou utilise ton code PIN d’urgence.")
+                return@Thread
             }
+            resolveCoachState(call)
         }.start()
     }
 
@@ -2115,36 +2117,22 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             try {
                 val store = CoachStore(context)
-                call.getBoolean("photoBankVideosEnabled")?.let { store.photoBankVideosEnabled = it }
-                call.getBoolean("photoBankVideoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
-                call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
-                call.getBoolean("floatingPresenceEnabled")?.let { store.floatingPresenceEnabled = it }
-                call.getInt("floatingPresenceFreq")?.let { store.floatingPresenceFreq = it.coerceIn(1, 3) }
-                call.getBoolean("blockYoutubeShorts")?.let { store.blockYoutubeShorts = it }
-                call.getBoolean("blockInstagramReels")?.let { store.blockInstagramReels = it }
-                call.getBoolean("blockSnapSpotlight")?.let { store.blockSnapSpotlight = it }
-                call.getArray("coachBlockedKeywords")?.let { arr ->
-                    val list = ArrayList<String>()
-                    for (i in 0 until arr.length()) {
-                        val s = arr.optString(i, "").trim()
-                        if (s.length >= 3) list.add(s)
-                    }
-                    store.setCoachBlockedKeywords(list)
-                }
-                call.getBoolean("notifShieldEnabled")?.let { store.notifShieldEnabled = it }
-                call.getString("wallpaperAutoMode")?.let {
-                    if (it in setOf("off", "daily", "mood")) store.wallpaperAutoMode = it
-                }
-                call.getString("wallpaperTarget")?.let {
-                    if (it in setOf("both", "home", "lock")) store.wallpaperTarget = it
+                // V45 Total Control Lockdown: only cosmetic chatTheme is user-editable while Coach is active!
+                val onlyCosmetic = call.getString("chatTheme") != null &&
+                    call.getBoolean("blockYoutubeShorts") == null &&
+                    call.getBoolean("blockInstagramReels") == null &&
+                    call.getBoolean("blockSnapSpotlight") == null &&
+                    call.getBoolean("notifShieldEnabled") == null &&
+                    call.getBoolean("floatingPresenceEnabled") == null &&
+                    call.getBoolean("morningRoutineEnabled") == null &&
+                    call.getBoolean("procrastinationTaxEnabled") == null
+                if (store.coachEnabled && !onlyCosmetic) {
+                    call.reject("Tous les contrôles sont gérés exclusivement par le Conseil. Négocie dans le chat ou utilise le PIN d’urgence.")
+                    return@Thread
                 }
                 call.getString("chatTheme")?.let {
                     if (it in setOf("clean", "obsidian", "portrait_blur", "folder_blur", "velvet")) store.chatTheme = it
                 }
-                call.getInt("dailyStepGoal")?.let { store.dailyStepGoal = it.coerceIn(1000, 30_000) }
-                call.getBoolean("morningRoutineEnabled")?.let { store.morningRoutineEnabled = it }
-                call.getBoolean("procrastinationTaxEnabled")?.let { store.procrastinationTaxEnabled = it }
-
                 CoachEventEngine.notifyCoachStateChanged()
                 resolveCoachState(call)
             } catch (t: Throwable) {
@@ -2374,6 +2362,7 @@ class SentinelNativePlugin : Plugin() {
                 val store = CoachStore(context)
                 val now = System.currentTimeMillis()
                 store.resumeFromEmergencyPause(now)
+                store.enforceFullAutonomousControlSuite(prefs, force = true)
 
                 prefs.parentManaged = true
                 prefs.onboardingCompleted = true
@@ -2586,8 +2575,9 @@ class SentinelNativePlugin : Plugin() {
         val pin = call.getString("pin", "")?.trim().orEmpty()
         Thread {
             val store = CoachStore(context)
-            if (prefs.hasAdminPin() && pin.isNotEmpty() && !prefs.verifyAdminPin(pin)) {
-                call.reject("Code PIN incorrect.")
+            // V45: While Coach is active, user CANNOT manually release quarantined media without valid Emergency PIN!
+            if (store.coachEnabled && (!prefs.hasAdminPin() || pin.isEmpty() || !prefs.verifyAdminPin(pin))) {
+                call.reject("Seul le Conseil peut restituer ces médias avant échéance (ou le code PIN d’urgence).")
                 return@Thread
             }
             com.sentinelcam.app.coach.CoachMediaQuarantineHelper.releaseAllNow(context, store)
@@ -2599,62 +2589,12 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun updateCoachV42Settings(call: PluginCall) {
         Thread {
-            try {
-                val store = CoachStore(context)
-                val now = System.currentTimeMillis()
-                call.getBoolean("councilEnabled")?.let { store.councilEnabled = it }
-                call.getString("screenTintMode")?.let {
-                    if (it in setOf("off", "dim_gray", "amber_night")) {
-                        store.screenTintMode = it
-                        com.sentinelcam.app.coach.CoachScreenTintOverlay.syncMode(context, it)
-                    }
-                }
-                call.getBoolean("screenTintAutoEnabled")?.let { store.screenTintAutoEnabled = it }
-                call.getBoolean("nightMotionGuardEnabled")?.let {
-                    store.nightMotionGuardEnabled = it
-                    com.sentinelcam.app.coach.CoachNightMotionGuard.syncWithCurfewState(context, store, prefs, now)
-                }
-                call.getBoolean("heatmapAutoShieldEnabled")?.let { store.heatmapAutoShieldEnabled = it }
-                call.getBoolean("weeklyRentEnabled")?.let { store.weeklyRentEnabled = it }
-                call.getInt("weeklyRentAmount")?.let { store.weeklyRentAmount = it }
-                call.getBoolean("simulatedCallsEnabled")?.let { store.simulatedCallsEnabled = it }
-                call.getBoolean("mediaQuarantineAutoAllowed")?.let { store.mediaQuarantineAutoAllowed = it }
-                call.getBoolean("quickSettingsGuardEnabled")?.let { prefs.quickSettingsGuardEnabled = it }
-                call.getBoolean("quarantineNewApps")?.let { prefs.parentQuarantineNewApps = it }
-                call.getBoolean("incognitoBlockEnabled")?.let { prefs.incognitoBlockEnabled = it }
-
-                // Restored quick discipline mode triggers (Exam Whitelist / ReadOnly Screen Freeze / Nuclear Detox)
-                call.getInt("startExamModeMin")?.let { min ->
-                    if (min > 0) {
-                        prefs.schoolModeUntilMs = now + min.coerceIn(15, 240) * 60_000L
-                    } else {
-                        prefs.schoolModeUntilMs = 0L
-                    }
-                    CameraForegroundService.syncAccessChannels(context)
-                }
-                call.getInt("freezeScreenSec")?.let { sec ->
-                    val until = if (sec > 0) now + sec.coerceIn(10, 120) * 1_000L else 0L
-                    prefs.readOnlyUntilMs = until
-                    com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(context, until)
-                }
-                call.getInt("startNuclearDetoxHours")?.let { hrs ->
-                    val until = if (hrs > 0) now + hrs.coerceIn(1, 12) * 3_600_000L else 0L
-                    scStore.nuclearDetoxUntilMs = until
-                    if (until > 0L) {
-                        store.spendingFreezeUntilMs = maxOf(store.spendingFreezeUntilMs, until)
-                        for (p in store.getManagedDistractionPackages()) {
-                            val label = ScreenTimeHelper.resolveAppName(context.packageManager, p)
-                            prefs.setAppLockRule(p, label, until)
-                        }
-                    }
-                    CameraForegroundService.syncAccessChannels(context)
-                }
-
-                CoachEventEngine.notifyCoachStateChanged()
-                resolveCoachState(call)
-            } catch (t: Throwable) {
-                call.reject(t.message ?: "Mise à jour impossible.")
+            val store = CoachStore(context)
+            if (store.coachEnabled) {
+                call.reject("Contrôle verrouillé par le Conseil. Négocie dans le chat ou utilise ton code PIN d’urgence.")
+                return@Thread
             }
+            resolveCoachState(call)
         }.start()
     }
 
@@ -2663,113 +2603,12 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun updateCoachV43Controls(call: PluginCall) {
         Thread {
-            try {
-                val store = CoachStore(context)
-                val now = System.currentTimeMillis()
-                var needSync = false
-
-                // #3 Anti-Sedentary Guard
-                call.getBoolean("sedentaryGuardEnabled")?.let {
-                    store.sedentaryGuardEnabled = it
-                    if (!it) store.clearSedentaryLock()
-                    needSync = true
-                }
-                call.getInt("sedentaryScreenMin")?.let { store.sedentaryScreenMin = it }
-                call.getInt("sedentaryRequiredSteps")?.let { store.sedentaryRequiredSteps = it }
-                call.getInt("triggerSedentaryBreakSteps")?.let { steps ->
-                    if (steps > 0) {
-                        com.sentinelcam.app.coach.CoachSedentaryGuard.triggerSedentaryLock(
-                            context,
-                            store,
-                            steps,
-                            "Pause mouvement déclenchée manuellement."
-                        )
-                        needSync = true
-                    }
-                }
-                if (call.getBoolean("clearSedentaryLockNow") == true) {
-                    store.clearSedentaryLock()
-                    needSync = true
-                }
-
-                // #7 Universal Feed Scroll / Swipe Quota
-                call.getBoolean("scrollQuotaEnabled")?.let {
-                    store.scrollQuotaEnabled = it
-                    if (!it) {
-                        store.clearAllScrollCooldowns()
-                        com.sentinelcam.app.coach.CoachScrollQuotaEngine.resetAllSessions()
-                    }
-                    needSync = true
-                }
-                call.getInt("scrollQuotaLimit")?.let { store.scrollQuotaLimit = it }
-                call.getInt("scrollQuotaCooldownMin")?.let { store.scrollQuotaCooldownMin = it }
-
-                // #12 Drip-Feed Mode ("Compte-gouttes")
-                call.getBoolean("dripFeedEnabled")?.let {
-                    store.dripFeedEnabled = it
-                    if (it) {
-                        store.dripWindowStartMs = now
-                        store.dripUsedSecInWindow = 0
-                    }
-                    needSync = true
-                }
-                call.getInt("dripSliceMin")?.let { store.dripSliceMin = it; needSync = true }
-                call.getInt("dripIntervalMin")?.let { store.dripIntervalMin = it; needSync = true }
-
-                // #14 Persistent Audio Volume Cap & #15 Auto Kill Media
-                call.getBoolean("volumeCapEnabled")?.let {
-                    store.volumeCapEnabled = it
-                    if (it) {
-                        com.sentinelcam.app.coach.CoachAudioControlHelper.startObserver(context)
-                        com.sentinelcam.app.coach.CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store)
-                    }
-                    needSync = true
-                }
-                call.getInt("volumeCapPct")?.let {
-                    store.volumeCapPct = it
-                    if (store.volumeCapEnabled) {
-                        com.sentinelcam.app.coach.CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store)
-                    }
-                }
-                call.getBoolean("volumeCapOnlyDistractions")?.let {
-                    store.volumeCapOnlyDistractions = it
-                    if (store.volumeCapEnabled) {
-                        com.sentinelcam.app.coach.CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store)
-                    }
-                }
-                call.getBoolean("autoKillMediaOnOrder")?.let { store.autoKillMediaOnOrder = it }
-
-                // #17 Mindful Friction Gate (10-30s)
-                call.getBoolean("frictionGateEnabled")?.let {
-                    store.frictionGateEnabled = it
-                    if (!it) com.sentinelcam.app.coach.CoachFrictionGateActivity.clearAllGrace()
-                    needSync = true
-                }
-                call.getInt("frictionGateSec")?.let { store.frictionGateSec = it }
-                call.getBoolean("frictionGateRequireReason")?.let { store.frictionGateRequireReason = it }
-
-                // #18 Hourly & Daily Pickup Quota + Automatic Cooldown
-                call.getBoolean("pickupGuardEnabled")?.let {
-                    store.pickupGuardEnabled = it
-                    if (!it) store.pickupCooldownUntilMs = 0L
-                    needSync = true
-                }
-                call.getInt("maxPickupsPerHour")?.let { store.maxPickupsPerHour = it }
-                call.getInt("dailyPickupLimit")?.let { store.dailyPickupLimit = it }
-                call.getInt("pickupCooldownMin")?.let { store.pickupCooldownMin = it }
-                if (call.getBoolean("clearPickupCooldownNow") == true) {
-                    store.pickupCooldownUntilMs = 0L
-                    needSync = true
-                }
-
-                if (needSync) {
-                    CameraForegroundService.syncAccessChannels(context)
-                }
-                CoachEventEngine.notifyCoachStateChanged()
-                resolveCoachState(call)
-            } catch (t: Throwable) {
-                call.reject(t.message ?: "Mise à jour des contrôles v43 impossible.")
+            val store = CoachStore(context)
+            if (store.coachEnabled) {
+                call.reject("Contrôle verrouillé par le Conseil. Négocie dans le chat ou utilise ton code PIN d’urgence.")
+                return@Thread
             }
+            resolveCoachState(call)
         }.start()
     }
 
@@ -2791,22 +2630,12 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun updateCoachLiveTakeoverSettings(call: PluginCall) {
         Thread {
-            try {
-                val store = CoachStore(context)
-                call.getBoolean("liveTakeoverEnabled")?.let {
-                    store.liveTakeoverEnabled = it
-                    if (!it) com.sentinelcam.app.coach.CoachLiveTakeoverAgent.abortNow("disabled")
-                }
-                call.getBoolean("liveTakeoverProactive")?.let { store.liveTakeoverProactive = it }
-                call.getInt("liveTakeoverFrequency")?.let { store.liveTakeoverFrequency = it.coerceIn(1, 3) }
-                call.getBoolean("liveTakeoverVisionEnabled")?.let { store.liveTakeoverVisionEnabled = it }
-                call.getBoolean("liveTakeoverAllowTyping")?.let { store.liveTakeoverAllowTyping = it }
-                call.getBoolean("liveTakeoverVoiceEnabled")?.let { store.liveTakeoverVoiceEnabled = it }
-                CoachEventEngine.notifyCoachStateChanged()
-                resolveCoachState(call)
-            } catch (t: Throwable) {
-                call.reject(t.message ?: "Mise à jour Prise en main Live impossible.")
+            val store = CoachStore(context)
+            if (store.coachEnabled) {
+                call.reject("Contrôle verrouillé par le Conseil. Négocie dans le chat ou utilise ton code PIN d’urgence.")
+                return@Thread
             }
+            resolveCoachState(call)
         }.start()
     }
 
