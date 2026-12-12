@@ -405,6 +405,10 @@ class CoachSimulatedCallActivity : AppCompatActivity() {
             callerRole: String,
             script: String
         ): Boolean {
+            // V47: Prefer OEM-proof full-screen Overlay so calls NEVER fail silently from background on Xiaomi/Android 15!
+            if (CoachSimulatedCallOverlay.canShow(context)) {
+                return CoachSimulatedCallOverlay.show(context, callerId, callerName, callerRole, script)
+            }
             return try {
                 val intent = Intent(context.applicationContext, CoachSimulatedCallActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)

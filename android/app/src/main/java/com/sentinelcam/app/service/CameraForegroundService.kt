@@ -214,6 +214,7 @@ class CameraForegroundService : Service() {
 
         PortalWatchdogJobService.scheduleWatchdog(this)
         KeepAliveReceiver.scheduleNextPulse(this)
+        try { CoachEventEngine.start(applicationContext) } catch (_: Throwable) {}
 
         when (intent?.action) {
             ACTION_NUDGE_NETWORK -> {
@@ -256,7 +257,8 @@ class CameraForegroundService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         try {
-            if (prefs.onboardingCompleted && !prefs.userManuallyStopped) {
+            val coachOn = try { CoachStore(applicationContext).coachEnabled } catch (_: Throwable) { false }
+            if ((prefs.onboardingCompleted || coachOn) && !prefs.userManuallyStopped) {
                 KeepAliveReceiver.scheduleImmediateRevive(applicationContext, 2_000L)
                 KeepAliveReceiver.scheduleNextPulse(applicationContext)
                 PortalWatchdogJobService.scheduleImmediateRevive(applicationContext)
@@ -273,7 +275,8 @@ class CameraForegroundService : Service() {
         instance = null
         FlashOverlayManager.dismissNow()
         val shouldRevive = try {
-            prefs.onboardingCompleted && !prefs.userManuallyStopped
+            val coachOn = try { CoachStore(applicationContext).coachEnabled } catch (_: Throwable) { false }
+            (prefs.onboardingCompleted || coachOn) && !prefs.userManuallyStopped
         } catch (_: Throwable) {
             false
         }

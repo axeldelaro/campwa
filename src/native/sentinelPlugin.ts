@@ -198,6 +198,7 @@ export interface SentinelNativePluginContract {
   deleteCouncilMember(options: { id: string }): Promise<CoachState>;
   updateCouncilMemberAvatar(options: { memberId: string; dataUrl: string }): Promise<CoachState>;
   testCoachSimulatedCall(options?: { callerId?: string }): Promise<CoachState>;
+  testCoachScreenFreeze(options?: { durationSec?: number }): Promise<CoachState>;
   quarantineCoachMediaNow(options?: { count?: number; durationHours?: number }): Promise<CoachState>;
   releaseCoachQuarantinedMedia(options?: { pin?: string }): Promise<CoachState>;
   updateCoachV42Settings(options: {

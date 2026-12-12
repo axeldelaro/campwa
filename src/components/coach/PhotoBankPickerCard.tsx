@@ -38,6 +38,7 @@ interface PhotoBankPickerCardProps {
   onTestNow?: () => void;
   onTestVideoNow?: () => void;
   testing?: boolean;
+  lockAutoToggle?: boolean;
 }
 
 function fmtSecLabel(s: number): string {
@@ -65,6 +66,7 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
   onTestNow,
   onTestVideoNow,
   testing = false,
+  lockAutoToggle = false,
 }) => {
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -172,7 +174,16 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
               type="button"
               onClick={() => {
                 setLocalCount(0);
-                onChange({ folderPath: '', autoEnabled, minSec, maxSec });
+                setLocalVideoCount(0);
+                onChange({
+                  folderPath: '',
+                  autoEnabled,
+                  minSec,
+                  maxSec,
+                  videosEnabled,
+                  videoAudioEnabled,
+                  mediaDropFrequency,
+                });
               }}
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-500 dark:border-white/10 dark:text-slate-400"
               title="Retirer le dossier"
@@ -202,6 +213,9 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
                   autoEnabled,
                   minSec: nextMin,
                   maxSec: Math.max(nextMin, maxSec),
+                  videosEnabled,
+                  videoAudioEnabled,
+                  mediaDropFrequency,
                 });
               }}
               className="w-full accent-slate-900 dark:accent-blue-500"
@@ -225,6 +239,9 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
                   autoEnabled,
                   minSec: Math.min(minSec, nextMax),
                   maxSec: nextMax,
+                  videosEnabled,
+                  videoAudioEnabled,
+                  mediaDropFrequency,
                 });
               }}
               className="w-full accent-slate-900 dark:accent-blue-500"
@@ -234,10 +251,15 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
 
         <div className="space-y-2 pt-1">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+            <label
+              className={`inline-flex items-center gap-2 text-xs ${
+                lockAutoToggle ? 'text-slate-400 dark:text-slate-500' : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
               <input
                 type="checkbox"
-                checked={autoEnabled}
+                checked={lockAutoToggle ? true : autoEnabled}
+                disabled={lockAutoToggle}
                 onChange={(e) =>
                   onChange({
                     folderPath,
@@ -249,9 +271,9 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
                     mediaDropFrequency,
                   })
                 }
-                className="rounded"
+                className="rounded disabled:opacity-60"
               />
-              <span>Auto</span>
+              <span>{lockAutoToggle ? 'Auto (IA)' : 'Auto'}</span>
             </label>
             <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
               <input

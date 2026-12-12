@@ -604,8 +604,9 @@ Réponds UNIQUEMENT en JSON strict :
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("temperature", 0.45)
-                    put("maxOutputTokens", 340)
+                    put("maxOutputTokens", 1024)
                     put("responseMimeType", "application/json")
+                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                 })
             }
 
@@ -625,14 +626,20 @@ Réponds UNIQUEMENT en JSON strict :
                     return null
                 }
                 val raw = resp.body?.string().orEmpty()
-                val textOut = JSONObject(raw)
+                val partsArr = JSONObject(raw)
                     .optJSONArray("candidates")
                     ?.optJSONObject(0)
                     ?.optJSONObject("content")
                     ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text", "")
-                    .orEmpty()
+                val sbOut = StringBuilder()
+                if (partsArr != null) {
+                    for (i in 0 until partsArr.length()) {
+                        val p = partsArr.optJSONObject(i) ?: continue
+                        if (p.optBoolean("thought", false)) continue
+                        sbOut.append(p.optString("text", ""))
+                    }
+                }
+                val textOut = sbOut.toString()
                     .trim()
                     .removePrefix("```json")
                     .removePrefix("```")

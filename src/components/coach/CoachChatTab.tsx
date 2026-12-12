@@ -254,11 +254,11 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
     return null;
   }, [messages]);
   const quickChips = [
-    'Contrat Mode Moine',
-    'Dette de temps',
-    'Vidéo + ordre',
+    'Gèle mon écran 25s',
+    'Envoie une photo',
+    'Envoie une vidéo',
     'Appelle-moi',
-    'Bilan hebdo',
+    'Prends la main Live',
     'Quitte ou double',
   ];
 
@@ -498,17 +498,24 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
                 </div>
               </div>
 
-              {/* Subtle Executed Control Action Pills */}
+              {/* Subtle Executed Control Action Pills (Highlight ⚠️ failures clearly!) */}
               {!isUser && badges.length > 0 && (
                 <div className="mt-1.5 ml-10 flex max-w-[82%] flex-wrap gap-1">
-                  {badges.map((b, idx) => (
-                    <span
-                      key={`${msg.id}-b-${idx}`}
-                      className="rounded-full border border-slate-200/90 bg-slate-100/90 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
-                    >
-                      {b}
-                    </span>
-                  ))}
+                  {badges.map((b, idx) => {
+                    const isWarn = b.trim().startsWith('⚠️');
+                    return (
+                      <span
+                        key={`${msg.id}-b-${idx}`}
+                        className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${
+                          isWarn
+                            ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200'
+                            : 'border-slate-200/90 bg-slate-100/90 text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300'
+                        }`}
+                      >
+                        {b}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
 

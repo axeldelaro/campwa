@@ -31,9 +31,9 @@ object CoachLlmClient {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(16, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .build()
     }
 
@@ -56,6 +56,7 @@ object CoachLlmClient {
         val activeMembers = CoachCouncilEngine.getActiveMembers(store)
         if (providerPref == "offline") {
             store.lastEngineUsed = "offline"
+            store.lastLlmStatus = "Mode hors-ligne forcé"
             return if (isProactiveTrigger) {
                 CoachBrainDecision(
                     reply = CoachOfflineBrain.generateProactiveEventMessage(store, "generic", "", proactiveEventDescription),
@@ -73,6 +74,7 @@ object CoachLlmClient {
 
         val systemPrompt = buildSystemPrompt(context, store, prefs, scStore, userText, activeMembers)
         val historyMessages = buildConversationTranscript(store, userText, isProactiveTrigger, proactiveEventDescription)
+        val diagNotes = ArrayList<String>()
 
         // 1. Try Google Gemini 2.5 Flash -> Gemini 2.5 Flash-Lite
         val gemKey = store.geminiApiKey
@@ -83,12 +85,17 @@ object CoachLlmClient {
                     res.decision != null -> {
                         store.incrementApiCallsToday()
                         store.lastEngineUsed = "gemini-2.5-flash"
+                        store.lastLlmStatus = "OK · Gemini 2.5 Flash (${res.decision.actions.length()} action(s))"
                         return res.decision
                     }
                     res.httpCode == 429 || res.httpCode == 403 -> {
                         store.geminiCooldownUntilMs = now + 15 * 60_000L
+                        diagNotes.add("Gemini Flash HTTP ${res.httpCode}")
                     }
+                    else -> diagNotes.add("Gemini Flash: ${res.errorNote ?: "HTTP ${res.httpCode}"}")
                 }
+            } else {
+                diagNotes.add("Gemini Flash en cooldown")
             }
             if (store.geminiLiteCooldownUntilMs <= now) {
                 val resLite = callGemini(gemKey, "gemini-2.5-flash-lite", systemPrompt, historyMessages, activeMembers, store)
@@ -96,11 +103,14 @@ object CoachLlmClient {
                     resLite.decision != null -> {
                         store.incrementApiCallsToday()
                         store.lastEngineUsed = "gemini-2.5-flash-lite"
+                        store.lastLlmStatus = "OK · Gemini Flash-Lite (${resLite.decision.actions.length()} action(s))"
                         return resLite.decision
                     }
                     resLite.httpCode == 429 || resLite.httpCode == 403 -> {
                         store.geminiLiteCooldownUntilMs = now + 15 * 60_000L
+                        diagNotes.add("Gemini Lite HTTP ${resLite.httpCode}")
                     }
+                    else -> diagNotes.add("Gemini Lite: ${resLite.errorNote ?: "HTTP ${resLite.httpCode}"}")
                 }
             }
         }
@@ -114,17 +124,27 @@ object CoachLlmClient {
                     resGroq.decision != null -> {
                         store.incrementApiCallsToday()
                         store.lastEngineUsed = "groq-llama-70b"
+                        store.lastLlmStatus = "OK · Groq Llama 70B (${resGroq.decision.actions.length()} action(s))"
                         return resGroq.decision
                     }
                     resGroq.httpCode == 429 -> {
                         store.groqCooldownUntilMs = now + 15 * 60_000L
+                        diagNotes.add("Groq HTTP 429")
                     }
+                    else -> diagNotes.add("Groq: ${resGroq.errorNote ?: "HTTP ${resGroq.httpCode}"}")
                 }
+            } else {
+                diagNotes.add("Groq en cooldown")
             }
         }
 
         // 3. Seamless high-performance offline fallback (with full Council private voting!)
         store.lastEngineUsed = "offline"
+        store.lastLlmStatus = if (gemKey.isEmpty() && groqKey.isEmpty()) {
+            "Aucune clé API configurée → Hors-ligne actif"
+        } else {
+            "Hors-ligne (${diagNotes.joinToString(" · ").ifEmpty { "réseau indisponible" }})"
+        }
         return if (isProactiveTrigger) {
             CoachBrainDecision(
                 reply = CoachOfflineBrain.generateProactiveEventMessage(store, "generic", "", proactiveEventDescription),
@@ -189,8 +209,26 @@ object CoachLlmClient {
 
     private data class ProviderResult(
         val decision: CoachBrainDecision?,
-        val httpCode: Int
+        val httpCode: Int,
+        val errorNote: String? = null
     )
+
+    private fun extractGeminiText(root: JSONObject): String {
+        val parts = root.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            // Skip internal thinking parts emitted by Gemini 2.5 reasoning models!
+            if (p.optBoolean("thought", false)) continue
+            val t = p.optString("text", "")
+            if (t.isNotEmpty()) sb.append(t)
+        }
+        return sb.toString()
+    }
 
     private fun callGemini(
         apiKey: String,
@@ -214,9 +252,11 @@ object CoachLlmClient {
                 })
                 put("contents", contents)
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.88)
-                    put("maxOutputTokens", 860)
+                    put("temperature", 0.82)
+                    put("maxOutputTokens", 2048)
                     put("responseMimeType", "application/json")
+                    // V47 CRITICAL FIX: Disable hidden thinking budget so Gemini 2.5 NEVER truncates JSON actions!
+                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                 })
             }
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
@@ -227,20 +267,19 @@ object CoachLlmClient {
 
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return ProviderResult(null, resp.code)
+                if (!resp.isSuccessful) {
+                    val apiErr = try {
+                        JSONObject(raw).optJSONObject("error")?.optString("message", "")?.take(60)
+                    } catch (_: Throwable) { null }
+                    return ProviderResult(null, resp.code, apiErr ?: "HTTP ${resp.code}")
+                }
                 val root = JSONObject(raw)
-                val textOut = root.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text", "")
-                    .orEmpty()
+                val textOut = extractGeminiText(root)
                 val parsed = parseStructuredDecision(textOut, model, activeMembers, store)
-                ProviderResult(parsed, resp.code)
+                ProviderResult(parsed, resp.code, if (parsed == null) "JSON incomplet" else null)
             }
-        } catch (_: Throwable) {
-            ProviderResult(null, 0)
+        } catch (t: Throwable) {
+            ProviderResult(null, 0, t.javaClass.simpleName)
         }
     }
 
@@ -259,8 +298,8 @@ object CoachLlmClient {
             }
             val payload = JSONObject().apply {
                 put("model", "llama-3.3-70b-versatile")
-                put("temperature", 0.86)
-                put("max_tokens", 860)
+                put("temperature", 0.80)
+                put("max_tokens", 1500)
                 put("response_format", JSONObject().put("type", "json_object"))
                 put("messages", arr)
             }
@@ -272,7 +311,7 @@ object CoachLlmClient {
 
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return ProviderResult(null, resp.code)
+                if (!resp.isSuccessful) return ProviderResult(null, resp.code, "HTTP ${resp.code}")
                 val root = JSONObject(raw)
                 val textOut = root.optJSONArray("choices")
                     ?.optJSONObject(0)
@@ -280,10 +319,10 @@ object CoachLlmClient {
                     ?.optString("content", "")
                     .orEmpty()
                 val parsed = parseStructuredDecision(textOut, "groq-llama-70b", activeMembers, store)
-                ProviderResult(parsed, resp.code)
+                ProviderResult(parsed, resp.code, if (parsed == null) "JSON incomplet" else null)
             }
-        } catch (_: Throwable) {
-            ProviderResult(null, 0)
+        } catch (t: Throwable) {
+            ProviderResult(null, 0, t.javaClass.simpleName)
         }
     }
 
@@ -391,7 +430,19 @@ object CoachLlmClient {
             val reason = obj.optString("mood_reason", "").trim().takeIf { it.isNotEmpty() }
             val mem = obj.optString("memory_note", "").trim().takeIf { it.length >= 6 }
             val reactRaw = obj.optString("react_to_user", "").trim().take(4).takeIf { it.isNotEmpty() }
-            val actions = obj.optJSONArray("actions") ?: JSONArray()
+            // Tolerate actions under "actions", "tool_calls", "commands", or a single JSONObject!
+            val actions = JSONArray()
+            for (key in listOf("actions", "tool_calls", "commands")) {
+                val arr = obj.optJSONArray(key)
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { actions.put(it) }
+                    }
+                } else {
+                    obj.optJSONObject(key)?.let { actions.put(it) }
+                }
+            }
+            obj.optJSONObject("action")?.let { actions.put(it) }
             val choicesList = ArrayList<String>()
             obj.optJSONArray("choices")?.let { cArr ->
                 for (i in 0 until minOf(cArr.length(), 3)) {
@@ -606,8 +657,11 @@ FORMAT DE RÉPONSE STRICTEMENT JSON (aucun texte hors JSON) :
   "mood_reason": "",
   "memory_note": "",
   "choices": ["Option cliquable courte 1 (optionnel)", "Option 2"],
-  "actions": []
+  "actions": [
+    {"tool": "manage_schedules_and_modes", "op": "freeze_screen_readonly", "seconds": 25}
+  ]
 }
+IMPORTANT : Dans "actions", mets TOUJOURS des objets JSON plats avec "tool", "op" et les paramètres directement au même niveau (ex: {"tool":"manage_app_access","op":"unlock_app","pkg":"TikTok"} ou {"tool":"manage_nudges_and_presence","op":"trigger_photo_order","duration_sec":25}). Si aucune action n'est nécessaire, mets "actions": [].
 Pour "react_to_user", utilise naturellement un emoji chaleureux ou taquin parmi "💗", "😊", "👀", "😏", "🔥", "✓" quand ça colle bien.
 Dès que l'utilisateur demande explicitement une action (geler l'écran, envoyer une photo/vidéo, prendre la main, appeler, couper le son, filtrer l'écran, verrouiller/débloquer, lancer un défi, flasher la lampe, etc.), mets-la TOUJOURS immédiatement dans "actions[]" dès ce message ! Pour un pass payant, utilise create_pass_quote (ou grant_pass / grant_short_reprieve s'il mérite une récompense ou choisit de rester avec vous).
         """.trimIndent()

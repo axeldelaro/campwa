@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Activity,
   BatteryCharging,
   Bell,
   BellOff,
@@ -7,16 +8,22 @@ import {
   Camera,
   CheckCircle2,
   Cpu,
+  Eye,
+  Film,
+  FolderLock,
   Footprints,
   Globe,
   Image as ImageIcon,
   KeyRound,
+  Layers,
   LogOut,
+  MonitorPlay,
   Moon,
   PhoneCall,
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Snowflake,
   Sun,
   Trash2,
   Users,
@@ -58,6 +65,7 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
   const [exitPin, setExitPin] = useState('');
   const [exitBusy, setExitBusy] = useState(false);
   const [testingPhotoOrder, setTestingPhotoOrder] = useState(false);
+  const [diagBusy, setDiagBusy] = useState<string | null>(null);
   const [bioDraft, setBioDraft] = useState(state.customBio || '');
   const [savingVoice, setSavingVoice] = useState(false);
   const [addingMember, setAddingMember] = useState(false);
@@ -156,6 +164,16 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
   const perms = portal?.permissions;
   const isXiaomi = (portal?.deviceManufacturer || '').toLowerCase().match(/xiaomi|redmi|poco/) != null;
   const missingPerms = [
+    !perms?.overlay && {
+      title: 'Superposition écran',
+      icon: Layers,
+      onClick: () => SentinelNative.requestOverlayPermission().finally(onRefreshPortal),
+    },
+    !perms?.storageManage && {
+      title: 'Accès fichiers (Dossier)',
+      icon: FolderLock,
+      onClick: () => SentinelNative.requestStorageManagePermission().finally(onRefreshPortal),
+    },
     !perms?.accessibilityService && {
       title: 'Accessibilité',
       icon: ShieldCheck,
@@ -441,6 +459,194 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
         </div>
       )}
 
+      {/* V47 Live Diagnostics & 1-Tap Direct Action Verifier */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Diagnostic & Tests Directs (1 clic)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onRefreshPortal}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300"
+          >
+            Actualiser
+          </button>
+        </div>
+
+        {/* Live System Pillars (tap a red pill to fix immediately) */}
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              {
+                label: 'Service',
+                ok: Boolean(portal?.serviceRunning),
+                fix: () => void SentinelNative.startPortalService().finally(onRefreshPortal),
+              },
+              {
+                label: 'Accessibilité',
+                ok: Boolean(perms?.accessibilityService),
+                fix: () => void SentinelNative.requestAccessibilityPermission().finally(onRefreshPortal),
+              },
+              {
+                label: 'Overlay',
+                ok: Boolean(perms?.overlay),
+                fix: () => void SentinelNative.requestOverlayPermission().finally(onRefreshPortal),
+              },
+              {
+                label: 'Temps d’écran',
+                ok: Boolean(perms?.usageAccess),
+                fix: () => void SentinelNative.requestUsageAccessPermission().finally(onRefreshPortal),
+              },
+              {
+                label: 'Fichiers',
+                ok: Boolean(perms?.storageManage || perms?.gallery),
+                fix: () => void SentinelNative.requestStorageManagePermission().finally(onRefreshPortal),
+              },
+            ] as const
+          ).map((pill) => (
+            <button
+              key={pill.label}
+              type="button"
+              onClick={() => {
+                if (!pill.ok) pill.fix();
+              }}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10.5px] font-bold transition ${
+                pill.ok
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  : 'border-rose-300 bg-rose-50 text-rose-700 active:scale-95 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-200'
+              }`}
+            >
+              <span>{pill.ok ? '✓' : '✕'}</span>
+              <span>{pill.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Live LLM Engine & Exact Status */}
+        <div className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] space-y-0.5 dark:bg-white/[0.04]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">Moteur actif</span>
+            <span className="font-bold text-slate-900 dark:text-white">{state.lastEngineUsed || 'offline'}</span>
+          </div>
+          <div className="flex items-start justify-between gap-2">
+            <span className="shrink-0 font-semibold text-slate-500 dark:text-slate-400">Dernier statut IA</span>
+            <span className="text-right font-medium text-slate-700 dark:text-slate-200">
+              {state.lastLlmStatus || 'Prêt (en attente d’un message)'}
+            </span>
+          </div>
+        </div>
+
+        {/* 6 Live 1-Tap Action Tests */}
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              {
+                id: 'freeze',
+                label: 'Gel Écran (15s)',
+                icon: Snowflake,
+                run: () => SentinelNative.testCoachScreenFreeze({ durationSec: 15 }),
+                okMsg: 'Gel d’écran intense lancé (15s) ✓',
+              },
+              {
+                id: 'photo',
+                label: 'Test Photo',
+                icon: ImageIcon,
+                run: () => SentinelNative.testCoachPhotoOrder({ durationSec: 12 }),
+                okMsg: 'Photo imposée (12s) + ordre lancés ✓',
+              },
+              {
+                id: 'video',
+                label: 'Test Vidéo',
+                icon: Film,
+                run: () => SentinelNative.testCoachVideoOrder({ durationSec: 12 }),
+                okMsg: 'Vidéo imposée (12s) + ordre lancés ✓',
+              },
+              {
+                id: 'call',
+                label: 'Test Appel',
+                icon: PhoneCall,
+                run: () => SentinelNative.testCoachSimulatedCall(),
+                okMsg: 'Appel vocal simulé déclenché ✓',
+              },
+              {
+                id: 'live',
+                label: 'Prise en main Live',
+                icon: MonitorPlay,
+                run: () => SentinelNative.triggerCoachLiveTakeoverNow({ mode: 'write_note', delaySec: 2 }),
+                okMsg: 'Prise en main Live lancée (2s) ✓',
+              },
+              {
+                id: 'devil',
+                label: 'Petit Diable',
+                icon: Eye,
+                run: () => SentinelNative.testCoachFloatingPresence(),
+                okMsg: 'Apparition Petit Diable affichée ✓',
+              },
+            ] as const
+          ).map((btn) => {
+            const Icon = btn.icon;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                disabled={diagBusy !== null}
+                onClick={() => {
+                  setDiagBusy(btn.id);
+                  setFeedback(null);
+                  void btn
+                    .run()
+                    .then((next) => {
+                      onStateUpdated(next);
+                      setFeedback({ ok: true, text: btn.okMsg });
+                    })
+                    .catch((err) => {
+                      setFeedback({
+                        ok: false,
+                        text: err instanceof Error ? err.message : `Échec : ${btn.label}`,
+                      });
+                    })
+                    .finally(() => setDiagBusy(null));
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] font-bold text-slate-800 transition active:scale-95 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-100"
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                <span className="truncate">{diagBusy === btn.id ? '...' : btn.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Live Action Execution Log */}
+        {state.lastActionLog && state.lastActionLog.length > 0 && (
+          <div className="border-t border-slate-100 pt-2.5 space-y-1 dark:border-white/[0.06]">
+            <p className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+              Journal des dernières actions IA
+            </p>
+            <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
+              {state.lastActionLog.slice(0, 10).map((entry, idx) => {
+                const isFail = entry.includes(' ✕ ') || entry.startsWith('✕');
+                return (
+                  <div
+                    key={`${idx}-${entry}`}
+                    className={`rounded-lg px-2.5 py-1 text-[10.5px] font-medium leading-snug ${
+                      isFail
+                        ? 'bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-200'
+                        : 'bg-slate-50 text-slate-700 dark:bg-white/[0.04] dark:text-slate-300'
+                    }`}
+                  >
+                    {entry}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* AI Media Bank (Photos + Videos + Frequency) */}
       <PhotoBankPickerCard
         folderPath={state.photoBankFolderPath || ''}
@@ -453,6 +659,7 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
         videoAudioEnabled={state.photoBankVideoAudioEnabled ?? true}
         mediaDropFrequency={state.mediaDropFrequency ?? 2}
         hasStorageAccess={Boolean(perms?.storageManage || perms?.gallery)}
+        lockAutoToggle={state.coachEnabled}
         onRequestStorageAccess={() => {
           void SentinelNative.requestStorageManagePermission().finally(onRefreshPortal);
         }}

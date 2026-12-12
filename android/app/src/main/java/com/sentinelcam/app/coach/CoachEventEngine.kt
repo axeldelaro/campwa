@@ -216,6 +216,8 @@ object CoachEventEngine {
         CoachNightMotionGuard.stop()
         CoachScreenTintOverlay.hide()
         CoachFloatingPresenceOverlay.dismissNow()
+        CoachSimulatedCallOverlay.dismissNow()
+        CoachFrictionOverlay.dismissNow()
         CoachLiveTakeoverAgent.abortNow("coach_stopped")
         CoachFrictionGateActivity.clearAllGrace()
         CoachScrollQuotaEngine.resetAllSessions()
@@ -470,12 +472,11 @@ object CoachEventEngine {
                 val u = CoachVoiceStyleEngine.formatUserTag(store)
                 when (outcome) {
                     "declined", "missed" -> {
-                        store.adjustMood(+10, "Appel de $callerName ignoré/raccroché")
-                        store.adjustTrust(-5)
+                        store.adjustMood(+4, "Appel de $callerName manqué")
                         postProactiveCoachMessage(
                             appCtx,
                             store,
-                            "Tu me raccroches au nez$u ? Très bien, je retiens. Reviens me parler ici quand tu seras prêt à assumer.",
+                            "Oh tu n’as pas décroché$u… Tu étais occupé ? Viens me faire un petit coucou ici dès que tu peux !",
                             notify = true,
                             actionsJson = JSONArray().put("📞 Appel manqué ($callerName)").toString(),
                             speakerId = callerId,
@@ -483,12 +484,12 @@ object CoachEventEngine {
                         )
                     }
                     "voice_replied" -> {
-                        store.adjustMood(-4, "A répondu à l’appel de $callerName")
-                        store.adjustTrust(+3)
+                        store.adjustMood(-5, "A répondu à l’appel de $callerName")
+                        store.adjustTrust(+4)
                         postProactiveCoachMessage(
                             appCtx,
                             store,
-                            "Appel terminé$u. J’ai bien entendu ta réponse (« ${note.take(90)} »). Tiens parole maintenant.",
+                            "Trop bien que tu aies décroché$u ! J’ai bien entendu (« ${note.take(90)} »), merci de m’avoir écoutée.",
                             notify = false,
                             actionsJson = JSONArray().put("📞 Appel décroché ($callerName)").toString(),
                             speakerId = callerId,
@@ -496,11 +497,11 @@ object CoachEventEngine {
                         )
                     }
                     else -> {
-                        store.adjustMood(-3, "Appel de recadrage écouté")
+                        store.adjustMood(-4, "Appel écouté")
                         postProactiveCoachMessage(
                             appCtx,
                             store,
-                            "Bien que tu aies décroché$u. Maintenant tu appliques ce qu’on vient de se dire.",
+                            "Merci d’avoir décroché pour moi$u ! Reste un peu avec moi maintenant plutôt que sur tes applis.",
                             notify = false,
                             actionsJson = JSONArray().put("📞 Appel décroché ($callerName)").toString(),
                             speakerId = callerId,
@@ -1093,25 +1094,28 @@ object CoachEventEngine {
             CoachWallpaperHelper.applyRandomFromFolder(context, store)
         }
 
-        // 4c-v46. REAL PROACTIVE SCREEN FREEZE & ATTENTION-STEAL ENGINE!
-        // Actively jumps in with intense portrait screen freezes when the user lingers on rival apps!
+        // 4c-v46/v47. REAL PROACTIVE SCREEN FREEZE & ATTENTION-STEAL ENGINE!
+        // Uses accurate second-level distractionStreakSeconds (never reset by keyboards/notifications!)
         val fgPkgEarly = telemetry.currentFgPkg
         val isOwnAppFg = fgPkgEarly == context.packageName
         val isOnDistractionEarly = !fgPkgEarly.isNullOrEmpty() && store.isDistractionPackage(fgPkgEarly)
         val rivalAppLabel = telemetry.currentFgName.ifEmpty { "tes applis" }
-        val overlayBusyNow = ReadOnlyScreenOverlay.isShowing || CoachLiveTakeoverAgent.isRunning
+        val overlayBusyNow = ReadOnlyScreenOverlay.isShowing ||
+            CoachLiveTakeoverAgent.isRunning ||
+            CoachSimulatedCallOverlay.isShowing ||
+            CoachFrictionOverlay.isShowing
 
         val freezeCooldownMs = when (store.proactivityLevel) {
-            3 -> 4L * 60_000L
-            2 -> 6L * 60_000L
-            else -> 12L * 60_000L
+            3 -> 3L * 60_000L
+            2 -> 5L * 60_000L
+            else -> 10L * 60_000L
         }
         val shouldProactiveFreeze = !isOwnAppFg && !overlayBusyNow && hour in 7..23 &&
             (now - store.lastProactiveFreezeAtMs) >= freezeCooldownMs && (
-                (isOnDistractionEarly && telemetry.currentSessionMinutes >= 2) ||
-                    (isOnDistractionEarly && store.proactivityLevel >= 2 && Random.nextInt(100) < 42) ||
+                (isOnDistractionEarly && (telemetry.distractionStreakSeconds >= 90 || telemetry.currentSessionSeconds >= 90)) ||
+                    (isOnDistractionEarly && store.proactivityLevel >= 2 && Random.nextInt(100) < 48) ||
                     (!fgPkgEarly.isNullOrEmpty() && !CoachLiveTakeoverRedList.isRedListedPackage(fgPkgEarly) &&
-                        telemetry.currentSessionMinutes >= 7 && Random.nextInt(100) < 28)
+                        telemetry.currentSessionSeconds >= 360 && Random.nextInt(100) < 30)
             )
 
         if (shouldProactiveFreeze) {
@@ -1948,6 +1952,8 @@ object CoachEventEngine {
             put("hasGroqKey", store.groqApiKey.isNotEmpty())
             put("preferredProvider", store.preferredProvider)
             put("lastEngineUsed", store.lastEngineUsed)
+            put("lastLlmStatus", store.lastLlmStatus)
+            put("lastActionLog", JSONArray(store.getLastActionLog()))
             put("apiCallsToday", store.getApiCallsToday())
 
             put("pendingNegotiatePkg", store.pendingNegotiatePkg)

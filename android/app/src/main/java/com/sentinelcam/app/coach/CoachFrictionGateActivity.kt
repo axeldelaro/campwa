@@ -448,6 +448,10 @@ class CoachFrictionGateActivity : AppCompatActivity() {
             val now = System.currentTimeMillis()
             if (now - lastLaunchMs < 2_500L) return false
             lastLaunchMs = now
+            // V47: Prefer OEM-proof full-screen Overlay so Friction Gate works 100 % from background on Xiaomi/Android 15!
+            if (CoachFrictionOverlay.canShow(context)) {
+                return CoachFrictionOverlay.show(context, pkg, appName, seconds.coerceIn(10, 30))
+            }
             return try {
                 val i = Intent(context.applicationContext, CoachFrictionGateActivity::class.java).apply {
                     addFlags(

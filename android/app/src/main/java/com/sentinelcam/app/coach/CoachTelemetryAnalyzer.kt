@@ -25,15 +25,18 @@ data class CoachLiveTelemetry(
     val isCharging: Boolean,
     val topPeakWeaknessHour: Int?,
     val topDistractionAppName: String,
-    val topDistractionAppMin: Int
+    val topDistractionAppMin: Int,
+    val currentSessionSeconds: Int = 0,
+    val distractionStreakSeconds: Int = 0
 )
 
 /**
- * Real-Time Behavioral & Screen-Time Telemetry Engine (v38):
- * - Computes live today screen time vs rolling 7-day daily average via `UsageStatsManager`
- *   (smartly cached so background overhead stays ~0%).
- * - Tracks continuous foreground app session duration, daily phone pickups, Reels/Shorts
- *   scroll velocity, battery/charging state, and 7-day weakness peak hours.
+ * Real-Time Behavioral & Screen-Time Telemetry Engine (v47):
+ * - Computes live today screen time vs rolling 7-day daily average via `UsageStatsManager`.
+ * - Tracks continuous foreground app session duration accurately in SECONDS (ignoring transient
+ *   systemui / keyboard / overlay windows that previously reset the timer to 0!).
+ * - Tracks continuous distraction streak across brief app switches so proactive Screen Freeze &
+ *   TeamViewer Takeover trigger reliably on time!
  */
 object CoachTelemetryAnalyzer {
 
@@ -47,8 +50,26 @@ object CoachTelemetryAnalyzer {
     @Volatile
     private var trackedFgStartMs: Long = 0L
 
+    @Volatile
+    private var distractionStreakStartMs: Long = 0L
+
+    @Volatile
+    private var distractionLastSeenMs: Long = 0L
+
+    private fun isTransientNoisePkg(pkg: String): Boolean {
+        val l = pkg.lowercase(java.util.Locale.US)
+        return l == "com.android.systemui" ||
+            l == "android" ||
+            l.contains("inputmethod") ||
+            l.contains("gboard") ||
+            l.contains("honeyboard") ||
+            l.contains("swiftkey") ||
+            l.contains("permissioncontroller") ||
+            l.contains("statusbar")
+    }
+
     fun notifyForegroundPackage(pkg: String?, nowMs: Long = System.currentTimeMillis()) {
-        if (pkg.isNullOrBlank()) return
+        if (pkg.isNullOrBlank() || isTransientNoisePkg(pkg)) return
         synchronized(lock) {
             if (pkg != trackedFgPkg) {
                 trackedFgPkg = pkg
@@ -63,6 +84,8 @@ object CoachTelemetryAnalyzer {
         synchronized(lock) {
             trackedFgPkg = null
             trackedFgStartMs = 0L
+            distractionStreakStartMs = 0L
+            distractionLastSeenMs = 0L
         }
     }
 
@@ -158,16 +181,30 @@ object CoachTelemetryAnalyzer {
         }
 
         val fgPkg = ScreenTimeHelper.detectCurrentForegroundPackage(context)
-        if (!fgPkg.isNullOrBlank()) {
+        if (!fgPkg.isNullOrBlank() && !isTransientNoisePkg(fgPkg)) {
             notifyForegroundPackage(fgPkg, now)
         }
-        val (curPkg, curSessionMin) = synchronized(lock) {
-            val p = fgPkg ?: trackedFgPkg
-            val min = if (p != null && p == trackedFgPkg && trackedFgStartMs > 0L) {
-                ((now - trackedFgStartMs) / 60_000L).toInt().coerceAtLeast(0)
+        val (curPkg, curSessionSec, distStreakSec) = synchronized(lock) {
+            val p = fgPkg?.takeIf { !isTransientNoisePkg(it) } ?: trackedFgPkg
+            val sec = if (p != null && p == trackedFgPkg && trackedFgStartMs > 0L) {
+                ((now - trackedFgStartMs) / 1_000L).toInt().coerceAtLeast(0)
             } else 0
-            Pair(p, min)
+            val onDist = !p.isNullOrBlank() && store.isDistractionPackage(p)
+            if (onDist) {
+                if (distractionStreakStartMs == 0L || (now - distractionLastSeenMs) > 60_000L) {
+                    distractionStreakStartMs = if (p == trackedFgPkg && trackedFgStartMs > 0L) trackedFgStartMs else now
+                }
+                distractionLastSeenMs = now
+            } else if (distractionLastSeenMs > 0L && (now - distractionLastSeenMs) > 60_000L) {
+                distractionStreakStartMs = 0L
+                distractionLastSeenMs = 0L
+            }
+            val dSec = if (onDist && distractionStreakStartMs > 0L) {
+                ((now - distractionStreakStartMs) / 1_000L).toInt().coerceAtLeast(0)
+            } else 0
+            Triple(p, sec, dSec)
         }
+        val curSessionMin = curSessionSec / 60
         val curFgName = if (!curPkg.isNullOrBlank()) {
             ScreenTimeHelper.resolveAppName(context.packageManager, curPkg)
         } else ""
@@ -213,7 +250,9 @@ object CoachTelemetryAnalyzer {
             isCharging = charging,
             topPeakWeaknessHour = if (peakCount >= 2) peakH else null,
             topDistractionAppName = topDistName,
-            topDistractionAppMin = (topDistSec / 60L).toInt()
+            topDistractionAppMin = (topDistSec / 60L).toInt(),
+            currentSessionSeconds = curSessionSec,
+            distractionStreakSeconds = distStreakSec
         )
     }
 

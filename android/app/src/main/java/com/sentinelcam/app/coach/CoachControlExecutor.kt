@@ -202,16 +202,32 @@ object CoachControlExecutor {
         var needMonitorSync = false
         var needDnsReload = false
 
+        val logEntries = ArrayList<String>()
+        val timeFmt = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
+        val tsLabel = timeFmt.format(java.util.Date())
+
         for (i in 0 until maxActions) {
             val rawObj = actionsArray.optJSONObject(i) ?: continue
             val obj = normalizeActionArgs(rawObj)
-            val rawOp = obj.optString("op", "").ifBlank { obj.optString("action", "") }.trim().lowercase(Locale.US)
+            val knownTools = setOf(
+                "manage_app_access", "manage_wallet", "manage_schedules_and_modes",
+                "manage_web_dns", "manage_challenges", "manage_nudges_and_presence",
+                "manage_device_discipline"
+            )
+            val rawToolInitial = obj.optString("tool", "").trim().lowercase(Locale.US)
+            val rawOp = obj.optString("op", "")
+                .ifBlank { obj.optString("action", "") }
+                .ifBlank { obj.optString("name", "") }
+                .ifBlank { obj.optString("type", "") }
+                .ifBlank { obj.optString("function", "") }
+                .ifBlank { obj.optString("command", "") }
+                .ifBlank { if (rawToolInitial.isNotEmpty() && rawToolInitial !in knownTools) rawToolInitial else "" }
+                .trim().lowercase(Locale.US)
             val op = normalizeOpAlias(rawOp)
             if (op.isEmpty()) continue
-            val rawTool = obj.optString("tool", "").trim().lowercase(Locale.US)
-            val tool = resolveToolForOp(rawTool, op)
+            val tool = resolveToolForOp(rawToolInitial, op)
 
-            val res = when (tool) {
+            val rawRes = when (tool) {
                 "manage_app_access" -> {
                     needMonitorSync = true
                     needDnsReload = true
@@ -235,9 +251,22 @@ object CoachControlExecutor {
                 }
                 else -> null
             }
-            if (res != null) results.add(res)
+            if (rawRes != null) {
+                // Never fail silently: expose clear warning badge if an action couldn't run!
+                val res = if (!rawRes.ok && rawRes.badge.isEmpty()) {
+                    rawRes.copy(badge = "⚠️ ${rawRes.detail.ifBlank { op }.take(52)}")
+                } else {
+                    rawRes
+                }
+                results.add(res)
+                val statusTag = if (res.ok) "✓" else "✕"
+                logEntries.add("$tsLabel $statusTag $op · ${res.detail.ifBlank { res.badge }.take(72)}")
+            }
         }
 
+        if (logEntries.isNotEmpty()) {
+            store.appendActionLogEntries(logEntries)
+        }
         if (needMonitorSync) {
             try { CameraForegroundService.ensureRunningSafely(context) } catch (_: Throwable) {}
             CameraForegroundService.syncAccessChannels(context)
@@ -248,15 +277,59 @@ object CoachControlExecutor {
         return results
     }
 
-    /** Normalizes common LLM parameter aliases so no action fails because Gemini wrote `credits` instead of `amount`! */
+    /**
+     * V47 Universal LLM Action Argument Flattener & Normalizer:
+     * Flattens nested `args` / `params` / `parameters` / `arguments` / `data` / `payload` objects,
+     * coerces numeric/boolean strings, and maps all common key aliases so ZERO valid LLM actions fail!
+     */
     private fun normalizeActionArgs(src: JSONObject): JSONObject {
         val out = JSONObject(src.toString())
+
+        // 1. Flatten nested argument containers (Gemini / Groq often nest {"op":"...", "args":{...}}!)
+        for (nestKey in listOf("args", "params", "parameters", "arguments", "payload", "input", "data")) {
+            val nestedObj: JSONObject? = out.optJSONObject(nestKey) ?: run {
+                val rawStr = out.optString(nestKey, "").trim()
+                if (rawStr.startsWith("{") && rawStr.endsWith("}")) {
+                    try { JSONObject(rawStr) } catch (_: Throwable) { null }
+                } else null
+            }
+            if (nestedObj != null) {
+                val it = nestedObj.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    if (!out.has(k) || out.optString(k, "").isBlank()) {
+                        out.put(k, nestedObj.opt(k))
+                    }
+                }
+            }
+        }
+
+        // 2. Coerce numeric/boolean strings safely
+        val intKeys = listOf(
+            "amount", "credits", "fine", "montant", "penalty", "price",
+            "duration_min", "minutes", "duration", "duree", "dur_min",
+            "seconds", "duration_sec", "sec", "duree_sec", "duration_seconds",
+            "percent", "max_percent", "hours", "duration_hours", "days",
+            "steps", "max_swipes", "swipes", "cooldown_min", "blinks",
+            "start_hour", "start_min", "end_hour", "end_min", "work_min", "break_min",
+            "count", "reward_credits", "stake_credits", "delta", "delay_min"
+        )
+        for (k in intKeys) {
+            val raw = out.opt(k)
+            if (raw is String) {
+                val parsed = raw.trim().replace(Regex("[^0-9-]"), "").toIntOrNull()
+                if (parsed != null) out.put(k, parsed)
+            }
+        }
+
+        // 3. Map key aliases
         if (!out.has("amount")) {
             val alt = when {
                 out.has("credits") -> out.optInt("credits", -1)
                 out.has("fine") -> out.optInt("fine", -1)
                 out.has("montant") -> out.optInt("montant", -1)
                 out.has("penalty") -> out.optInt("penalty", -1)
+                out.has("bonus") -> out.optInt("bonus", -1)
                 else -> -1
             }
             if (alt > 0) out.put("amount", alt)
@@ -267,38 +340,90 @@ object CoachControlExecutor {
                 out.has("duration") -> out.optInt("duration", -1)
                 out.has("duree") -> out.optInt("duree", -1)
                 out.has("dur_min") -> out.optInt("dur_min", -1)
+                out.has("min") -> out.optInt("min", -1)
                 else -> -1
             }
             if (alt > 0) out.put("duration_min", alt)
         }
+        if (!out.has("minutes") && out.has("duration_min")) {
+            out.put("minutes", out.optInt("duration_min", 15))
+        }
+        if (!out.has("seconds")) {
+            val alt = when {
+                out.has("duration_sec") -> out.optInt("duration_sec", -1)
+                out.has("sec") -> out.optInt("sec", -1)
+                out.has("duree_sec") -> out.optInt("duree_sec", -1)
+                out.has("duration_seconds") -> out.optInt("duration_seconds", -1)
+                else -> -1
+            }
+            if (alt > 0) out.put("seconds", alt)
+        }
+        if (!out.has("duration_sec") && out.has("seconds")) {
+            out.put("duration_sec", out.optInt("seconds", 20))
+        }
         if (!out.has("pkg") && !out.has("app_name")) {
-            val altPkg = out.optString("app", "").ifBlank { out.optString("target", "") }.trim()
+            val altPkg = out.optString("app", "")
+                .ifBlank { out.optString("appName", "") }
+                .ifBlank { out.optString("package", "") }
+                .ifBlank { out.optString("package_name", "") }
+                .ifBlank { out.optString("target", "") }
+                .trim()
             if (altPkg.isNotEmpty()) out.put("pkg", altPkg)
         }
         if (!out.has("reason") && out.has("motif")) {
             out.put("reason", out.optString("motif", ""))
+        }
+        if (!out.has("text") && out.has("message")) {
+            out.put("text", out.optString("message", ""))
+        }
+        if (!out.has("message") && out.has("text")) {
+            out.put("message", out.optString("text", ""))
         }
         return out
     }
 
     private fun normalizeOpAlias(rawOp: String): String = when (rawOp) {
         "fine", "apply_fine", "penalite", "amende", "deduct", "deduct_credits", "debit", "sanction_fine" -> "charge_fine"
-        "bonus", "reward", "credit", "give_bonus" -> "grant_bonus"
-        "quote", "offer_pass", "pass_quote", "create_quote" -> "create_pass_quote"
-        "freeze", "freeze_wallet", "block_spending" -> "freeze_spending"
-        "unfreeze", "unfreeze_wallet" -> "unfreeze_spending"
-        "lock", "block", "block_app" -> "lock_app"
-        "unlock", "unblock", "unblock_app" -> "unlock_app"
-        "mute", "silence_media" -> "mute_media"
-        "volume_cap", "cap_volume" -> "set_volume_cap"
-        "pause_media", "stop_media" -> "kill_media"
-        "freeze_screen" -> "freeze_screen_readonly"
-        "challenge", "create_challenge" -> "propose_challenge"
-        "call", "sim_call", "simulated_call" -> "trigger_simulated_call"
-        "takeover", "live_takeover", "pilot_screen" -> "start_live_takeover"
-        "quarantine", "quarantine_photos" -> "quarantine_media"
+        "bonus", "reward", "credit", "give_bonus", "prime" -> "grant_bonus"
+        "quote", "offer_pass", "pass_quote", "create_quote", "devis" -> "create_pass_quote"
+        "freeze_wallet", "block_spending", "gel_achats" -> "freeze_spending"
+        "unfreeze_wallet", "degel_achats" -> "unfreeze_spending"
+        "lock", "block", "block_app", "bloquer", "verrouiller", "verrouille" -> "lock_app"
+        "unlock", "unblock", "unblock_app", "debloquer", "debloque", "ouvrir", "ouvre" -> "unlock_app"
+        "unlock_all", "unblock_all", "debloquer_tout", "reprieve" -> "unlock_all_distractions"
+        "lock_all", "block_all", "bloquer_tout" -> "lock_all_distractions"
+        "pass", "allow_app", "open_app" -> "grant_pass"
+        "mute", "silence_media", "couper_son", "coupe_son" -> "mute_media"
+        "unmute", "unmute_media", "remettre_son" -> "set_media_volume"
+        "volume", "set_volume" -> "set_media_volume"
+        "volume_cap", "cap_volume", "plafond_volume" -> "set_volume_cap"
+        "pause_media", "stop_media", "couper_musique" -> "kill_media"
+        "freeze", "freeze_screen", "screen_freeze", "gel_ecran", "geler_ecran", "figer_ecran" -> "freeze_screen_readonly"
+        "unfreeze", "unfreeze_screen", "degel_ecran", "degeler_ecran" -> "unfreeze_screen_readonly"
+        "pause", "pause_phone", "lock_phone" -> "pause_device"
+        "unpause", "resume_device" -> "unpause_device"
+        "photo", "photo_order", "show_photo", "send_photo", "overlay_photo" -> "trigger_photo_order"
+        "video", "video_order", "show_video", "send_video", "overlay_video" -> "trigger_video_order"
+        "media_order", "overlay" -> "trigger_media_order"
+        "flash_message", "flash_text", "show_message" -> "send_flash_message"
+        "floating_presence", "petit_diable", "mascot" -> "show_floating_presence"
+        "challenge", "create_challenge", "defi" -> "propose_challenge"
+        "call", "sim_call", "simulated_call", "appel", "appeler" -> "trigger_simulated_call"
+        "takeover", "live_takeover", "pilot_screen", "teamviewer", "prendre_main" -> "start_live_takeover"
+        "quarantine", "quarantine_photos", "quarantaine" -> "quarantine_media"
+        "release_quarantine", "unquarantine" -> "release_quarantined_media"
         "detox", "nuclear_detox" -> "activate_nuclear_detox"
-        "sedentary_break", "force_walk", "impose_steps" -> "trigger_sedentary_break"
+        "exam_mode", "focus_mode", "whitelist_mode" -> "enable_focus_whitelist"
+        "sedentary_break", "force_walk", "impose_steps", "pas" -> "trigger_sedentary_break"
+        "tint", "screen_tint", "screen_filter", "filtre_ecran" -> "set_screen_tint_filter"
+        "wallpaper", "change_wallpaper", "fond_ecran" -> "change_device_wallpaper"
+        "torch", "flash_led", "flashlight", "lampe" -> "flash_torch_signal"
+        "ring", "ring_alert", "sonnerie", "sonner" -> "ring_alert_short"
+        "speak", "tts", "voice", "annonce_vocale" -> "speak_voice_announcement"
+        "vibrate", "vibration" -> "haptic_pattern"
+        "brightness", "luminosite" -> "set_brightness"
+        "curfew", "night_curfew", "couvre_feu" -> "set_night_curfew"
+        "lock_screen", "screen_off" -> "lock_screen_now"
         else -> rawOp
     }
 
@@ -403,9 +528,9 @@ object CoachControlExecutor {
                 })
             }
 
-            // A2. Photo / Video Intense Overlay ("envoie une photo", "mets une video", "overlay", "superposition")
+            // A2. Photo / Video Intense Overlay ("envoie une photo", "mets une video", "video + ordre", "overlay", "superposition")
             if (!alreadyMediaOverlay && !isNegUser) {
-                val wantsVid = matchesAnyText(uNorm, "envoie une video", "mets une video", "impose une video", "montre une video", "lance une video", "overlay video")
+                val wantsVid = matchesAnyText(uNorm, "envoie une video", "mets une video", "impose une video", "montre une video", "lance une video", "overlay video", "video + ordre", "video ordre", "une video")
                 val wantsPic = matchesAnyText(uNorm, "envoie une photo", "mets une photo", "impose une photo", "montre une photo", "affiche une photo", "balance une photo", "superposition", "un overlay", "fais un overlay")
                 if (wantsVid || wantsPic) {
                     val sec = extractSecFromText(uNorm) ?: store.pickRandomOrderDurationSec()
@@ -522,6 +647,68 @@ object CoachControlExecutor {
                     put("steps", 120)
                 })
             }
+
+            // A8. Direct Lock / Unlock App, Unpause, Unmute, Curfew, Brightness, Vibrate, Screen Off, Quarantine
+            val alreadyAppLock = doneOps.any { it in setOf("lock_app", "unlock_app", "grant_pass", "create_pass_quote", "lock_all_distractions", "unlock_all_distractions", "grant_short_reprieve") }
+            if (!alreadyAppLock) {
+                val mentionedApp = resolveInstalledApp(context, uNorm)
+                if (mentionedApp != null && matchesAnyText(uNorm, "bloque ", "verrouille ", "ferme ") && !matchesAnyText(uNorm, "debloque", "deverrouille")) {
+                    extra.put(JSONObject().apply {
+                        put("tool", "manage_app_access")
+                        put("op", "lock_app")
+                        put("pkg", mentionedApp.packageName)
+                        put("duration_min", 120)
+                    })
+                }
+            }
+            if (!alreadyPause && matchesAnyText(uNorm, "enleve la pause", "arrete la pause", "fin de pause")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_schedules_and_modes")
+                    put("op", "unpause_device")
+                })
+            }
+            if (!alreadyMuted && matchesAnyText(uNorm, "remets le son", "enleve le plafond volume", "retire le plafond", "debloque le son")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "set_volume_cap")
+                    put("enabled", false)
+                })
+            }
+            if ("set_brightness" !in doneOps && matchesAnyText(uNorm, "luminosite", "baisse la lumiere", "remonte la luminosite")) {
+                val pct = if (matchesAnyText(uNorm, "remonte", "augmente", "max", "fort")) 85 else 22
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "set_brightness")
+                    put("percent", pct)
+                })
+            }
+            if ("haptic_pattern" !in doneOps && "vibrate_nudge" !in doneOps && matchesAnyText(uNorm, "fais vibrer", "vibre", "vibration")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "haptic_pattern")
+                    put("pattern", "heartbeat")
+                })
+            }
+            if ("lock_screen_now" !in doneOps && matchesAnyText(uNorm, "eteins mon ecran", "eteins l'ecran", "verrouille l'ecran maintenant")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_schedules_and_modes")
+                    put("op", "lock_screen_now")
+                })
+            }
+            if ("quarantine_media" !in doneOps && matchesAnyText(uNorm, "quarantaine media", "mets en quarantaine", "confisque mes photos")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "quarantine_media")
+                    put("count", 2)
+                    put("duration_hours", 12)
+                })
+            }
+            if ("release_quarantined_media" !in doneOps && matchesAnyText(uNorm, "rends mes medias", "rends mes photos", "libere la quarantaine")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "release_quarantined_media")
+                })
+            }
         }
 
         // B. REPLY-TEXT CONSISTENCY ENFORCER (if her reply promises an action, execute it!)
@@ -636,25 +823,35 @@ object CoachControlExecutor {
             }
 
             "unlock_app" -> {
-                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable")
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
+                val durMin = args.optInt("duration_min", 60).coerceIn(10, 480)
                 prefs.removeAppLockRule(app.packageName)
-                ExecutedCoachAction("manage_app_access", op, true, "🔓 ${app.appName}", "Verrou retiré sur ${app.appName}.")
+                store.setScrollCooldownUntilMs(app.packageName, 0L)
+                store.grantTimedPass(app.packageName, app.appName, durMin, now)
+                CoachFrictionGateActivity.grantGrace(app.packageName, now + durMin * 60_000L)
+                prefs.addDailyBonusMinutes(app.packageName, durMin)
+                AccessibilityPinShieldOverlay.hide()
+                ExecutedCoachAction("manage_app_access", op, true, "🔓 ${app.appName} ouvert (${formatMin(durMin)})", "${app.appName} déverrouillée immédiatement pour ${formatMin(durMin)}.")
             }
 
             "grant_pass" -> {
-                val durMin = args.optInt("duration_min", 15).coerceIn(5, 120)
+                val durMin = args.optInt("duration_min", 20).coerceIn(5, 240)
                 val catKey = resolveCategoryKey(args.optString("category", ""))
                 val (targetPkg, targetName) = when {
                     resolved != null -> Pair(resolved.packageName, resolved.appName)
                     catKey != null -> Pair("cat:$catKey", ScreenTimeHelper.getCategoryLabelFr(catKey))
-                    rawTarget == "__global__" -> Pair("__global__", "Toutes les applis")
-                    else -> return ExecutedCoachAction("manage_app_access", op, false, "", "Cible du pass introuvable")
+                    rawTarget == "__global__" || rawTarget.isEmpty() -> Pair("__global__", "Toutes les applis")
+                    else -> return ExecutedCoachAction("manage_app_access", op, false, "", "Cible du pass introuvable : $rawTarget")
                 }
                 store.grantTimedPass(targetPkg, targetName, durMin, now)
                 if (resolved != null) {
+                    prefs.removeAppLockRule(resolved.packageName)
+                    store.setScrollCooldownUntilMs(resolved.packageName, 0L)
+                    CoachFrictionGateActivity.grantGrace(resolved.packageName, now + durMin * 60_000L)
                     prefs.addDailyBonusMinutes(resolved.packageName, durMin)
                 }
-                ExecutedCoachAction("manage_app_access", op, true, "⏱ Pass $targetName (${durMin} min)", "Accès temporaire accordé sur $targetName pendant $durMin min.")
+                AccessibilityPinShieldOverlay.hide()
+                ExecutedCoachAction("manage_app_access", op, true, "⏱ Pass $targetName (${formatMin(durMin)})", "Accès ouvert immédiatement sur $targetName pendant ${formatMin(durMin)}.")
             }
 
             "revoke_pass" -> {
@@ -762,9 +959,19 @@ object CoachControlExecutor {
             }
 
             "unlock_all_distractions" -> {
+                val durMin = args.optInt("duration_min", 60).coerceIn(15, 240)
                 prefs.setBlockedAppCategories(emptySet())
                 prefs.clearAllAppLocks()
-                ExecutedCoachAction("manage_app_access", op, true, "🔓 Verrous levés", "Verrous temporaires levés.")
+                prefs.screenPausedUntilMs = 0L
+                prefs.schoolModeUntilMs = 0L
+                prefs.reelsCooldownUntilMs = 0L
+                store.clearAllScrollCooldowns()
+                store.pickupCooldownUntilMs = 0L
+                store.clearSedentaryLock()
+                SelfControlStore(context).nuclearDetoxUntilMs = 0L
+                store.grantTimedPass("__global__", "Toutes les applis", durMin, now)
+                AccessibilityPinShieldOverlay.hide()
+                ExecutedCoachAction("manage_app_access", op, true, "🔓 Tout débloqué (${formatMin(durMin)})", "Tous les verrous et pauses levés pour ${formatMin(durMin)}.")
             }
 
             "quarantine_new_apps" -> {
@@ -1110,9 +1317,14 @@ object CoachControlExecutor {
             }
 
             "grant_short_reprieve" -> {
-                val durMin = args.optInt("duration_min", 15).coerceIn(5, 45)
+                val durMin = args.optInt("duration_min", 20).coerceIn(5, 120)
+                prefs.screenPausedUntilMs = 0L
+                prefs.reelsCooldownUntilMs = 0L
+                store.clearAllScrollCooldowns()
+                store.pickupCooldownUntilMs = 0L
                 store.grantTimedPass("__global__", "Pause libre", durMin, now)
-                ExecutedCoachAction("manage_schedules_and_modes", op, true, "🌿 Répit libre ($durMin min)", "Accès libre temporaire accordé.")
+                AccessibilityPinShieldOverlay.hide()
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "🌿 Répit libre (${formatMin(durMin)})", "Accès libre accordé immédiatement pour ${formatMin(durMin)}.")
             }
 
             "revoke_reprieve" -> {

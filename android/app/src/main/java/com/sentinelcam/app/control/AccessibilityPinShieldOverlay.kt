@@ -88,6 +88,40 @@ object AccessibilityPinShieldOverlay {
             val stillBlocked = when (activeMode) {
                 AppBlockActivity.MODE_BYPASS -> prefs.settingsUnlockUntilMs <= now
                 AppBlockActivity.MODE_MANDATORY_MSG -> prefs.isMandatoryMessagePending()
+                AppBlockActivity.MODE_DETOX -> {
+                    val sc = try { com.sentinelcam.app.selfcontrol.SelfControlStore(ctx) } catch (_: Throwable) { null }
+                    activeUntilMs = sc?.nuclearDetoxUntilMs ?: 0L
+                    activeUntilMs > now
+                }
+                AppBlockActivity.MODE_SEDENTARY -> {
+                    val c = coach
+                    if (c != null && c.coachEnabled && c.sedentaryLockActive) {
+                        val done = c.getSedentaryStepsDone()
+                        val req = c.sedentaryRequiredSteps
+                        countdownTv?.text = "$done / $req pas"
+                        done < req
+                    } else {
+                        false
+                    }
+                }
+                AppBlockActivity.MODE_PICKUP_COOLDOWN -> {
+                    activeUntilMs = coach?.pickupCooldownUntilMs ?: 0L
+                    coach?.coachEnabled == true && activeUntilMs > now
+                }
+                AppBlockActivity.MODE_SCROLL_QUOTA -> {
+                    activeUntilMs = coach?.getScrollCooldownUntilMs(activePkg, now) ?: 0L
+                    coach?.coachEnabled == true && activeUntilMs > now
+                }
+                AppBlockActivity.MODE_DRIP_FEED -> {
+                    val c = coach
+                    if (c != null && c.coachEnabled && c.dripFeedEnabled) {
+                        val rem = com.sentinelcam.app.coach.CoachDripFeedEngine.getRemainingSliceSecForUi(c, now)
+                        activeUntilMs = com.sentinelcam.app.coach.CoachDripFeedEngine.getNextWindowAtMsForUi(c, now)
+                        rem <= 0 && activeUntilMs > now
+                    } else {
+                        false
+                    }
+                }
                 AppBlockActivity.MODE_PAUSE -> {
                     activeUntilMs = prefs.screenPausedUntilMs
                     activeUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
@@ -166,7 +200,7 @@ object AccessibilityPinShieldOverlay {
             }
 
             val tv = countdownTv
-            if (tv != null && tv.visibility == View.VISIBLE && activeUntilMs > now) {
+            if (tv != null && tv.visibility == View.VISIBLE && activeMode != AppBlockActivity.MODE_SEDENTARY && activeUntilMs > now) {
                 tv.text = formatRemaining((activeUntilMs - now).coerceAtLeast(0L))
             }
             mainHandler.postDelayed(this, 1_000L)
@@ -342,14 +376,56 @@ object AccessibilityPinShieldOverlay {
                 badge = "PAUSE ANTI-SCROLL",
                 color = "#D97706",
                 title = "Pause vidéos courtes sur ${label.ifBlank { "l’application" }}",
-                subtitle = "Limite de vidéos courtes atteinte. Prends quelques minutes pour décrocher.",
+                subtitle = "Limite de vidéos courtes atteinte. Prends quelques minutes pour décrocher !",
+                showTimer = untilMs > System.currentTimeMillis()
+            )
+            AppBlockActivity.MODE_DETOX -> ShieldCopy(
+                badge = "DÉTOX NUCLÉAIRE",
+                color = "#E11D48",
+                title = "Détox en cours",
+                subtitle = "Toutes les applis non essentielles sont mises en pause jusqu’à la fin de la détox.",
+                showTimer = untilMs > System.currentTimeMillis()
+            )
+            AppBlockActivity.MODE_SEDENTARY -> ShieldCopy(
+                badge = "PAUSE MOUVEMENT",
+                color = "#0D9488",
+                title = "Marche un peu pour rouvrir !",
+                subtitle = "Lève-toi et fais tes ${coach.sedentaryRequiredSteps} pas réels (${coach.getSedentaryStepsDone()}/${coach.sedentaryRequiredSteps} faits) — ça rouvre automatiquement.",
+                showTimer = true
+            )
+            AppBlockActivity.MODE_PICKUP_COOLDOWN -> ShieldCopy(
+                badge = "PAUSE DÉVERROUILLAGES",
+                color = "#D97706",
+                title = "Trop d’ouvertures cette heure",
+                subtitle = "Petite pause de quelques minutes pour souffler loin des distractions.",
+                showTimer = untilMs > System.currentTimeMillis()
+            )
+            AppBlockActivity.MODE_SCROLL_QUOTA -> ShieldCopy(
+                badge = "QUOTA SWIPES ATTEINT",
+                color = "#DB2777",
+                title = "Pause scroll sur ${label.ifBlank { "l’application" }}",
+                subtitle = "Tu as atteint ta limite de swipes ! Reviens nous voir dans le chat ou fais une pause.",
+                showTimer = untilMs > System.currentTimeMillis()
+            )
+            AppBlockActivity.MODE_DRIP_FEED -> ShieldCopy(
+                badge = "MODE COMPTE-GOUTTES",
+                color = "#0284C7",
+                title = "Tranche terminée sur ${label.ifBlank { "l’application" }}",
+                subtitle = "Ta tranche de ${coach.dripSliceMin} min est écoulée. Viens négocier un pass dans le chat ou attends la prochaine fenêtre !",
+                showTimer = untilMs > System.currentTimeMillis()
+            )
+            AppBlockActivity.MODE_CURFEW -> ShieldCopy(
+                badge = "MODE NUIT",
+                color = "#4338CA",
+                title = "Bonne nuit · Mode Nuit actif",
+                subtitle = "Les distractions dorment jusqu’à demain matin. Tu peux toujours venir nous écrire dans le chat !",
                 showTimer = untilMs > System.currentTimeMillis()
             )
             else -> ShieldCopy(
                 badge = "APPLICATION VERROUILLÉE",
                 color = "#2563EB",
                 title = "${label.ifBlank { "Application" }} verrouillée",
-                subtitle = "Application restreinte par l’administrateur.",
+                subtitle = if (coachActive) "Viens m’écrire dans le chat si tu veux que je te l’ouvre !" else "Application restreinte par l’administrateur.",
                 showTimer = untilMs > System.currentTimeMillis()
             )
         }

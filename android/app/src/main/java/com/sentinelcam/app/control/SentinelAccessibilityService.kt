@@ -233,7 +233,8 @@ class SentinelAccessibilityService : AccessibilityService() {
         try {
             val prefs = PortalPreferences(applicationContext)
             val sc = SelfControlStore(applicationContext)
-            if ((prefs.onboardingCompleted || sc.selfControlEnabled) && !prefs.userManuallyStopped) {
+            val coachOn = try { com.sentinelcam.app.coach.CoachStore(applicationContext).coachEnabled } catch (_: Throwable) { false }
+            if ((prefs.onboardingCompleted || sc.selfControlEnabled || coachOn) && !prefs.userManuallyStopped) {
                 CameraForegroundService.ensureRunningSafely(applicationContext)
                 KeepAliveReceiver.scheduleImmediateRevive(applicationContext, 2_000L)
             }

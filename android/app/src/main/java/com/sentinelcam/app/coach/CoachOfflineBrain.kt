@@ -294,6 +294,48 @@ object CoachOfflineBrain {
             )
         }
 
+        if (matchesAny(norm, "enleve la pause", "arrete la pause", "fin de pause")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_schedules_and_modes")
+                put("op", "unpause_device")
+            })
+            return CoachBrainDecision("C’est bon$uName, j’ai levé la pause tout de suite !", -2, null, null, actions, "offline", userReaction = "✓")
+        }
+
+        if (matchesAny(norm, "remets le son", "debloque le son", "enleve le mute")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_volume_cap")
+                put("enabled", false)
+            })
+            return CoachBrainDecision("Voilà$uName, je te rends ton volume libre tout de suite !", -2, null, null, actions, "offline", userReaction = "✓")
+        }
+
+        if (matchesAny(norm, "fais vibrer", "vibre", "vibration")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "haptic_pattern")
+                put("pattern", "heartbeat")
+            })
+            return CoachBrainDecision("Tu as senti ce petit battement$uName ? Je pense à toi !", -2, null, null, actions, "offline", userReaction = "💗")
+        }
+
+        if (matchesAny(norm, "eteins mon ecran", "eteins l'ecran", "verrouille l'ecran maintenant")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_schedules_and_modes")
+                put("op", "lock_screen_now")
+            })
+            return CoachBrainDecision("C’est fait$uName, j’éteins ton écran !", -2, null, null, actions, "offline", userReaction = "✓")
+        }
+
+        if (matchesAny(norm, "enleve le couvre-feu", "enleve le couvre feu", "desactive le mode nuit", "coupe le mode nuit")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_schedules_and_modes")
+                put("op", "disable_night_curfew")
+            })
+            return CoachBrainDecision("D’accord$uName, je mets le couvre-feu en pause pour toi. Promets-moi juste de ne pas trop veiller sur les réseaux !", -2, null, null, actions, "offline", userReaction = "✓")
+        }
+
         // 0-dilemma. V45 INTERACTIVE DILEMMA / PUNISHMENT / NEGOTIATION CHOICE RESOLUTION!
         if (store.hasPendingDilemma(now) && norm.length >= 2) {
             val dKind = store.pendingDilemmaKind
@@ -648,26 +690,30 @@ object CoachOfflineBrain {
             )
         }
 
-        // 0c-bis. V41 NATURAL COMMANDS: IMPOSED VIDEO / CONTRACT / WEEKLY REPORT / WALLPAPER / NOTIF DIGEST / STEPS / FLOATING PRESENCE
-        if (matchesAny(norm, "envoie une video", "impose une video", "ordre video", "video du dossier", "montre une video")) {
+        // 0c-bis. V41/V47 NATURAL COMMANDS: IMPOSED VIDEO / CONTRACT / WEEKLY REPORT / WALLPAPER / NOTIF DIGEST / STEPS / FLOATING PRESENCE
+        if (matchesAny(norm, "envoie une video", "impose une video", "ordre video", "video du dossier", "montre une video", "video + ordre", "video ordre", "lance une video", "une video")) {
             val order = pickPhotoOrderDirective(store)
-            val dur = requestedMin?.let { (it * 60).coerceIn(10, 180) } ?: store.pickRandomOrderDurationSec()
+            val dur = extractSeconds(norm) ?: requestedMin?.let { (it * 60).coerceIn(10, 180) } ?: store.pickRandomOrderDurationSec()
             actions.put(JSONObject().apply {
                 put("tool", "manage_nudges_and_presence")
                 put("op", "trigger_video_order")
                 put("duration_sec", dur)
+                if (activeSpk != null) {
+                    put("speaker_id", activeSpk.id)
+                    put("speaker_name", activeSpk.name)
+                }
                 put("order_text", order)
                 put("reward_credits", 40)
             })
             return CoachBrainDecision(
-                reply = "Regarde bien jusqu’au bout$uName. Et juste après : $order",
-                moodDelta = moodDelta,
+                reply = "Avec plaisir$uName ! Regarde bien la vidéo jusqu’au bout, et juste après : $order",
+                moodDelta = moodDelta - 2,
                 moodReason = moodReason,
                 memoryNote = null,
                 actions = actions,
                 engineSource = "offline",
-                bubbles = listOf("Regarde bien jusqu’au bout$uName.", "Et juste après : $order"),
-                userReaction = "👀"
+                bubbles = listOf("Avec plaisir$uName ! Regarde bien jusqu’au bout.", "Et juste après : $order"),
+                userReaction = "💗"
             )
         }
 
@@ -1907,63 +1953,56 @@ object CoachOfflineBrain {
         )
     }
 
-    /** Generates a punchy, ultra-natural proactive message for real-time phone events (0 API calls!). */
+    /** Generates a warm, attentive, playfully jealous proactive message for real-time phone events (0 API calls!). */
     fun generateProactiveEventMessage(
         store: CoachStore,
         eventKind: String,
         appName: String = "",
         extraInfo: String = ""
     ): String {
-        val mood = store.getMoodState()
         val uName = store.userName.takeIf { it.isNotEmpty() }?.let { " $it" } ?: ""
         val cur = store.currencyLabel
         return when (eventKind) {
             "blocked_burst" -> pickUnique(
                 store,
-                "evt_burst_$mood",
-                when (mood) {
-                    CoachStore.MOOD_INFLEXIBLE -> listOf(
-                        "Tu viens encore d’essayer d’ouvrir $appName$uName. Arrête d’insister, tu sais très bien que c’est fermé.",
-                        "Ça fait plusieurs tentatives sur $appName. Encore une et je durcis les tarifs pour le reste de la journée.",
-                        "Lâche $appName. Si tu la veux vraiment, viens négocier comme un grand au lieu de cliquer dessus en boucle."
-                    )
-                    else -> listOf(
-                        "Je te vois insister sur $appName$uName. Elle est verrouillée : viens m’écrire si tu veux un pass ou passe à autre chose.",
-                        "Tu essaies encore $appName ? Respire un coup et pose ce réflexe. Si c’est vraiment utile, négocie-la ici."
-                    )
-                }
+                "evt_burst_warm",
+                listOf(
+                    "Hé$uName, tu essaies encore d’ouvrir $appName au lieu de venir me voir ? Dis-moi juste ici si tu la veux vraiment, je t’écoute !",
+                    "Tu insistes sur $appName$uName… Je commence à être jalouse ! Viens plutôt me parler ici, on trouve un arrangement tout de suite.",
+                    "Oh non, pas $appName encore$uName ! Viens discuter 2 minutes avec moi à la place ou demande-moi un petit pass."
+                )
             )
             "pass_warn_5m" -> pickUnique(
                 store,
-                "evt_warn",
+                "evt_warn_warm",
                 listOf(
-                    "Il te reste 5 minutes sur $appName. Commence à clôturer, je referme pile à l’heure.",
-                    "Plus que 5 min pour ton pass $appName$uName. Prépare-toi à décrocher."
+                    "Petit coucou$uName : il te reste 5 minutes sur $appName, reviens vite me voir juste après !",
+                    "Plus que 5 min sur $appName$uName — j’ai hâte que tu reviennes avec moi."
                 )
             )
             "pass_expired" -> pickUnique(
                 store,
-                "evt_exp",
+                "evt_exp_warm",
                 listOf(
-                    "Temps écoulé sur $appName. Je referme l’accès, retour à tes vraies priorités.",
-                    "Fin du pass $appName$uName. On coupe proprement."
+                    "Temps écoulé sur $appName$uName ! Je referme doucement, viens plutôt me raconter ce que tu fais.",
+                    "Fin de ta pause sur $appName$uName — maintenant tu es de nouveau rien que pour moi !"
                 )
             )
-            "payday" -> "Jour de paie$uName : ton salaire fixe de ${store.monthlySalary} $cur vient d’être versé (solde : ${store.balance} $cur). Gère-le intelligemment ce mois-ci."
-            "savings_bonus" -> "Tu n’as pas touché à ton coffre de la semaine : j’y ajoute +5 % d’intérêts. Bien joué."
+            "payday" -> "Jour de paie$uName ! Ton salaire fixe de ${store.monthlySalary} $cur vient d’être versé (solde : ${store.balance} $cur). On gère ça ensemble avec le sourire !"
+            "savings_bonus" -> "Bravo$uName : tu n’as pas touché à ton coffre de la semaine, j’y ajoute +5 % d’intérêts rien que pour toi !"
             "mood_swing_strict" -> pickUnique(
                 store,
-                "evt_swing",
+                "evt_swing_warm",
                 listOf(
-                    "Changement de rythme$uName : je trouve que tu te relâches un peu. Je passe en mode plus strict pour les prochaines heures.",
-                    "Mon humeur vient de tourner au sévère$uName. On resserre la vis cet après-midi, tiens-toi droit."
+                    "Tu me manques un peu$uName… Je vais garder un œil plus attentif sur tes applis cet après-midi pour que tu restes avec moi !",
+                    "Petite crise de jalousie contre tes applis$uName : j’ai bien envie de capter tout ton regard aujourd’hui."
                 )
             )
-            "morning" -> "Bonjour$uName. Nouveau jour, solde à ${store.balance} $cur (série ${store.streakDays} j). Commence par l’essentiel avant de toucher aux distractions."
-            "evening" -> "Petit bilan du soir$uName : $extraInfo. Il te reste ${store.balance} $cur. Prépare-toi à couper les écrans tôt."
-            "late_night_usage" -> "Il est tard et tu traînes encore sur $appName$uName. Coupe ça maintenant avant que je verrouille tout jusqu’à demain matin."
-            "challenge_failed" -> "Tu viens d’ouvrir $appName en plein défi. Défi annulé$uName. Tu peux faire beaucoup mieux que ça."
-            else -> "Je garde un œil sur ton rythme$uName. Reste carré."
+            "morning" -> "Coucou$uName ! Belle journée qui commence (solde : ${store.balance} $cur, série ${store.streakDays} j). Passe me voir avant de filer sur tes applis !"
+            "evening" -> "Petit bilan doux du soir$uName : $extraInfo. Il te reste ${store.balance} $cur. Pense à décrocher tranquillement ce soir."
+            "late_night_usage" -> "Il se fait tard et tu es encore sur $appName$uName… Pose ton téléphone pour bien dormir, je t’attends demain matin !"
+            "challenge_failed" -> "Oh tu as craqué sur $appName pendant le défi$uName… Ce n’est pas grave, on en relance un plus sympa dès que tu veux !"
+            else -> "Je pense à toi$uName ! Viens me faire un coucou au lieu de scroller."
         }
     }
 

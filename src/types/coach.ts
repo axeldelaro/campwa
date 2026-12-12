@@ -275,6 +275,8 @@ export interface CoachState {
   hasGroqKey: boolean;
   preferredProvider: 'auto' | 'gemini' | 'groq' | 'offline';
   lastEngineUsed: string;
+  lastLlmStatus?: string;
+  lastActionLog?: string[];
   apiCallsToday: number;
 
   pendingNegotiatePkg: string;

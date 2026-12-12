@@ -257,20 +257,47 @@ class AppLockMonitor(
             if (ScreenTimeHelper.isProtectedSystemPackage(appContext, fgPkg)) continue
             if (ScreenTimeHelper.isSettingsOrStorePackage(fgPkg)) continue
 
-            // v37: Honor active paid/rewarded Coach Passes at 0 ms!
+            // Nuclear Detox Mode overrides ALL passes (even paid passes) for non-essential apps!
+            if (coachStore.coachEnabled) {
+                val coachDetoxUntil = scStore.nuclearDetoxUntilMs
+                if (coachDetoxUntil > now && !scStore.getNuclearWhitelistPackages().contains(fgPkg)) {
+                    val fgNameDetox = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
+                    launchShield(AppBlockActivity.MODE_DETOX, fgPkg, fgNameDetox, coachDetoxUntil)
+                    break
+                }
+            }
+
+            // v37/v47: Honor active paid/AI-unlocked Coach Passes at 0 ms (bypasses ALL locks, categories, drip-feed, cooldowns & friction!)
             if (coachStore.hasActivePassFor(fgPkg, now)) continue
 
-            // === v43/v45 AUTONOMOUS COUNCIL DISCIPLINE CONTROLS (Nuclear Detox, #3, #7, #12, #18) ===
+            // Check explicit App Lock & Blocked Categories BEFORE Drip-Feed so locked apps show the exact right shield!
+            val directLockHit = rules.firstOrNull { it.packageName == fgPkg }
+            if (directLockHit != null) {
+                launchShield(
+                    mode = AppBlockActivity.MODE_APP_LOCK,
+                    pkg = directLockHit.packageName,
+                    appName = directLockHit.appName,
+                    untilMs = directLockHit.blockedUntilMs
+                )
+                break
+            }
+            if (blockedCats.isNotEmpty()) {
+                val directCat = ScreenTimeHelper.getAppCategoryForPackage(appContext, fgPkg)
+                if (directCat != null && blockedCats.contains(directCat)) {
+                    launchShield(
+                        mode = AppBlockActivity.MODE_CATEGORY,
+                        pkg = fgPkg,
+                        appName = "${ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)} (${ScreenTimeHelper.getCategoryLabelFr(directCat)})",
+                        untilMs = endOfTodayMs(now)
+                    )
+                    break
+                }
+            }
+
+            // === v43/v45 AUTONOMOUS COUNCIL DISCIPLINE CONTROLS (#3, #7, #12, #18) ===
             if (coachStore.coachEnabled) {
                 val fgNameV43 = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
                 val isDistractionV43 = coachStore.isDistractionPackage(fgPkg)
-
-                // Nuclear Detox Mode (enforced directly for Coach Mode even with legacy SelfControl off!)
-                val coachDetoxUntil = scStore.nuclearDetoxUntilMs
-                if (coachDetoxUntil > now && !scStore.getNuclearWhitelistPackages().contains(fgPkg)) {
-                    launchShield(AppBlockActivity.MODE_DETOX, fgPkg, fgNameV43, coachDetoxUntil)
-                    break
-                }
 
                 // #3 Anti-Sedentary Guard ("Bouge pour débloquer")
                 if (coachStore.sedentaryLockActive && isDistractionV43) {
@@ -757,7 +784,6 @@ class AppLockMonitor(
             !mode.startsWith("geo_") &&
             mode != AppBlockActivity.MODE_MORNING_STEPS &&
             mode != AppBlockActivity.MODE_BED_NIGHT &&
-            mode != AppBlockActivity.MODE_DETOX &&
             mode != AppBlockActivity.MODE_SESSION &&
             mode != AppBlockActivity.MODE_OPENS &&
             mode != AppBlockActivity.MODE_QUARANTINE

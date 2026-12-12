@@ -122,17 +122,18 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v46.0.${{ github.run_number }}
-          name: "AdminHub v46.0.${{ github.run_number }} (Overlays Intenses · Gel d’Écran Proactif 20s · Actions Instantanées 1er Message · Conseil Gentil & Rivalité d’Attention)"
+          tag_name: v47.0.${{ github.run_number }}
+          name: "AdminHub v47.0.${{ github.run_number }} (Grand Assainissement & Fiabilité Totale · LLM JSON + Exécuteur Réparé · Overlays Android 15 / Xiaomi · Diagnostic 1 Clic)"
           body: |
-            ### AdminHub v46.0 (`v46.0.${{ github.run_number }}`)
+            ### AdminHub v47.0 (`v47.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (~22,4 Mo · Android 8.0 à Android 15+).
+            Téléchargez et installez **`SentinelCam.apk`** (~22,5 Mo · Android 8.0 à Android 15+).
 
-            - **Overlays beaucoup plus durs & intenses** : refonte complète de `ReadOnlyScreenOverlay` (voile sombre immersif, bordure néon cramoisie pulsante, grand portrait circulaire de la membre active, rappel de l’appli rivale, énorme chrono numérique + barre de progression fluide, double vibration haptique, coupure audio automatique et blocage tactile total 100 %) et de `FlashOverlayManager` (images & vidéos bord à bord plein écran, bordure néon, badge portrait, compte à rebours + barre animée, absorption tactile totale et boost luminosité).
-            - **Vraie proactivité rapide (en particulier le Gel d’Écran !)** : cycle actif passé de 60s à **20s** écran allumé (zéro réveil écran éteint), avec déclenchement proactif réel sur tes applis distrayantes : gels d’écran portrait intenses, drops photo/vidéo plus fréquents, prises en main Live TeamViewer, apparitions « Petit Diable » multi-membres, duels d’attention dans le chat et appels vocaux affectueux.
-            - **Actions exécutées dès le 1er message (zéro insistance)** : en mode Cloud (Gemini/Groq) comme Hors-Ligne, toute demande explicite (gel/dégel d’écran, photo, vidéo, prise en main Live, appel, coupure son, filtre visuel, lampe flash, sonnerie, voix, pause, fond d’écran, luminosité, pas) est garantie exécutée immédiatement sans avoir à répéter.
-            - **Personnalités gentilles, à l’écoute & en compétition pour ton attention** : fin du ton froid ou rebelle — toutes les membres du Conseil sont chaleureuses, bienveillantes et à l’écoute, mais affectueusement jalouses de tes applis distrayantes et se disputent gentiment ton attention entre elles (100 % privé, local et non sexuel).
+            - **Moteur IA Gemini & Exécuteur d’actions réparés de fond en comble** : désactivation du budget « thinking » caché (`thinkingBudget: 0`, `maxOutputTokens: 2048`) sur Gemini 2.5 Flash (Chat, Vision Photo & Live TeamViewer) qui tronquait les réponses JSON et faisait disparaître `"actions"`. Normalisation récursive complète des paramètres JSON (objets imbriqués, alias FR/EN, chaînes numériques) et zéro échec silencieux (chaque action réussie ou bloquée affiche un badge clair `✓`/`⚠️` et est tracée dans le journal).
+            - **Cohérence totale des déverrouillages & boucliers** : `unlock_app` et `grant_pass` lèvent désormais aussi les verrous de catégorie, le goutte-à-goutte, le cooldown de scroll et la porte de friction. Correction de `AccessibilityPinShieldOverlay` qui fermait au bout d’1 seconde les écrans Détox, Pause Sédentaire, Cooldown Prises en main, Quota Scroll et Goutte-à-goutte.
+            - **Appels vocaux & Porte de friction 100 % fonctionnels en arrière-plan (Xiaomi HyperOS / Samsung One UI / Android 15)** : nouveaux overlays natifs `CoachSimulatedCallOverlay` et `CoachFrictionOverlay` (type `ACCESSIBILITY_OVERLAY` / `APPLICATION_OVERLAY`) immunisés contre le blocage BAL de `startActivity()`.
+            - **Proactivité & compteurs de session réellement fiables** : `CoachTelemetryAnalyzer` ignore désormais les fenêtres système éphémères (`systemui`, clavier, permissions) pour ne plus remettre à zéro les minutes sur TikTok/Insta/YouTube — le Gel d’écran proactif et la Prise en main Live se déclenchent désormais vraiment ! Service d’arrière-plan auto-relancé dès que le Coach est actif.
+            - **Réglages réparés + Diagnostic & Tests Directs (1 clic)** : permissions « Superposition écran » et « Accès fichiers » ajoutées dans l’alerte des autorisations manquantes, sauvegarde réparée pour le fond d’écran, le thème chat, le basculeur Conseil et la banque média, plus un panneau de diagnostic complet avec 6 boutons de test immédiat (Gel Écran, Photo, Vidéo, Appel, Prise en main Live, Petit Diable) et le journal en direct des dernières actions IA.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

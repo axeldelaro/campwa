@@ -284,8 +284,9 @@ Si refusé : "approved": false, "reward_credits": 0, "xp_delta": 0, "mood_delta"
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("temperature", 0.55)
-                    put("maxOutputTokens", 360)
+                    put("maxOutputTokens", 1024)
                     put("responseMimeType", "application/json")
+                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                 })
             }
 
@@ -302,14 +303,19 @@ Si refusé : "approved": false, "reward_credits": 0, "xp_delta": 0, "mood_delta"
                 }
                 val raw = resp.body?.string().orEmpty()
                 val root = JSONObject(raw)
-                val text = root.optJSONArray("candidates")
+                val partsArr = root.optJSONArray("candidates")
                     ?.optJSONObject(0)
                     ?.optJSONObject("content")
                     ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text", "")
-                    .orEmpty()
-                    .trim()
+                val sbOut = StringBuilder()
+                if (partsArr != null) {
+                    for (i in 0 until partsArr.length()) {
+                        val p = partsArr.optJSONObject(i) ?: continue
+                        if (p.optBoolean("thought", false)) continue
+                        sbOut.append(p.optString("text", ""))
+                    }
+                }
+                val text = sbOut.toString().trim()
                 val jsonStart = text.indexOf('{')
                 val jsonEnd = text.lastIndexOf('}')
                 if (jsonStart < 0 || jsonEnd <= jsonStart) return null

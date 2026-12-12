@@ -1235,6 +1235,40 @@ class CoachStore(context: Context) {
         get() = prefs.getBoolean(K_V46_WARM_MIGRATED, false)
         set(value) { prefs.edit().putBoolean(K_V46_WARM_MIGRATED, value).commit() }
 
+    /* ==================== V47 LIVE DIAGNOSTICS & ACTION AUDIT LOG ==================== */
+
+    var lastLlmStatus: String
+        get() = prefs.getString(K_V47_LLM_STATUS, "Prêt") ?: "Prêt"
+        set(value) { prefs.edit().putString(K_V47_LLM_STATUS, value.take(180)).commit() }
+
+    fun getLastActionLog(): List<String> {
+        val raw = prefs.getString(K_V47_ACTION_LOG, "[]") ?: "[]"
+        val out = ArrayList<String>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) out.add(s)
+            }
+        } catch (_: Throwable) {}
+        return out
+    }
+
+    fun appendActionLogEntries(entries: List<String>) {
+        if (entries.isEmpty()) return
+        synchronized(LOCK) {
+            val cur = getLastActionLog().toMutableList()
+            for (e in entries) {
+                val c = e.trim().take(120)
+                if (c.isNotEmpty()) cur.add(0, c)
+            }
+            val trimmed = cur.take(12)
+            val arr = JSONArray()
+            for (s in trimmed) arr.put(s)
+            prefs.edit().putString(K_V47_ACTION_LOG, arr.toString()).commit()
+        }
+    }
+
     /* ==================== V45 TOTAL AUTONOMOUS CONTROL & INTERACTIVE DILEMMAS ==================== */
 
     /** "punishment" | "negotiation" | "" */
@@ -2063,6 +2097,8 @@ class CoachStore(context: Context) {
         private const val K_V46_LAST_FREEZE_MS = "v46_last_proactive_freeze_ms"
         private const val K_V46_LAST_BATTLE_MS = "v46_last_attention_battle_ms"
         private const val K_V46_WARM_MIGRATED = "v46_warm_personas_migrated"
+        private const val K_V47_LLM_STATUS = "v47_last_llm_status"
+        private const val K_V47_ACTION_LOG = "v47_last_action_log"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

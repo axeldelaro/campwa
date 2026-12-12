@@ -1620,19 +1620,10 @@ class SentinelNativePlugin : Plugin() {
                 CoachEventEngine.start(context)
                 CoachNotificationHelper.ensureChannel(context)
 
-                // Send natural 2-bubble opening right away tailored to voiceStyle & strictness!
+                // Send warm, attentive 2-bubble opening right away!
                 val uGreeting = if (userName.isNotEmpty()) " $userName" else ""
-                val intro1 = when (voiceStyle) {
-                    "direct" -> "C’est en place$uGreeting. Je prends la main pour $commitmentDays jours."
-                    "mentor" -> "C’est parti$uGreeting. On se donne $commitmentDays jours propres ensemble."
-                    else -> "Parfait$uGreeting. C’est moi qui tiens les rênes pour les $commitmentDays prochains jours."
-                }
-                val intro2 = when (baseStrictness) {
-                    4 -> "Ton salaire fixe de $monthlySalary $currencyLabel est crédité. Gère-le bien : avec moi, rien n’est offert."
-                    3 -> "Tu démarres avec $monthlySalary $currencyLabel. Si tu veux ouvrir une appli, tu viens m’écrire ici et tu assumes le tarif."
-                    2 -> "Budget fixe : $monthlySalary $currencyLabel. On va garder un rythme net et sans dérive."
-                    else -> "Ton compte démarre à $monthlySalary $currencyLabel. Écris-moi ici dès que tu veux un pass ou un défi."
-                }
+                val intro1 = "Coucou$uGreeting ! On est super contentes de t’accompagner pendant $commitmentDays jours."
+                val intro2 = "Ton salaire de $monthlySalary $currencyLabel est prêt. Écris-nous dès que tu veux quelque chose — on t’écoute tout de suite, mais on va se battre contre tes applis pour garder ton attention !"
                 CoachEventEngine.postProactiveCoachMessage(context, store, intro1, notify = false)
                 CoachEventEngine.postProactiveCoachMessage(context, store, intro2, notify = false)
                 resolveCoachState(call)
@@ -1840,16 +1831,16 @@ class SentinelNativePlugin : Plugin() {
                     store.photoBankFolderPath = it.trim()
                     CoachPhotoBankHelper.invalidateCache()
                 }
-                // V45: When Coach is active, user cannot disable/weaken media drops — only set the folder path!
+                // V47: Allow configuring folder, durations, videos & audio cleanly (while keeping autoEnabled active during Coach!)
+                call.getBoolean("videosEnabled")?.let { store.photoBankVideosEnabled = it }
+                call.getBoolean("videoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
+                call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
+                val minSec = call.getInt("minSec")?.coerceIn(10, 180)
+                val maxSec = call.getInt("maxSec")?.coerceIn(10, 180)
+                if (minSec != null) store.photoBankMinSec = minSec
+                if (maxSec != null) store.photoBankMaxSec = maxSec.coerceAtLeast(store.photoBankMinSec)
                 if (!store.coachEnabled) {
                     call.getBoolean("autoEnabled")?.let { store.photoBankAutoEnabled = it }
-                    call.getBoolean("videosEnabled")?.let { store.photoBankVideosEnabled = it }
-                    call.getBoolean("videoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
-                    call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
-                    val minSec = call.getInt("minSec")?.coerceIn(10, 180)
-                    val maxSec = call.getInt("maxSec")?.coerceIn(10, 180)
-                    if (minSec != null) store.photoBankMinSec = minSec
-                    if (maxSec != null) store.photoBankMaxSec = maxSec.coerceAtLeast(store.photoBankMinSec)
                 }
                 CoachEventEngine.notifyCoachStateChanged()
                 resolveCoachState(call)
@@ -2117,21 +2108,29 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             try {
                 val store = CoachStore(context)
-                // V45 Total Control Lockdown: only cosmetic chatTheme is user-editable while Coach is active!
-                val onlyCosmetic = call.getString("chatTheme") != null &&
-                    call.getBoolean("blockYoutubeShorts") == null &&
-                    call.getBoolean("blockInstagramReels") == null &&
-                    call.getBoolean("blockSnapSpotlight") == null &&
-                    call.getBoolean("notifShieldEnabled") == null &&
-                    call.getBoolean("floatingPresenceEnabled") == null &&
-                    call.getBoolean("morningRoutineEnabled") == null &&
-                    call.getBoolean("procrastinationTaxEnabled") == null
-                if (store.coachEnabled && !onlyCosmetic) {
+                // V47: Allow cosmetic chatTheme + wallpaper preferences while keeping security/control shields locked!
+                val hasCosmetic = call.getString("chatTheme") != null ||
+                    call.getString("wallpaperAutoMode") != null ||
+                    call.getString("wallpaperTarget") != null
+                val triesToDisableShields = call.getBoolean("blockYoutubeShorts") != null ||
+                    call.getBoolean("blockInstagramReels") != null ||
+                    call.getBoolean("blockSnapSpotlight") != null ||
+                    call.getBoolean("notifShieldEnabled") != null ||
+                    call.getBoolean("floatingPresenceEnabled") != null ||
+                    call.getBoolean("morningRoutineEnabled") != null ||
+                    call.getBoolean("procrastinationTaxEnabled") != null
+                if (store.coachEnabled && triesToDisableShields && !hasCosmetic) {
                     call.reject("Tous les contrôles sont gérés exclusivement par le Conseil. Négocie dans le chat ou utilise le PIN d’urgence.")
                     return@Thread
                 }
                 call.getString("chatTheme")?.let {
                     if (it in setOf("clean", "obsidian", "portrait_blur", "folder_blur", "velvet")) store.chatTheme = it
+                }
+                call.getString("wallpaperAutoMode")?.let {
+                    if (it in setOf("off", "daily", "mood")) store.wallpaperAutoMode = it
+                }
+                call.getString("wallpaperTarget")?.let {
+                    if (it in setOf("both", "home", "lock")) store.wallpaperTarget = it
                 }
                 CoachEventEngine.notifyCoachStateChanged()
                 resolveCoachState(call)
@@ -2328,6 +2327,8 @@ class SentinelNativePlugin : Plugin() {
                 com.sentinelcam.app.coach.CoachScreenTintOverlay.hide()
                 com.sentinelcam.app.coach.CoachNightMotionGuard.stop()
                 com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.dismissNow()
+                com.sentinelcam.app.coach.CoachSimulatedCallOverlay.dismissNow()
+                com.sentinelcam.app.coach.CoachFrictionOverlay.dismissNow()
                 com.sentinelcam.app.coach.CoachAudioControlHelper.stopObserver()
                 com.sentinelcam.app.coach.CoachLiveTakeoverAgent.abortNow("pin_pause")
                 com.sentinelcam.app.coach.CoachFrictionGateActivity.clearAllGrace()
@@ -2421,6 +2422,8 @@ class SentinelNativePlugin : Plugin() {
                 com.sentinelcam.app.coach.CoachScreenTintOverlay.hide()
                 com.sentinelcam.app.coach.CoachNightMotionGuard.stop()
                 com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.dismissNow()
+                com.sentinelcam.app.coach.CoachSimulatedCallOverlay.dismissNow()
+                com.sentinelcam.app.coach.CoachFrictionOverlay.dismissNow()
                 com.sentinelcam.app.coach.CoachAudioControlHelper.stopObserver()
                 com.sentinelcam.app.coach.CoachLiveTakeoverAgent.abortNow("pin_pause")
                 com.sentinelcam.app.coach.CoachFrictionGateActivity.clearAllGrace()
@@ -2590,11 +2593,51 @@ class SentinelNativePlugin : Plugin() {
     fun updateCoachV42Settings(call: PluginCall) {
         Thread {
             val store = CoachStore(context)
+            // V47: Allow toggling Council multi-persona mode cleanly in Settings!
+            val councilToggle = call.getBoolean("councilEnabled")
+            if (councilToggle != null) {
+                store.councilEnabled = councilToggle
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+                return@Thread
+            }
             if (store.coachEnabled) {
                 call.reject("Contrôle verrouillé par le Conseil. Négocie dans le chat ou utilise ton code PIN d’urgence.")
                 return@Thread
             }
             resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun testCoachScreenFreeze(call: PluginCall) {
+        val sec = (call.getInt("durationSec") ?: 15).coerceIn(10, 60)
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val members = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store)
+                val spk = members.randomOrNull()
+                val spkId = spk?.id ?: "lead"
+                val spkName = spk?.name ?: store.coachName
+                val canOverlay = com.sentinelcam.app.control.FlashOverlayManager.canShowOverlay(context)
+                if (!canOverlay) {
+                    call.reject("Autorise d’abord « Superposition écran » ou « Accessibilité » ci-dessus.")
+                    return@Thread
+                }
+                val until = System.currentTimeMillis() + sec * 1_000L
+                prefs.readOnlyUntilMs = until
+                com.sentinelcam.app.control.ReadOnlyScreenOverlay.showIntenseFreeze(
+                    context = context,
+                    untilMs = until,
+                    speakerId = spkId,
+                    speakerName = spkName,
+                    message = "Test en direct ! Je garde ton écran rien que pour moi pendant ${sec}s…",
+                    rivalAppName = "Tes distractions"
+                )
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de lancer le gel d’écran.")
+            }
         }.start()
     }
 

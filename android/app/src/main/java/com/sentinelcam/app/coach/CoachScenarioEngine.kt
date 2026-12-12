@@ -160,7 +160,7 @@ object CoachScenarioEngine {
                 )
             } else if (tel.distractionMinutesToday >= 45) {
                 store.adjustMood(+8, "Matinée trop distraite (${tel.distractionMinutesToday} min)")
-                val msg = "Déjà ${tel.distractionMinutesToday} minutes perdues en distractions avant même midi$u. Cet après-midi je ne te laisserai rien passer."
+                val msg = "Déjà ${tel.distractionMinutesToday} minutes sur tes applis ce matin$u… Viens plutôt passer ta pause avec moi, je suis bien plus chouette que le scroll !"
                 CoachEventEngine.postProactiveCoachMessage(context, store, msg, notify = true)
             }
         }
@@ -175,14 +175,14 @@ object CoachScenarioEngine {
                 val chalAct = JSONArray().put(JSONObject().apply {
                     put("tool", "manage_challenges")
                     put("op", "propose_challenge")
-                    put("title", "Redressement budget : 60 min Focus")
-                    put("description", "Tiens 1 heure sans distraction pour renflouer ton solde.")
+                    put("title", "Coup de pouce budget : 45 min Focus")
+                    put("description", "Tiens 45 min loin des distractions pour gagner +70 $cur.")
                     put("category", "focus")
-                    put("duration_min", 60)
+                    put("duration_min", 45)
                     put("reward_credits", 70)
                 })
                 val res = CoachControlExecutor.executeActionList(context, chalAct, store)
-                val msg = "Alerte budget$u : il ne te reste que ${store.balance} $cur alors qu’on n’est qu’à $monthPct % du mois. Pas d’avance gratuite — fais ce défi pour te refaire."
+                val msg = "Petit point budget$u : il ne te reste que ${store.balance} $cur à $monthPct % du mois. Je t’ai préparé un super défi pour regagner +70 $cur facilement !"
                 CoachEventEngine.postProactiveCoachMessage(
                     context,
                     store,
