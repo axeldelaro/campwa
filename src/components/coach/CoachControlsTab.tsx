@@ -77,53 +77,53 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
     {
       icon: Timer,
       color: 'text-rose-500',
-      title: 'Surveillance 3s 24h/24 · Mode Extrême',
-      detail: `Vérifie ton appli toutes les 3s · Petit Diable dès 6s, Gel jaloux dès 18s (25–45s), médias toutes les 75s, appels 3m & anti-fuite${state.liveWatchedAppName ? ` (vu : ${state.liveWatchedAppName})` : ''}`,
+      title: 'Directeur IA Temps Réel · Anti-Spam',
+      detail: `${state.lastDirectorMove || 'Analyse comportementale 3s active'}${state.liveWatchedAppName ? ` · vu : ${state.liveWatchedAppName}` : ''}`,
       active: state.liveWatchdogActive !== false,
     },
     {
       icon: Monitor,
       color: 'text-rose-500',
       title: 'Prise en Main Live (TeamViewer IA)',
-      detail: `Extrême niv. ${state.liveTakeoverFrequency || 3}/3 · Vision + frappe + voix en direct (${state.liveTakeoverCountToday || 0}× auj.)`,
+      detail: `Vision + frappe + voix en direct (${state.liveTakeoverCountToday || 0}× auj.)`,
       active: state.liveTakeoverEnabled !== false,
     },
     {
       icon: Scissors,
       color: 'text-rose-500',
       title: 'Anti-dopamine Shorts / Reels / Spotlight',
-      detail: `${state.surgicalKillsToday || 0} flux court(s) coupé(s) · 5 vidéos max → 30 min pause`,
+      detail: `${state.surgicalKillsToday || 0} flux court(s) coupé(s) · 6 vidéos max → 20 min pause`,
       active: Boolean(state.blockYoutubeShorts || state.blockInstagramReels || state.blockSnapSpotlight),
     },
     {
       icon: ScrollText,
       color: 'text-pink-500',
       title: 'Quota de Swipes universel',
-      detail: `Max ${state.scrollQuotaLimit || 10} swipes · pause ${state.scrollQuotaCooldownMin || 25}m (${state.scrollSwipesToday || 0} auj.)`,
+      detail: `Max ${state.scrollQuotaLimit || 12} swipes · coupure 0 ms ${state.scrollQuotaCooldownMin || 15}m (${state.scrollSwipesToday || 0} auj.)`,
       active: state.scrollQuotaEnabled !== false,
     },
     {
       icon: Droplets,
       color: 'text-sky-500',
       title: 'Mode Compte-gouttes (Drip-Feed)',
-      detail: `${state.dripSliceMin || 4} min max / ${Math.round((state.dripIntervalMin || 120) / 60)}h · ${Math.ceil((state.dripRemainingSec || 0) / 60)} min rest.`,
+      detail: `${state.dripSliceMin || 5} min max / ${state.dripIntervalMin || 60}m · ${Math.ceil((state.dripRemainingSec || 0) / 60)} min rest.`,
       active: state.dripFeedEnabled !== false,
     },
     {
-      icon: (state.volumeCapPct ?? 15) === 0 ? VolumeX : Volume2,
+      icon: (state.volumeCapPct ?? 20) === 0 ? VolumeX : Volume2,
       color: 'text-indigo-500',
-      title: 'Plafond Volume & Kill Media',
+      title: 'Sabotage Volume & Voile Gris',
       detail:
-        (state.volumeCapPct ?? 15) === 0
-          ? 'Mute forcé 0 % sur distractions + coupure lecture auto'
-          : `Plafonné à ${state.volumeCapPct ?? 15} % + coupure lecture auto`,
+        (state.volumeCapPct ?? 20) === 0
+          ? 'Mute 0 % + écran grisé anti-dopamine sur distractions'
+          : `Plafonné à ${state.volumeCapPct ?? 20} % + voile gris progressif`,
       active: state.volumeCapEnabled !== false,
     },
     {
       icon: Wind,
       color: 'text-emerald-500',
-      title: 'Sas de Friction avant ouverture',
-      detail: `${state.frictionGateSec || 25}s + justification au Conseil (${state.frictionResistedToday || 0} résisté(s) auj.)`,
+      title: 'Sas de Friction personnalisé IA',
+      detail: `${state.frictionGateSec || 12}s + question sur-mesure (${state.frictionResistedToday || 0} résisté(s) auj.)`,
       active: state.frictionGateEnabled !== false,
     },
     {
@@ -133,7 +133,7 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
       detail:
         (state.pickupCooldownUntilMs || 0) > now
           ? `Cooldown actif (${Math.max(1, Math.ceil(((state.pickupCooldownUntilMs || 0) - now) / 60_000))} min rest.)`
-          : `${state.pickupsThisHour || 0}/${state.maxPickupsPerHour || 6} cette heure · pause ${state.pickupCooldownMin || 15}m`,
+          : `${state.pickupsThisHour || 0}/${state.maxPickupsPerHour || 8} cette heure · pause ${state.pickupCooldownMin || 12}m`,
       active: state.pickupGuardEnabled !== false,
     },
     {
@@ -141,18 +141,21 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
       color: 'text-teal-500',
       title: 'Anti-Sédentarité (« Bouge pour débloquer »)',
       detail: state.sedentaryLockActive
-        ? `Verrou actif : ${state.sedentaryStepsDone || 0}/${state.sedentaryRequiredSteps || 200} pas`
-        : `${state.sedentaryScreenMin || 35} min sans marcher → ${state.sedentaryRequiredSteps || 200} pas requis`,
+        ? `Verrou actif : ${state.sedentaryStepsDone || 0}/${state.sedentaryRequiredSteps || 150} pas`
+        : `${state.sedentaryScreenMin || 35} min sans marcher → ${state.sedentaryRequiredSteps || 150} pas requis`,
       active: state.sedentaryGuardEnabled !== false,
     },
     {
       icon: Shield,
       color: 'text-blue-500',
-      title: 'Voile Anti-Dopamine · Garde Nuit · Heatmap',
-      detail: `Filtre : ${state.screenTintMode || 'auto'} · Mode Nuit 22h30–07h · Anti-Incognito · Volet raccourcis · Quarantaine nouvelles apps`,
+      title: 'Désactivation 0 ms · Quotas · Pièges · Nuit',
+      detail: `Filtre : ${state.screenTintMode || 'auto'} · Nuit 23h–07h · ${(state.armedTrapsCount || 0) > 0 ? 'Piège(s) actif(s) 👀' : 'Chasse active'} · Quarantaine nouvelles apps`,
       active: true,
     },
   ];
+
+  const learnedProfiles = state.appProfiles || [];
+  const tempDisabledApps = learnedProfiles.filter((p) => p.disabledUntilMs > now);
 
   return (
     <div className="mx-auto max-w-md space-y-4 px-4 pb-24 pt-[max(1rem,env(safe-area-inset-top))]">
@@ -243,6 +246,94 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
           </p>
         </div>
       </div>
+
+      {/* V50 Temporarily Disabled Apps & Live App Learning Dossier */}
+      {tempDisabledApps.length > 0 && (
+        <div className="sc-card border border-rose-200 bg-rose-50/60 p-4 space-y-2.5 dark:border-rose-500/30 dark:bg-rose-500/10">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-rose-800 dark:text-rose-200">
+              🚫 Applis désactivées temporairement ({tempDisabledApps.length})
+            </span>
+          </div>
+          <div className="space-y-2">
+            {tempDisabledApps.map((ap) => {
+              const remMin = Math.max(1, Math.ceil((ap.disabledUntilMs - now) / 60_000));
+              return (
+                <div
+                  key={`dis-${ap.packageName}`}
+                  className="rounded-xl bg-white/90 p-2.5 dark:bg-[#131720]/90"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                        {ap.appName}{' '}
+                        <span className="font-mono text-[10.5px] font-semibold text-rose-600 dark:text-rose-400">
+                          · {remMin} min rest.
+                        </span>
+                      </p>
+                      {ap.disabledReason && (
+                        <p className="mt-0.5 text-[10.5px] italic text-slate-600 dark:text-slate-300">
+                          « {ap.disabledReason} »
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNegotiateApp(ap.appName)}
+                      className="shrink-0 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[10.5px] font-bold text-white sc-solid-white"
+                    >
+                      Négocier
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {learnedProfiles.length > 0 && (
+        <div className="sc-card p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              🧠 Apprentissage des applis ({learnedProfiles.length} profilées)
+            </span>
+            {(state.armedTrapsCount || 0) > 0 && (
+              <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:bg-violet-500/20 dark:text-violet-300">
+                Piège actif 👀
+              </span>
+            )}
+          </div>
+          <div className="space-y-2">
+            {learnedProfiles.slice(0, 8).map((ap) => (
+              <div
+                key={ap.packageName}
+                className="rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 dark:border-white/[0.06] dark:bg-white/[0.03]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                    {ap.appName}
+                  </span>
+                  <span className="shrink-0 rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-white/10 dark:text-slate-200">
+                    {ap.controlTierLabel}
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
+                  <span>Risque <b className={ap.addictionScore >= 60 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-700 dark:text-slate-200'}>{ap.addictionScore}/100</b></span>
+                  <span>{ap.opensToday} ouv. auj.{ap.maxDailyOpens > 0 ? `/${ap.maxDailyOpens}` : ''}</span>
+                  <span>{Math.round(ap.todaySec / 60)}m</span>
+                  {ap.maxSessionMin > 0 && <span>max {ap.maxSessionMin}m/sess</span>}
+                  {ap.topEscapeAppName && (
+                    <span className="font-semibold text-amber-600 dark:text-amber-400">
+                      fuit → {ap.topEscapeAppName}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Daily Rituals Checklist */}
       <div className="sc-card p-4 space-y-2.5">

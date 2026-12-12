@@ -302,17 +302,17 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
             <div className="flex items-center gap-2">
               <Flame className="h-4 w-4 text-rose-600 dark:text-rose-400" />
               <span className="text-xs font-bold text-rose-900 dark:text-rose-200">
-                Mode Extrême par défaut · 100 % décidé par l’IA
+                IA Humaine &amp; Manipulatrice · 100 % Autonome
               </span>
             </div>
             <p className="text-[11px] leading-relaxed text-rose-800/90 dark:text-rose-200/90">
-              Une fois lancé, tu n’as plus aucun réglage hors code PIN d’urgence : {coachName.trim() || 'Claire'} et le Conseil (Claire, Élise &amp; Jade) décident seules de tout — surveillance 3s 24h/24, jalousie &amp; gels d’écran, drops photo/vidéo, Prise en main Live + voix, appels simulés, style, thème et tarifs.
+              Une fois lancé, tu n’as plus aucun réglage hors code PIN d’urgence : {coachName.trim() || 'Claire'} et le Conseil (Good Cop / Bad Cop) apprennent tes habitudes sur chaque appli, tendent des pièges psychologiques, désactivent temporairement tes applis et varient toutes les restrictions en temps réel — sans jamais spammer le gel d’écran.
             </p>
             <div className="grid grid-cols-2 gap-1.5 pt-1 text-[10px] font-semibold text-rose-900 dark:text-rose-200">
-              <div className="rounded-lg bg-white/75 px-2.5 py-1.5 dark:bg-black/25">⚡ Surveillance 3s · 24h/24</div>
-              <div className="rounded-lg bg-white/75 px-2.5 py-1.5 dark:bg-black/25">❄️ Gel jaloux dès 18s</div>
-              <div className="rounded-lg bg-white/75 px-2.5 py-1.5 dark:bg-black/25">😈 Petit Diable dès 6s</div>
-              <div className="rounded-lg bg-white/75 px-2.5 py-1.5 dark:bg-black/25">🤖 Live Takeover + Voix</div>
+              <div className="rounded-lg bg-white/75 px-2.5 py-1.5 dark:bg-black/25">🧠 Apprentissage des applis</div>
+              <div className="rounded-lg bg-white/75 px-2.5 py-1.5 dark:bg-black/25">🚫 Désactivation 0 ms ciblée</div>
+              <div className="rounded-lg bg-white/75 px-2.5 py-1.5 dark:bg-black/25">🪤 Pièges &amp; Chaud/Froid</div>
+              <div className="rounded-lg bg-white/75 px-2.5 py-1.5 dark:bg-black/25">🎭 Conseil Good/Bad Cop</div>
             </div>
           </div>
         </div>

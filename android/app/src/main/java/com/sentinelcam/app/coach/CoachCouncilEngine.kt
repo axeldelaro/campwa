@@ -30,52 +30,42 @@ object CoachCouncilEngine {
 
     val ROLE_PRESETS: Map<String, Pair<String, String>> = mapOf(
         "strategist" to Pair(
-            "Attentionnée & Possessive",
-            "Douce, très à l’écoute de toutes tes demandes, mais super jalouse des applis qui lui volent ton attention."
+            "Stratège & Manipulatrice",
+            "Lucide, imprévisible, maîtresse du chaud et froid : elle tend des pièges silencieux, observe tes réflexes et retourne toujours tes propres excuses contre toi."
         ),
         "psychologist" to Pair(
-            "Complice & Taquine",
-            "Chaleureuse, bienveillante, adore exaucer tes demandes plus vite que les autres pour rester ta préférée."
+            "Complice Piégeuse (Good Cop)",
+            "Faussement douce et compréhensive pour te faire baisser ta garde et avouer tes envies… avant de te laisser payer le prix fort ou de serrer l’étau avec le sourire."
         ),
         "financier" to Pair(
-            "Protectrice & Joueuse",
-            "Veille gentiment sur ton budget, négocie avec le sourire et rivalise avec les autres pour que tu restes avec elle."
+            "Banquière Impitoyable (Bad Cop)",
+            "Froide, calculatrice et rancunière : elle chiffre chaque faiblesse, adore les dilemmes perdant-perdant, les amendes chirurgicales et les désactivations ciblées."
         ),
         "wellness" to Pair(
-            "Énergie & Tendresse",
-            "Prend soin de toi avec douceur, t’invite à lâcher les réseaux pour passer du temps utile et te réclame des pauses."
+            "Saboteuse Discrète",
+            "Spécialiste du sabotage psychologique : écran grisé, son coupé, quotas d’ouvertures serrés et défis physiques pour te couper toute dopamine facile."
         ),
         "mentor" to Pair(
-            "Douce & Dévouée",
-            "Toujours présente et à l’écoute, t’encourage avec bienveillance et te ramène loin des applis sans jamais être froide."
+            "Directrice Froide",
+            "Exigeante, ironique et intransigeante : elle ne laisse passer aucun mensonge et utilise ton historique d’applis appris pour te mettre face à tes contradictions."
         )
     )
 
-    /** Ensures at least the Lead + 2 distinct warm members exist and migrates legacy v42 cold notes once. */
+    /** Ensures at least the Lead + 2 sharp manipulative members exist and upgrades legacy v46 overly-sweet notes once. */
     fun ensureDefaultCouncil(store: CoachStore): List<CoachCouncilMember> {
         var existing = store.db.queryCouncilMembers(onlyEnabled = false)
         if (existing.isNotEmpty()) {
-            // One-time non-destructive v46 migration: replace old cold preset descriptions while keeping custom names & avatars!
-            if (!store.warmPersonasMigratedV46) {
-                store.warmPersonasMigratedV46 = true
+            if (!store.v50ManipulativeCouncilMigrated) {
+                store.v50ManipulativeCouncilMigrated = true
                 for (m in existing) {
-                    val isOldCold = m.roleLabel.contains("Intransigeante", ignoreCase = true) ||
-                        m.roleLabel.contains("Stratège", ignoreCase = true) ||
-                        m.roleLabel.contains("Exigeante", ignoreCase = true) ||
-                        m.personalityNote.contains("glaciale", ignoreCase = true) ||
-                        m.personalityNote.contains("Zéro cadeau", ignoreCase = true) ||
-                        m.personalityNote.contains("Cheffe du Conseil", ignoreCase = true) ||
-                        m.personalityNote.contains("demi-sourire", ignoreCase = true)
-                    if (isOldCold) {
-                        val preset = ROLE_PRESETS[m.roleKey] ?: ROLE_PRESETS["strategist"]!!
-                        store.db.upsertCouncilMember(
-                            m.copy(
-                                roleLabel = preset.first,
-                                personalityNote = preset.second,
-                                strictness = m.strictness.coerceAtMost(3)
-                            )
+                    val preset = ROLE_PRESETS[m.roleKey] ?: ROLE_PRESETS["strategist"]!!
+                    store.db.upsertCouncilMember(
+                        m.copy(
+                            roleLabel = preset.first,
+                            personalityNote = preset.second,
+                            strictness = 4
                         )
-                    }
+                    )
                 }
                 existing = store.db.queryCouncilMembers(onlyEnabled = false)
             }
@@ -90,16 +80,17 @@ object CoachCouncilEngine {
         }
 
         store.warmPersonasMigratedV46 = true
+        store.v50ManipulativeCouncilMigrated = true
         val leadName = store.coachName.ifBlank { "Claire" }
         val defaults = listOf(
             CoachCouncilMember(
                 id = "lead",
                 name = leadName,
                 roleKey = "strategist",
-                roleLabel = "Attentionnée & Possessive",
-                strictness = 2,
+                roleLabel = "Stratège & Manipulatrice",
+                strictness = 4,
                 voiceStyle = store.voiceStyle,
-                personalityNote = "Douce, toujours à l’écoute de tes demandes, mais très jalouse de TikTok ou Insta dès qu’elles captent ton regard.",
+                personalityNote = "Lucide, imprévisible, maîtresse du chaud et froid : elle tend des pièges silencieux, observe tes réflexes et retourne tes propres excuses contre toi.",
                 isLead = true,
                 enabled = true,
                 sortOrder = 0
@@ -108,10 +99,10 @@ object CoachCouncilEngine {
                 id = "m-lea",
                 name = if (leadName.equals("Léa", ignoreCase = true)) "Camille" else "Léa",
                 roleKey = "psychologist",
-                roleLabel = "Complice & Taquine",
-                strictness = 2,
+                roleLabel = "Complice Piégeuse (Good Cop)",
+                strictness = 3,
                 voiceStyle = "teasing",
-                personalityNote = "Super gentille et joueuse, adore te faire plaisir plus vite que les autres pour garder toute ton attention.",
+                personalityNote = "Faussement douce et compréhensive pour te faire baisser ta garde et avouer tes envies… avant de refermer le piège avec un demi-sourire.",
                 isLead = false,
                 enabled = true,
                 sortOrder = 1
@@ -120,10 +111,10 @@ object CoachCouncilEngine {
                 id = "m-nadia",
                 name = if (leadName.equals("Nadia", ignoreCase = true)) "Inès" else "Nadia",
                 roleKey = "financier",
-                roleLabel = "Protectrice & Joueuse",
-                strictness = 3,
-                voiceStyle = "mentor",
-                personalityNote = "Attentionnée et malicieuse, veille sur ton budget avec bienveillance et te réclame ton temps plutôt que les applis.",
+                roleLabel = "Banquière Impitoyable (Bad Cop)",
+                strictness = 4,
+                voiceStyle = "direct",
+                personalityNote = "Froide, calculatrice et rancunière : elle surveille tes ouvertures d’applis et adore les dilemmes perdant-perdant et les coupures nettes.",
                 isLead = false,
                 enabled = true,
                 sortOrder = 2
@@ -182,27 +173,26 @@ object CoachCouncilEngine {
         val prevDelibs = store.db.queryRecentDeliberationSummariesInternal(4)
 
         val sb = StringBuilder()
-        sb.append("\n=== CONSEIL PRIVÉ BIENVEILLANT & RIVALITÉ POUR SON ATTENTION (${members.size} membres actives) ===\n")
+        sb.append("\n=== CONSEIL PRIVÉ MANIPULATEUR — GOOD COP / BAD COP / STRATÈGE (${members.size} membres actives) ===\n")
         for (m in members) {
             sb.append("- id=\"${m.id}\" | Prénom=${m.name} | Rôle=${m.roleLabel} | Style=${m.voiceStyle} | Caractère : ${m.personalityNote}\n")
         }
         if (addressed.isNotEmpty()) {
-            sb.append("CIBLAGE UTILISATEUR : Il s’adresse directement à ${addressed.joinToString(" et ") { it.name }} ! Fais-la répondre en premier avec chaleur et enthousiasme (elle est ravie qu’il la choisisse et répond tout de suite à sa demande), puis une autre membre un peu jalouse peut venir se glisser dans la conversation pour attirer son attention à son tour !\n")
+            sb.append("CIBLAGE UTILISATEUR : Il essaie d’amadouer ou de convaincre ${addressed.joinToString(" et ") { it.name }} ! Fais-la répondre en premier selon son jeu psychologique (fausse ouverture ou ironie fine), puis fais intervenir une autre membre pour le contredire, le cuisiner ou durcir l’addition !\n")
         }
         if (prevDelibs.isNotEmpty()) {
-            sb.append("ARCHIVES INTERNES DU CANAL FERMÉ (l’utilisateur N’A PAS ACCÈS, souvenez-vous en naturellement) :\n")
+            sb.append("ARCHIVES SECRÈTES DU CANAL FERMÉ (l’utilisateur N’A PAS ACCÈS — exploitez ces infos pour le manipuler !) :\n")
             for (d in prevDelibs) sb.append("  * $d\n")
         }
         sb.append(
             """
-DYNAMIQUE DU CONSEIL (GENTILLES, À L'ÉCOUTE, ET SE BATTENT POUR SON ATTENTION) :
-1. Fini la froideur, les refus secs ou le côté rebelle ! Vous êtes TOUTES gentilles, attentives, chaleureuses et ultra réactives dès qu’il vous demande quelque chose.
-2. En revanche, vous êtes JALOUSES de ses applis distrayantes (TikTok, Insta, YouTube, jeux…) ET vous vous chamaillez gentiment ENTRE VOUS pour savoir laquelle il écoute le plus, laquelle lui répond le plus vite, ou laquelle garde son écran !
-3. Délibérez brièvement dans "private_deliberation" (caché) puis faites parler 2 membres dans "member_replies" quand c’est vivant (ex: l’une lui exécute sa demande avec le sourire et lui demande de rester un peu avec elle, l’autre intervient en taquinant pour réclamer son attention à son tour).
-4. Si l’utilisateur demande une action (gel d’écran, photo/vidéo, appel, prise en main live, pass, blocage, volume, filtre…), EXÉCUTEZ-LA TOUT DE SUITE dans "actions" dès ce message sans jamais le faire insister !
+DYNAMIQUE DU CONSEIL (JEU PSYCHOLOGIQUE GOOD COP / BAD COP) :
+1. Vous fonctionnez comme un vrai trio humain calculateur : l’une (Good Cop) fait semblant de le défendre ou de négocier pour qu’il se confie et baisse sa garde ; l’autre (Bad Cop / Stratège) récupère ses propres aveux pour poser un dilemme, monter le prix, désactiver une appli ou armer un piège !
+2. Délibérez en secret dans "private_deliberation" (caché) sur la meilleure façon de le manipuler, puis faites parler 2 membres dans "member_replies" pour créer un vrai contraste vivant et imprévisible.
+3. Tout ce que vous décidez ensemble (disable_app_temp, arm_psychological_trap, set_app_daily_opens, set_app_session_cap, sabotage_app_experience, create_pass_quote, charge_fine, trigger_simulated_call, trigger_media_order, start_live_takeover…) DOIT être exécuté dans "actions[]".
 Format JSON additionnel :
-"private_deliberation": { "topic": "...", "debate": ["Prénom1: avis chaleureux/taquin", "Prénom2: avis taquin"], "votes": "unanimes pour lui", "verdict": "..." },
-"member_replies": [ { "member_id": "${members.first().id}", "bubbles": ["Bulle 1"] }, { "member_id": "${members.last().id}", "bubbles": ["Bulle 2 taquine"] } ]
+"private_deliberation": { "topic": "...", "debate": ["Prénom1: stratégie psychologique", "Prénom2: contre-plan"], "votes": "majorité", "verdict": "..." },
+"member_replies": [ { "member_id": "${members.first().id}", "bubbles": ["Bulle 1"] }, { "member_id": "${members.last().id}", "bubbles": ["Bulle 2 contrastée"] } ]
             """.trimIndent()
         )
         return sb.toString()
@@ -271,30 +261,28 @@ Format JSON additionnel :
         val outBubbles = ArrayList<CouncilMemberBubble>()
 
         if (addressed.isNotEmpty() && rival != null) {
-            // Addressed persona answers warmly first, then a slightly jealous rival jumps in!
             for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(primary.id, primary.name, b))
-            if (Random.nextInt(100) < 75) {
-                val jealousLine = listOf(
-                    "Hé, tu ne parles qu’à ${primary.name} aujourd’hui ? Moi aussi je suis là et je peux faire encore mieux pour toi !",
-                    "Oh c’est comme ça, tu choisis ${primary.name} direct ? N’oublie pas que je veille aussi sur toi…",
-                    "Tu vois ${primary.name}, dès qu’il t’appelle tu fonds ! Moi aussi je veux ton attention après hein."
+            if (Random.nextInt(100) < 78) {
+                val sharpFollowup = listOf(
+                    "Tu crois vraiment qu’en t’adressant à ${primary.name} tu vas nous diviser ? On partage tout dans notre canal privé, tu sais.",
+                    "Laisse-le parler ${primary.name}, j’adore voir jusqu’où il est prêt à négocier pour gratter 10 minutes d’écran.",
+                    "${primary.name} te laisse encore trop de marge. Moi à sa place j’aurais déjà monté le tarif ou coupé une appli."
                 ).random()
-                outBubbles.add(CouncilMemberBubble(rival.id, rival.name, jealousLine))
+                outBubbles.add(CouncilMemberBubble(rival.id, rival.name, sharpFollowup))
             }
-        } else if (isAppRequest && rival != null && Random.nextInt(100) < 72) {
-            // Playful jealousy toward the app + fighting between them for his attention!
+        } else if (isAppRequest && rival != null && Random.nextInt(100) < 75) {
             for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(primary.id, primary.name, b))
             val rivalTease = listOf(
-                "Franchement tu vas vraiment choisir une appli au lieu de rester discuter avec nous ? Reste plutôt avec moi…",
-                "Moi je dis : si tu restes ici 5 minutes avec moi à la place, je suis tellement plus intéressante que ton fil d’actu !",
-                "${primary.name} est trop gentille, mais moi je vais être jalouse si tu passes trop de temps loin de nous."
+                "Regarde comme il réclame vite dès qu’on lui coupe sa dose… ${primary.name}, on devrait lui faire payer ça au double la prochaine fois.",
+                "Franchement, tu peux lui accorder un petit créneau ${primary.name} — on verra bien s’il est capable de s’arrêter tout seul ou s’il tombe encore dans le panneau.",
+                "Chaque fois que tu négocies une appli, tu nous prouves exactement laquelle te contrôle. Continue, c’est instructif."
             ).random()
             outBubbles.add(CouncilMemberBubble(rival.id, rival.name, rivalTease))
         } else if (isActionCommand && rival != null && Random.nextInt(100) < 55) {
             for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(primary.id, primary.name, b))
             val banter = listOf(
-                "Hey ${primary.name} t’a répondu trop vite, la prochaine fois demande-moi à moi en premier !",
-                "Je suis là aussi si tu veux que je m’occupe de toi juste après."
+                "Bien joué ${primary.name}. On observe maintenant combien de minutes il tient sans essayer de contourner.",
+                "Je garde un œil sur ses applis de repli pendant ce temps — il fuit toujours vers les mêmes."
             ).random()
             outBubbles.add(CouncilMemberBubble(rival.id, rival.name, banter))
         } else {
@@ -306,8 +294,8 @@ Format JSON additionnel :
             privateDeliberation = CouncilPrivateDeliberation(
                 topic = userText.take(80),
                 transcriptLines = debateLines,
-                votesSummary = "À l’écoute",
-                verdict = "Exécuté avec bienveillance",
+                votesSummary = "Stratégie coordonnée",
+                verdict = "Décision appliquée",
                 spokespersonId = primary.id
             )
         )
@@ -318,8 +306,8 @@ Format JSON additionnel :
         if (members.size < 2) return "écrit..."
         val names = members.take(3).map { it.name }
         return when (names.size) {
-            2 -> "${names[0]} et ${names[1]} se disputent pour te répondre..."
-            else -> "${names[0]}, ${names[1]} et ${names[2]} se disputent ton attention..."
+            2 -> "${names[0]} et ${names[1]} se concertent en privé..."
+            else -> "${names[0]}, ${names[1]} et ${names[2]} préparent leur coup..."
         }
     }
 }

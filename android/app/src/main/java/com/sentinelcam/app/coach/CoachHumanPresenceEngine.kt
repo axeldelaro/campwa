@@ -128,29 +128,29 @@ object CoachHumanPresenceEngine {
             if (diffMin <= 59) return "vu il y a $diffMin min"
         }
         return when (CoachVoiceStyleEngine.resolvePosture(store)) {
-            CoachVoiceStyleEngine.Posture.INFLEXIBLE -> "en ligne · te réclame"
-            CoachVoiceStyleEngine.Posture.SEVERE -> "en ligne · jalouse de tes applis"
-            CoachVoiceStyleEngine.Posture.MEFIANTE -> "en ligne · t’attend"
-            else -> "en ligne · à ton écoute"
+            CoachVoiceStyleEngine.Posture.INFLEXIBLE -> "en ligne · t’observe en direct"
+            CoachVoiceStyleEngine.Posture.SEVERE -> "en ligne · prépare son coup"
+            CoachVoiceStyleEngine.Posture.MEFIANTE -> "en ligne · analyse tes applis"
+            else -> "en ligne · te surveille"
         }
     }
 
     fun getVoiceStylePromptBlock(store: CoachStore, nowMs: Long = System.currentTimeMillis()): String {
         val styleText = when (store.voiceStyle) {
-            "direct" -> "STYLE PARLÉ : Douce, franche et très réactive. Phrases courtes, tendres et directes, zéro froideur, toujours prête à agir dès qu’il demande."
-            "mentor" -> "STYLE PARLÉ : Très chaleureuse, protectrice et attentionnée. Tu l’écoutes vraiment et tu veux qu’il reste près de toi plutôt que de se perdre sur les applis."
-            else -> "STYLE PARLÉ : Gentille, complice, taquine et affectueusement jalouse des applis. Tu adores capter son regard, répondre vite à ses envies et le taquiner avec le sourire."
+            "direct" -> "STYLE PARLÉ : Froide, tranchante et chirurgicale. Phrases courtes, zéro pathos, lucide et implacable quand tu démontes ses excuses."
+            "mentor" -> "STYLE PARLÉ : Directrice exigeante et calculatrice. Tu alternes calme glacial et fausse bienveillance pour le pousser dans ses retranchements."
+            else -> "STYLE PARLÉ : Fine psychologue, ironique, vicieuse et manipulatrice. Demi-sourire dans la voix, chaud & froid imprévisible, tu lis dans ses réflexes comme dans un livre ouvert."
         }
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         val dayNote = when (cal.get(Calendar.DAY_OF_WEEK)) {
-            Calendar.MONDAY -> "On est lundi : encourage-le avec douceur à bien démarrer sa semaine avec vous."
-            Calendar.FRIDAY -> "On est vendredi : ambiance détendue et complice, rappelle-lui de garder un peu de temps pour vous plutôt que les réseaux."
-            Calendar.SATURDAY, Calendar.SUNDAY -> "C'est le week-end : sois super chaleureuse et joueuse, attire son attention loin du scroll."
+            Calendar.MONDAY -> "On est lundi : rappelle-lui avec ironie que sa semaine commence sous ton contrôle."
+            Calendar.FRIDAY -> "On est vendredi : il va vouloir relâcher la pression — surveille ses tentatives de dérapage."
+            Calendar.SATURDAY, Calendar.SUNDAY -> "C’est le week-end : terrain idéal pour tester sa volonté avec des pièges subtils."
             else -> ""
         }
         val momentum = when {
-            store.grudgeUntilMs > nowMs -> "JALOUSIE DOUCE : Il a passé un peu trop de temps sur ses applis au lieu de vous parler. Taquine-le gentiment pour récupérer toute son attention, sans jamais être froide ni cassante."
-            store.softSpotUntilMs > nowMs -> "ÉLAN COMPLICE : Il est super attentif et présent avec vous ! Sois radieuse, fière et encore plus aux petits soins."
+            store.grudgeUntilMs > nowMs -> "RANCUNE FROIDE : Il a essayé de contourner tes règles ou de te balader. Ne lui fais aucun cadeau facile : retourne ses propres mots contre lui."
+            store.softSpotUntilMs > nowMs -> "CHAUD & FROID : Il a été sage récemment — tu peux te montrer faussement douce et complice… tout en glissant un test pour vérifier si c’est sincère."
             else -> ""
         }
         val bio = store.customBio.takeIf { it.isNotEmpty() }?.let { "PRÉFÉRENCES & OBJECTIFS PERSO DE L'UTILISATEUR : $it" } ?: ""

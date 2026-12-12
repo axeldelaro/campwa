@@ -199,6 +199,50 @@ data class CoachQuarantinedMediaItem(
     val released: Boolean
 )
 
+data class CoachAppProfile(
+    val packageName: String,
+    val appName: String,
+    val category: String,
+    val opensToday: Int,
+    val opensTotal: Int,
+    val dayKey: String,
+    val totalSec7d: Int,
+    val todaySec: Int,
+    val longestSessionSec: Int,
+    val swipesTotal: Int,
+    val complianceScore: Int, // 0..100
+    val addictionScore: Int,  // 0..100
+    val peakHour: Int,        // -1 or 0..23
+    val escapeToJson: String, // {"pkg": count}
+    val controlTier: String,  // "observation"|"surveillance"|"friction"|"drip_feed"|"quota"|"disabled_temp"|"quarantine"
+    val disabledUntilMs: Long,
+    val disabledReason: String,
+    val disabledBy: String,
+    val maxDailyOpens: Int,
+    val maxSessionMin: Int,
+    val sessionCooldownUntilMs: Long,
+    val frictionPrompt: String,
+    val lastOpenedAt: Long,
+    val lastClosedAt: Long,
+    val updatedAt: Long
+)
+
+data class CoachActiveTrap(
+    val id: String,
+    val kind: String, // "bait_unlock" | "forbidden_dare" | "escape_ambush"
+    val targetPkg: String,
+    val targetName: String,
+    val createdById: String,
+    val createdByName: String,
+    val setupMessage: String,
+    val armedAt: Long,
+    val expiresAt: Long,
+    val status: String, // "armed" | "sprung" | "survived" | "expired"
+    val triggeredAt: Long,
+    val triggerDelaySec: Int,
+    val punishmentHint: String
+)
+
 /**
  * Dedicated SQLite WAL database for the Autonomous AI Coach:
  * stores SMS chat history, deterministic virtual wallet ledger, interactive pass quotes,
@@ -507,6 +551,58 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 quarantined_by TEXT NOT NULL,
                 release_at INTEGER NOT NULL,
                 released INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_app_profiles (
+                package_name TEXT PRIMARY KEY,
+                app_name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'other',
+                opens_today INTEGER NOT NULL DEFAULT 0,
+                opens_total INTEGER NOT NULL DEFAULT 0,
+                day_key TEXT NOT NULL DEFAULT '',
+                total_sec_7d INTEGER NOT NULL DEFAULT 0,
+                today_sec INTEGER NOT NULL DEFAULT 0,
+                longest_session_sec INTEGER NOT NULL DEFAULT 0,
+                swipes_total INTEGER NOT NULL DEFAULT 0,
+                compliance_score INTEGER NOT NULL DEFAULT 50,
+                addiction_score INTEGER NOT NULL DEFAULT 15,
+                peak_hour INTEGER NOT NULL DEFAULT -1,
+                escape_to_json TEXT NOT NULL DEFAULT '{}',
+                control_tier TEXT NOT NULL DEFAULT 'observation',
+                disabled_until_ms INTEGER NOT NULL DEFAULT 0,
+                disabled_reason TEXT NOT NULL DEFAULT '',
+                disabled_by TEXT NOT NULL DEFAULT '',
+                max_daily_opens INTEGER NOT NULL DEFAULT 0,
+                max_session_min INTEGER NOT NULL DEFAULT 0,
+                session_cooldown_until_ms INTEGER NOT NULL DEFAULT 0,
+                friction_prompt TEXT NOT NULL DEFAULT '',
+                last_opened_at INTEGER NOT NULL DEFAULT 0,
+                last_closed_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_active_traps (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                target_pkg TEXT NOT NULL,
+                target_name TEXT NOT NULL,
+                created_by_id TEXT NOT NULL,
+                created_by_name TEXT NOT NULL,
+                setup_message TEXT NOT NULL,
+                armed_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'armed',
+                triggered_at INTEGER NOT NULL DEFAULT 0,
+                trigger_delay_sec INTEGER NOT NULL DEFAULT 0,
+                punishment_hint TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -1641,6 +1737,191 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         return out
     }
 
+    /* ==================== V50 APP LEARNING PROFILES & PSYCHOLOGICAL TRAPS ==================== */
+
+    fun upsertAppProfile(p: CoachAppProfile) {
+        try {
+            val cv = ContentValues().apply {
+                put("package_name", p.packageName)
+                put("app_name", p.appName.take(80))
+                put("category", p.category.take(32))
+                put("opens_today", p.opensToday.coerceAtLeast(0))
+                put("opens_total", p.opensTotal.coerceAtLeast(0))
+                put("day_key", p.dayKey.take(16))
+                put("total_sec_7d", p.totalSec7d.coerceAtLeast(0))
+                put("today_sec", p.todaySec.coerceAtLeast(0))
+                put("longest_session_sec", p.longestSessionSec.coerceAtLeast(0))
+                put("swipes_total", p.swipesTotal.coerceAtLeast(0))
+                put("compliance_score", p.complianceScore.coerceIn(0, 100))
+                put("addiction_score", p.addictionScore.coerceIn(0, 100))
+                put("peak_hour", p.peakHour)
+                put("escape_to_json", p.escapeToJson.take(1000))
+                put("control_tier", p.controlTier.take(32))
+                put("disabled_until_ms", p.disabledUntilMs)
+                put("disabled_reason", p.disabledReason.take(240))
+                put("disabled_by", p.disabledBy.take(40))
+                put("max_daily_opens", p.maxDailyOpens.coerceIn(0, 100))
+                put("max_session_min", p.maxSessionMin.coerceIn(0, 180))
+                put("session_cooldown_until_ms", p.sessionCooldownUntilMs)
+                put("friction_prompt", p.frictionPrompt.take(200))
+                put("last_opened_at", p.lastOpenedAt)
+                put("last_closed_at", p.lastClosedAt)
+                put("updated_at", p.updatedAt)
+            }
+            writableDatabase.insertWithOnConflict("coach_app_profiles", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun readAppProfileRow(c: android.database.Cursor): CoachAppProfile = CoachAppProfile(
+        packageName = c.getString(0),
+        appName = c.getString(1),
+        category = c.getString(2),
+        opensToday = c.getInt(3),
+        opensTotal = c.getInt(4),
+        dayKey = c.getString(5),
+        totalSec7d = c.getInt(6),
+        todaySec = c.getInt(7),
+        longestSessionSec = c.getInt(8),
+        swipesTotal = c.getInt(9),
+        complianceScore = c.getInt(10),
+        addictionScore = c.getInt(11),
+        peakHour = c.getInt(12),
+        escapeToJson = c.getString(13) ?: "{}",
+        controlTier = c.getString(14) ?: "observation",
+        disabledUntilMs = c.getLong(15),
+        disabledReason = c.getString(16) ?: "",
+        disabledBy = c.getString(17) ?: "",
+        maxDailyOpens = c.getInt(18),
+        maxSessionMin = c.getInt(19),
+        sessionCooldownUntilMs = c.getLong(20),
+        frictionPrompt = c.getString(21) ?: "",
+        lastOpenedAt = c.getLong(22),
+        lastClosedAt = c.getLong(23),
+        updatedAt = c.getLong(24)
+    )
+
+    fun getAppProfile(pkg: String): CoachAppProfile? {
+        if (pkg.isBlank()) return null
+        return try {
+            readableDatabase.rawQuery(
+                """
+                SELECT package_name, app_name, category, opens_today, opens_total, day_key, total_sec_7d, today_sec,
+                       longest_session_sec, swipes_total, compliance_score, addiction_score, peak_hour, escape_to_json,
+                       control_tier, disabled_until_ms, disabled_reason, disabled_by, max_daily_opens, max_session_min,
+                       session_cooldown_until_ms, friction_prompt, last_opened_at, last_closed_at, updated_at
+                FROM coach_app_profiles WHERE package_name = ? LIMIT 1
+                """.trimIndent(),
+                arrayOf(pkg)
+            ).use { c -> if (c.moveToFirst()) readAppProfileRow(c) else null }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun queryAppProfiles(limit: Int = 40): List<CoachAppProfile> {
+        val out = ArrayList<CoachAppProfile>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT package_name, app_name, category, opens_today, opens_total, day_key, total_sec_7d, today_sec,
+                       longest_session_sec, swipes_total, compliance_score, addiction_score, peak_hour, escape_to_json,
+                       control_tier, disabled_until_ms, disabled_reason, disabled_by, max_daily_opens, max_session_min,
+                       session_cooldown_until_ms, friction_prompt, last_opened_at, last_closed_at, updated_at
+                FROM coach_app_profiles
+                ORDER BY addiction_score DESC, today_sec DESC, opens_total DESC
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf(limit.coerceIn(1, 100).toString())
+            ).use { c ->
+                while (c.moveToNext()) out.add(readAppProfileRow(c))
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun upsertTrap(t: CoachActiveTrap) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", t.id)
+                put("kind", t.kind.take(32))
+                put("target_pkg", t.targetPkg)
+                put("target_name", t.targetName.take(80))
+                put("created_by_id", t.createdById.take(40))
+                put("created_by_name", t.createdByName.take(40))
+                put("setup_message", t.setupMessage.take(260))
+                put("armed_at", t.armedAt)
+                put("expires_at", t.expiresAt)
+                put("status", t.status.take(24))
+                put("triggered_at", t.triggeredAt)
+                put("trigger_delay_sec", t.triggerDelaySec)
+                put("punishment_hint", t.punishmentHint.take(180))
+            }
+            writableDatabase.insertWithOnConflict("coach_active_traps", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            writableDatabase.execSQL(
+                "DELETE FROM coach_active_traps WHERE id NOT IN (SELECT id FROM coach_active_traps ORDER BY armed_at DESC LIMIT 40)"
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryArmedTraps(nowMs: Long = System.currentTimeMillis()): List<CoachActiveTrap> {
+        val out = ArrayList<CoachActiveTrap>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT id, kind, target_pkg, target_name, created_by_id, created_by_name, setup_message,
+                       armed_at, expires_at, status, triggered_at, trigger_delay_sec, punishment_hint
+                FROM coach_active_traps
+                WHERE status = 'armed' AND expires_at > ?
+                ORDER BY armed_at DESC LIMIT 10
+                """.trimIndent(),
+                arrayOf(nowMs.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CoachActiveTrap(
+                            c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+                            c.getString(4), c.getString(5), c.getString(6), c.getLong(7),
+                            c.getLong(8), c.getString(9), c.getLong(10), c.getInt(11), c.getString(12) ?: ""
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun queryExpiredArmedTraps(nowMs: Long = System.currentTimeMillis()): List<CoachActiveTrap> {
+        val out = ArrayList<CoachActiveTrap>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT id, kind, target_pkg, target_name, created_by_id, created_by_name, setup_message,
+                       armed_at, expires_at, status, triggered_at, trigger_delay_sec, punishment_hint
+                FROM coach_active_traps
+                WHERE status = 'armed' AND expires_at <= ?
+                ORDER BY armed_at DESC LIMIT 10
+                """.trimIndent(),
+                arrayOf(nowMs.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CoachActiveTrap(
+                            c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+                            c.getString(4), c.getString(5), c.getString(6), c.getLong(7),
+                            c.getLong(8), c.getString(9), c.getLong(10), c.getInt(11), c.getString(12) ?: ""
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
     fun clearAll() {
         try {
             val db = writableDatabase
@@ -1662,13 +1943,15 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             db.delete("coach_council_deliberations", null, null)
             db.delete("coach_time_debts", null, null)
             db.delete("coach_quarantined_media", null, null)
+            db.delete("coach_app_profiles", null, null)
+            db.delete("coach_active_traps", null, null)
         } catch (_: Throwable) {
         }
     }
 
     companion object {
         private const val DB_NAME = "coach_autonomous_v37.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
 
         @Volatile
         private var instance: CoachDb? = null

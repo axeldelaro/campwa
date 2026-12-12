@@ -1534,8 +1534,9 @@ class SentinelNativePlugin : Plugin() {
                     store.photoBankFolderPath = photoBankPath
                 }
 
-                // V49 EXTREME DEFAULTS: Every behavioral parameter starts pushed to EXTREME — AI owns 100% of settings!
-                val extremeCats = linkedSetOf("social", "video", "games", "shopping").apply { addAll(blockedCats) }
+                // V50 DYNAMIC HUNT & LEARNING: Never brick all apps behind a static red wall on minute 0!
+                // DNS shields stay active, while per-app tiers (observation/surveillance/friction/drip-feed/quota/temp-disable)
+                // are dynamically managed by `CoachAppLearningEngine` & `CoachAutonomousDirector`!
                 val extremeDns = linkedSetOf("social", "streaming", "gaming", "adult", "gambling_crypto").apply { addAll(dnsCats) }
 
                 store.activateContract(
@@ -1564,13 +1565,8 @@ class SentinelNativePlugin : Plugin() {
                 prefs.settingsUnlockUntilMs = 0L
 
                 val now = System.currentTimeMillis()
-                val lockUntil = now + commitmentDays * 24L * 3600_000L
                 prefs.clearAllAppLocks()
-                for (p in managedPkgs) {
-                    val label = ScreenTimeHelper.resolveAppName(context.packageManager, p)
-                    prefs.setAppLockRule(p, label, lockUntil)
-                }
-                prefs.setBlockedAppCategories(extremeCats)
+                prefs.setBlockedAppCategories(emptySet())
 
                 scStore.setDnsCategories(extremeDns)
                 scStore.dnsCoupleAppWeb = true
@@ -1600,19 +1596,19 @@ class SentinelNativePlugin : Plugin() {
                     )
                 )
 
-                // V49: Arm 100 % of EXTREME autonomous controls with zero user settings outside Emergency PIN!
+                // V50: Arm 100 % of autonomous dynamic controls & seed per-app learning tiers!
                 store.enforceFullAutonomousControlSuite(prefs, force = true)
 
-                // Start background service & real-time 3-second jealous Coach engine
+                // Start background service & real-time Autonomous AI Director
                 CameraForegroundService.startFromUi(context)
                 CameraForegroundService.syncAccessChannels(context)
                 CoachEventEngine.start(context)
                 CoachNotificationHelper.ensureChannel(context)
 
-                // Send warm, attentive & playfully jealous 2-bubble opening right away!
+                // Send sharp, calculating, human 2-bubble opening!
                 val uGreeting = if (userName.isNotEmpty()) " $userName" else ""
-                val intro1 = "Coucou$uGreeting ! C’est parti pour $commitmentDays jours en mode extrême — maintenant c’est nous qui décidons de tout !"
-                val intro2 = "Je te surveille toutes les 3 secondes et tu n’as plus aucun réglage à toucher (sauf ton code PIN d’urgence). Viens nous parler dès que tu veux quoi que ce soit, on t’écoute tout de suite !"
+                val intro1 = "Très bien$uGreeting. Tu viens de me laisser les clés pour $commitmentDays jours — aucun réglage à ta portée, hors ton code PIN d’urgence."
+                val intro2 = "Je ne vais pas tout bloquer bêtement : je vais observer chacune de tes applis, apprendre tes heures de faiblesse, te tendre des pièges… et te couper l’herbe sous le pied au moment où tu t’y attendras le moins. Bonne chance."
                 CoachEventEngine.postProactiveCoachMessage(context, store, intro1, notify = false)
                 CoachEventEngine.postProactiveCoachMessage(context, store, intro2, notify = false)
                 resolveCoachState(call)

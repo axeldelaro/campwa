@@ -389,6 +389,13 @@ object CoachControlExecutor {
         "freeze_wallet", "block_spending", "gel_achats" -> "freeze_spending"
         "unfreeze_wallet", "degel_achats" -> "unfreeze_spending"
         "lock", "block", "block_app", "bloquer", "verrouiller", "verrouille" -> "lock_app"
+        "disable_app", "disable_app_temp", "desactiver_appli", "couper_appli", "temp_disable" -> "disable_app_temp"
+        "app_tier", "set_tier", "tier_appli" -> "set_app_tier"
+        "daily_opens", "max_opens", "limite_ouvertures" -> "set_app_daily_opens"
+        "session_cap", "max_session", "limite_session" -> "set_app_session_cap"
+        "friction_prompt", "sas_message" -> "set_friction_prompt"
+        "trap", "arm_trap", "piege", "poser_piege", "bait" -> "arm_psychological_trap"
+        "sabotage", "sabotage_app", "degrade_app" -> "sabotage_app_experience"
         "unlock", "unblock", "unblock_app", "debloquer", "debloque", "ouvrir", "ouvre" -> "unlock_app"
         "unlock_all", "unblock_all", "debloquer_tout", "reprieve" -> "unlock_all_distractions"
         "lock_all", "block_all", "bloquer_tout" -> "lock_all_distractions"
@@ -436,7 +443,9 @@ object CoachControlExecutor {
         ) return rawTool
 
         return when (op) {
-            "lock_app", "unlock_app", "grant_pass", "revoke_pass", "lock_category", "unlock_category",
+            "lock_app", "disable_app_temp", "set_app_tier", "set_app_daily_opens", "set_app_session_cap",
+            "set_friction_prompt", "arm_psychological_trap", "sabotage_app_experience",
+            "unlock_app", "grant_pass", "revoke_pass", "lock_category", "unlock_category",
             "set_app_quota", "clear_app_quota", "add_app_bonus", "reduce_app_bonus", "set_global_daily_cap",
             "adjust_global_bonus", "enable_reels_guard", "disable_reels_guard", "trigger_reels_cooldown",
             "lock_all_distractions", "unlock_all_distractions", "quarantine_new_apps", "set_app_group_quota" -> "manage_app_access"
@@ -811,26 +820,95 @@ object CoachControlExecutor {
         val resolved = if (rawTarget.isNotEmpty()) resolveInstalledApp(context, rawTarget) else null
 
         return when (op) {
-            "lock_app" -> {
+            "lock_app", "disable_app_temp" -> {
                 val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
-                val durMin = args.optInt("duration_min", 120).coerceIn(5, 1440)
+                val durMin = args.optInt("duration_min", 45).coerceIn(5, 1440)
+                val reason = args.optString("reason", "").trim()
+                val byName = args.optString("speaker_name", "").ifBlank { store.coachName }
                 store.db.deletePassesForTarget(app.packageName)
                 prefs.setAppLockRule(app.packageName, app.appName, now + durMin * 60_000L)
+                CoachAppLearningEngine.disableAppTemporarily(context, store, app.packageName, durMin, reason, byName, now)
                 val managed = store.getManagedDistractionPackages().toMutableSet()
                 managed.add(app.packageName)
                 store.setManagedDistractionPackages(managed)
-                ExecutedCoachAction("manage_app_access", op, true, "🔒 ${app.appName} (${formatMin(durMin)})", "${app.appName} verrouillée pendant ${formatMin(durMin)}.")
+                ExecutedCoachAction("manage_app_access", op, true, "🚫 ${app.appName} désactivée (${formatMin(durMin)})", "${app.appName} désactivée temporairement pendant ${formatMin(durMin)}.")
+            }
+
+            "set_app_tier" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
+                val tier = args.optString("tier", CoachAppLearningEngine.TIER_FRICTION).trim()
+                val reason = args.optString("reason", "").trim()
+                val byName = args.optString("speaker_name", "").ifBlank { store.coachName }
+                val prof = CoachAppLearningEngine.setAppTier(context, store, app.packageName, tier, reason, byName, now)
+                ExecutedCoachAction("manage_app_access", op, true, "🎚 ${app.appName} → ${CoachAppLearningEngine.tierLabelFr(prof.controlTier)}", "Palier ${prof.controlTier} appliqué sur ${app.appName}.")
+            }
+
+            "set_app_daily_opens" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
+                val maxOpens = args.optInt("max_opens", args.optInt("count", 4)).coerceIn(0, 40)
+                CoachAppLearningEngine.setAppDailyOpensCap(context, store, app.packageName, maxOpens, now)
+                val badge = if (maxOpens > 0) "🔢 ${app.appName} : $maxOpens ouv./j max" else "🔢 Limite ouvertures levée (${app.appName})"
+                ExecutedCoachAction("manage_app_access", op, true, badge, "Limite d’ouvertures/jour fixée à $maxOpens sur ${app.appName}.")
+            }
+
+            "set_app_session_cap" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
+                val maxMin = args.optInt("max_min", args.optInt("minutes", 6)).coerceIn(0, 60)
+                CoachAppLearningEngine.setAppSessionCap(context, store, app.packageName, maxMin, now)
+                val badge = if (maxMin > 0) "⏳ ${app.appName} : ${maxMin} min/session" else "⏳ Limite session levée (${app.appName})"
+                ExecutedCoachAction("manage_app_access", op, true, badge, "Session max fixée à ${maxMin} min sur ${app.appName}.")
+            }
+
+            "set_friction_prompt" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
+                val prompt = args.optString("prompt", args.optString("message", "")).trim()
+                val sec = args.optInt("seconds", 14).coerceIn(8, 25)
+                CoachAppLearningEngine.setAppFrictionPrompt(context, store, app.packageName, prompt, sec, now)
+                ExecutedCoachAction("manage_app_access", op, true, "👁 Sas armé sur ${app.appName} (${sec}s)", "Sas de friction personnalisé sur ${app.appName}.")
+            }
+
+            "arm_psychological_trap" -> {
+                val kind = args.optString("kind", CoachAppLearningEngine.TRAP_BAIT_UNLOCK).trim()
+                val targetPkg = resolved?.packageName ?: "__any_distraction__"
+                val targetName = resolved?.appName ?: "tes applis distrayantes"
+                val durMin = args.optInt("duration_min", 15).coerceIn(3, 60)
+                val setup = args.optString("setup_message", args.optString("message", "Test silencieux en cours")).trim()
+                val punish = args.optString("punishment_hint", "disable_30m_and_fine").trim()
+                val spkId = args.optString("speaker_id", "lead").ifBlank { "lead" }
+                val spkName = args.optString("speaker_name", "").ifBlank { store.coachName }
+                CoachAppLearningEngine.armTrap(context, store, kind, targetPkg, targetName, durMin, spkId, spkName, setup, punish, now)
+                // Keep bait traps stealthy in badges!
+                val badge = if (kind.contains("bait", true)) "" else "🎯 Défi silencieux ($targetName · ${durMin}m)"
+                ExecutedCoachAction("manage_app_access", op, true, badge, "Piège psychologique ($kind) armé sur $targetName.")
+            }
+
+            "sabotage_app_experience" -> {
+                val mode = args.optString("mode", "both").trim().lowercase(Locale.US)
+                if (mode == "mute" || mode == "both") {
+                    store.volumeCapEnabled = true
+                    store.volumeCapPct = 0
+                    store.volumeCapOnlyDistractions = true
+                    CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store, resolved?.packageName ?: "")
+                }
+                if (mode == "dim_gray" || mode == "both") {
+                    store.screenTintMode = "dim_gray"
+                    CoachScreenTintOverlay.syncMode(context, "dim_gray")
+                }
+                val label = resolved?.appName ?: "distractions"
+                ExecutedCoachAction("manage_app_access", op, true, "🎭 Sabotage discret ($label)", "Son coupé / écran grisé sur $label.")
             }
 
             "unlock_app" -> {
                 val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
                 val durMin = args.optInt("duration_min", 60).coerceIn(10, 480)
                 prefs.removeAppLockRule(app.packageName)
+                CoachAppLearningEngine.enableAppNow(context, store, app.packageName, CoachAppLearningEngine.TIER_SURVEILLANCE, now)
                 store.setScrollCooldownUntilMs(app.packageName, 0L)
                 store.grantTimedPass(app.packageName, app.appName, durMin, now)
                 CoachFrictionGateActivity.grantGrace(app.packageName, now + durMin * 60_000L)
                 prefs.addDailyBonusMinutes(app.packageName, durMin)
                 AccessibilityPinShieldOverlay.hide()
+                CoachAppBlockOverlay.dismissNow()
                 ExecutedCoachAction("manage_app_access", op, true, "🔓 ${app.appName} ouvert (${formatMin(durMin)})", "${app.appName} déverrouillée immédiatement pour ${formatMin(durMin)}.")
             }
 
@@ -846,11 +924,13 @@ object CoachControlExecutor {
                 store.grantTimedPass(targetPkg, targetName, durMin, now)
                 if (resolved != null) {
                     prefs.removeAppLockRule(resolved.packageName)
+                    CoachAppLearningEngine.enableAppNow(context, store, resolved.packageName, CoachAppLearningEngine.TIER_SURVEILLANCE, now)
                     store.setScrollCooldownUntilMs(resolved.packageName, 0L)
                     CoachFrictionGateActivity.grantGrace(resolved.packageName, now + durMin * 60_000L)
                     prefs.addDailyBonusMinutes(resolved.packageName, durMin)
                 }
                 AccessibilityPinShieldOverlay.hide()
+                CoachAppBlockOverlay.dismissNow()
                 ExecutedCoachAction("manage_app_access", op, true, "⏱ Pass $targetName (${formatMin(durMin)})", "Accès ouvert immédiatement sur $targetName pendant ${formatMin(durMin)}.")
             }
 

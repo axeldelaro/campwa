@@ -71,11 +71,12 @@ object CoachScrollQuotaEngine {
         val nextSession = (sessionSwipesByPkg[pkg] ?: 0) + 1
         sessionSwipesByPkg[pkg] = nextSession
         store.incrementScrollSwipesToday()
+        CoachAppLearningEngine.onAppScrolled(context, store, pkg, nowMs)
 
         val appName = ScreenTimeHelper.resolveAppName(context.packageManager, pkg)
         val remaining = limit - nextSession
 
-        // Subtle jealous warning at 3 swipes left!
+        // Subtle mocking warning at 3 swipes left!
         if (remaining == 3 && !CoachEventEngine.isAnyModalOverlayShowing() &&
             (nowMs - (lastWarnMsByPkg[pkg] ?: 0L)) > 45_000L
         ) {
@@ -83,7 +84,7 @@ object CoachScrollQuotaEngine {
             val spk = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
             CoachFloatingPresenceOverlay.show(
                 context,
-                "Hé ! Plus que 3 swipes sur $appName avant que je coupe ($nextSession/$limit) — viens plutôt me voir !",
+                "Encore 3 swipes sur $appName ($nextSession/$limit) et je te coupe le robinet. Profite bien de tes dernières secondes…",
                 5_000L,
                 spk?.id,
                 spk?.name
@@ -96,14 +97,26 @@ object CoachScrollQuotaEngine {
             val untilMs = nowMs + coolMin * 60_000L
             store.setScrollCooldownUntilMs(pkg, untilMs)
             store.adjustMood(+5, "Quota de $limit swipes atteint sur $appName")
+            CoachAppLearningEngine.markAppCutOrLeft(pkg, appName, nowMs)
+            CoachAppLearningEngine.recordCompliance(store, pkg, obeyed = false, nowMs = nowMs)
 
             val speaker = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
+            val cutReason = "$limit swipes en pilote automatique sur $appName. Je te coupe l’accès $coolMin min — tu me remercieras ou tu viendras négocier."
+            CoachAppBlockOverlay.show(
+                context = context,
+                mode = com.sentinelcam.app.control.AppBlockActivity.MODE_SCROLL_QUOTA,
+                pkg = pkg,
+                appName = appName,
+                untilMs = untilMs,
+                customReason = cutReason,
+                speakerNameOverride = speaker?.name ?: store.coachName
+            )
             CoachEventEngine.postProactiveCoachMessage(
                 context = context,
                 store = store,
-                body = "Stop au scroll ! Tu viens de faire $limit swipes sur $appName sans me parler… Je te mets une pause de $coolMin min pour te garder avec moi !",
+                body = cutReason,
                 notify = true,
-                actionsJson = JSONArray().put("📜 Quota $limit swipes · Pause ${coolMin}m").toString(),
+                actionsJson = JSONArray().put("📜 Scroll coupé ($limit swipes · ${coolMin}m)").toString(),
                 speakerId = speaker?.id,
                 speakerName = speaker?.name
             )

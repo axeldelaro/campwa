@@ -193,6 +193,24 @@ export interface CoachRuleItem {
   violations: number;
 }
 
+export interface CoachAppProfileItem {
+  packageName: string;
+  appName: string;
+  category: string;
+  opensToday: number;
+  todaySec: number;
+  addictionScore: number;
+  controlTier: string;
+  controlTierLabel: string;
+  disabledUntilMs: number;
+  disabledReason: string;
+  disabledBy: string;
+  maxDailyOpens: number;
+  maxSessionMin: number;
+  peakHour: number;
+  topEscapeAppName: string;
+}
+
 export interface CoachScheduledPingItem {
   id: string;
   triggerAt: number;
@@ -280,6 +298,9 @@ export interface CoachState {
   liveWatchdogActive?: boolean;
   liveWatchedAppName?: string;
   liveAwaySeconds?: number;
+  lastDirectorMove?: string;
+  armedTrapsCount?: number;
+  appProfiles?: CoachAppProfileItem[];
   apiCallsToday: number;
 
   pendingNegotiatePkg: string;

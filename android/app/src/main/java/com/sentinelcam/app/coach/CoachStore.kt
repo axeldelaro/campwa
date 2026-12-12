@@ -1247,6 +1247,49 @@ class CoachStore(context: Context) {
         get() = prefs.getBoolean(K_V49_EXTREME_MIGRATED, false)
         set(value) { prefs.edit().putBoolean(K_V49_EXTREME_MIGRATED, value).commit() }
 
+    var v50DynamicHuntMigrated: Boolean
+        get() = prefs.getBoolean(K_V50_HUNT_MIGRATED, false)
+        set(value) { prefs.edit().putBoolean(K_V50_HUNT_MIGRATED, value).commit() }
+
+    var v50ManipulativeCouncilMigrated: Boolean
+        get() = prefs.getBoolean(K_V50_COUNCIL_MIGRATED, false)
+        set(value) { prefs.edit().putBoolean(K_V50_COUNCIL_MIGRATED, value).commit() }
+
+    var lastDirectorMove: String
+        get() = prefs.getString(K_V50_LAST_DIR_MOVE, "") ?: ""
+        set(value) { prefs.edit().putString(K_V50_LAST_DIR_MOVE, value.take(180)).commit() }
+
+    var lastDirectorAtMs: Long
+        get() = prefs.getLong(K_V50_LAST_DIR_AT, 0L)
+        set(value) { prefs.edit().putLong(K_V50_LAST_DIR_AT, value).commit() }
+
+    var lastDirectorLlmAtMs: Long
+        get() = prefs.getLong(K_V50_LAST_DIR_LLM_AT, 0L)
+        set(value) { prefs.edit().putLong(K_V50_LAST_DIR_LLM_AT, value).commit() }
+
+    fun getRecentDirectorWeapons(): List<String> {
+        val raw = prefs.getString(K_V50_LAST_WEAPONS, "[]") ?: "[]"
+        val out = ArrayList<String>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) out.add(s)
+            }
+        } catch (_: Throwable) {}
+        return out
+    }
+
+    fun recordDirectorWeapon(weapon: String) {
+        val clean = weapon.trim()
+        if (clean.isEmpty()) return
+        val list = getRecentDirectorWeapons().toMutableList()
+        list.add(0, clean)
+        val arr = JSONArray()
+        for (w in list.take(5)) arr.put(w)
+        prefs.edit().putString(K_V50_LAST_WEAPONS, arr.toString()).commit()
+    }
+
     /* ==================== V47 LIVE DIAGNOSTICS & ACTION AUDIT LOG ==================== */
 
     var lastLlmStatus: String
@@ -1321,28 +1364,30 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putLong(K_LAST_PROACTIVE_SANC, value).commit() }
 
     /**
-     * V49 EXTREME Autonomous Control Activation:
-     * Pushes EVERY protective, behavioral & jealous proactivity setting to EXTREME by default.
-     * Zero user settings outside Emergency PIN — ONLY the AI Council can relax or adjust them!
+     * V50 Dynamic Hunt & Continuous Learning Autonomous Suite:
+     * - Replaces the blanket "block all 4 categories at minute 0" wall (which starved every other feature!)
+     *   with per-app progressive learning (`CoachAppLearningEngine`) + ALL behavioral shields genuinely active.
+     * - Zero user settings outside Emergency PIN — ONLY the AI Council decides tiers, disables & traps!
      */
     fun enforceFullAutonomousControlSuite(
         portalPrefs: com.sentinelcam.app.storage.PortalPreferences,
         force: Boolean = false
     ) {
         if (!coachEnabled) return
-        val alreadyExtreme = extremeSuiteMigratedV49 && prefs.getBoolean(K_V45_SUITE_ARMED, false)
-        if (!force && alreadyExtreme) return
+        val alreadyV50 = v50DynamicHuntMigrated && prefs.getBoolean(K_V45_SUITE_ARMED, false)
+        if (!force && alreadyV50) return
 
         proactivityBoostMigratedV48 = true
         extremeSuiteMigratedV49 = true
+        v50DynamicHuntMigrated = true
 
-        // Maximum autonomous personality & Council rivalry
+        // Maximum autonomous personality & Council dynamic
         baseStrictness = 4
         moodVolatility = 3
         proactivityLevel = 3
         councilEnabled = true
 
-        // Extreme anti-dopamine & surgical feed blocks
+        // All surgical & anti-dopamine shields armed
         blockYoutubeShorts = true
         blockInstagramReels = true
         blockSnapSpotlight = true
@@ -1356,42 +1401,42 @@ class CoachStore(context: Context) {
         simulatedCallsEnabled = true
         mediaQuarantineAutoAllowed = true
 
-        // Extreme overlays, media drops & wallpaper rotation
+        // Rich overlays, media drops & wallpaper rotation
         floatingPresenceEnabled = true
         floatingPresenceFreq = 3
         photoBankAutoEnabled = true
         photoBankVideosEnabled = true
         photoBankVideoAudioEnabled = true
         mediaDropFrequency = 3
-        photoBankMinSec = 20
-        photoBankMaxSec = 120
+        photoBankMinSec = 15
+        photoBankMaxSec = 90
         wallpaperAutoMode = "mood"
         wallpaperTarget = "both"
 
-        // Extreme behavioral control thresholds (#3, #7, #12, #14, #15, #17, #18)
+        // Working, balanced-but-relentless behavioral control thresholds so EVERY shield actually fires!
         sedentaryGuardEnabled = true
         sedentaryScreenMin = 35
-        sedentaryRequiredSteps = 200
+        sedentaryRequiredSteps = 150
         scrollQuotaEnabled = true
-        scrollQuotaLimit = 10
-        scrollQuotaCooldownMin = 25
+        scrollQuotaLimit = 12
+        scrollQuotaCooldownMin = 15
         dripFeedEnabled = true
-        dripSliceMin = 4
-        dripIntervalMin = 120
+        dripSliceMin = 5
+        dripIntervalMin = 60
         volumeCapEnabled = true
-        volumeCapPct = 15
+        volumeCapPct = 20
         volumeCapOnlyDistractions = true
         autoKillMediaOnOrder = true
         frictionGateEnabled = true
-        frictionGateSec = 25
+        frictionGateSec = 12
         frictionGateRequireReason = true
         pickupGuardEnabled = true
-        maxPickupsPerHour = 6
-        dailyPickupLimit = 30
-        pickupCooldownMin = 15
+        maxPickupsPerHour = 8
+        dailyPickupLimit = 35
+        pickupCooldownMin = 12
         continuousSessionLimitMin = 8
 
-        // Extreme Live Screen Takeover ("TeamViewer IA" + Vision + Typing + Voice!)
+        // Live Screen Takeover ("TeamViewer IA" + Vision + Typing + Voice)
         liveTakeoverEnabled = true
         liveTakeoverProactive = true
         liveTakeoverVisionEnabled = true
@@ -1399,19 +1444,24 @@ class CoachStore(context: Context) {
         liveTakeoverVoiceEnabled = true
         liveTakeoverFrequency = 3
 
-        // Extreme system & category shields (keeping Settings, Play Store & Emergency Calls accessible!)
+        // System shields WITHOUT bricking all 4 categories at minute 0 (AI dynamically disables/throttles apps!)
         portalPrefs.quickSettingsGuardEnabled = true
         portalPrefs.parentQuarantineNewApps = true
         portalPrefs.incognitoBlockEnabled = true
         portalPrefs.curfewEnabled = true
-        portalPrefs.curfewStartMin = 22 * 60 + 30
+        portalPrefs.curfewStartMin = 23 * 60
         portalPrefs.curfewEndMin = 7 * 60
         portalPrefs.curfewDaysMask = 127
-        portalPrefs.reelsSwipeLimit = 5
-        portalPrefs.reelsCooldownMin = 30
-        val mergedCats = portalPrefs.getBlockedAppCategories().toMutableSet()
-        mergedCats.addAll(listOf("social", "video", "games", "shopping"))
-        portalPrefs.setBlockedAppCategories(mergedCats)
+        portalPrefs.reelsSwipeLimit = 6
+        portalPrefs.reelsCooldownMin = 20
+        portalPrefs.setBlockedAppCategories(emptySet())
+        portalPrefs.clearAllAppLocks()
+
+        // Seed initial per-app dynamic tiers so learning & progressive hunting start immediately!
+        try {
+            CoachAppLearningEngine.seedInitialProfilesIfNeeded(appContext, this)
+        } catch (_: Throwable) {
+        }
 
         prefs.edit().putBoolean(K_V45_SUITE_ARMED, true).commit()
     }
@@ -2149,6 +2199,12 @@ class CoachStore(context: Context) {
         private const val K_V48_LAST_HOP_MS = "v48_last_app_hop_ms"
         private const val K_V48_BOOST_MIGRATED = "v48_proactivity_boost_migrated"
         private const val K_V49_EXTREME_MIGRATED = "v49_extreme_suite_migrated"
+        private const val K_V50_HUNT_MIGRATED = "v50_dynamic_hunt_migrated"
+        private const val K_V50_COUNCIL_MIGRATED = "v50_manipulative_council_migrated"
+        private const val K_V50_LAST_DIR_MOVE = "v50_last_director_move"
+        private const val K_V50_LAST_DIR_AT = "v50_last_director_at_ms"
+        private const val K_V50_LAST_DIR_LLM_AT = "v50_last_director_llm_at_ms"
+        private const val K_V50_LAST_WEAPONS = "v50_last_director_weapons"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

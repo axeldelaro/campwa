@@ -614,29 +614,43 @@ object CoachOfflineBrain {
             }
         }
 
-        // 0b. WARM COMPLIMENT OR PLAYFUL TEASING (Never coldly punish sweet compliments!)
+        // 0b. V50 MANIPULATIVE & CALCULATING RESPONSE TO FLATTERY, GUILT-TRIPPING, FAKE URGENCY & APP PROFILE QUERIES
         val asksUnlock = mentionedApp != null || mentionedCat != null || matchesAny(norm, "ouvre", "debloque", "pass", "gratuit", "moins cher")
         if (isFlattery && !asksUnlock) {
+            val topApp = store.db.queryAppProfiles(3).firstOrNull()
+            val trapReply = if (topApp != null && Random.nextInt(100) < 55) {
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_app_access")
+                    put("op", "arm_psychological_trap")
+                    put("kind", CoachAppLearningEngine.TRAP_BAIT_UNLOCK)
+                    put("pkg", topApp.packageName)
+                    put("duration_min", 10)
+                    put("setup_message", "Fausse récompense suite à flatterie")
+                })
+                "Mmmh, la flatterie soudaine$uName… Tu crois vraiment que je ne vois pas venir le coup ? Tiens, pour te remercier, je laisse ${topApp.appName} ouverte pendant 10 minutes. Voyons si tu as la discipline de ne pas y toucher."
+            } else {
+                "Très mignon d’essayer de m’amadouer$uName. Je prends le compliment… mais ça ne fera pas baisser mes tarifs d’un seul $cur."
+            }
             return CoachBrainDecision(
-                reply = "Oh c’est trop gentil$uName, tu me fais sourire ! Reste encore un peu avec moi au lieu d’aller sur tes applis, j’adore quand tu es comme ça.",
-                moodDelta = -6,
-                moodReason = "Compliment chaleureux",
-                memoryNote = null,
+                reply = trapReply,
+                moodDelta = -2,
+                moodReason = "Flatterie repérée",
+                memoryNote = "A tenté la flatterie pour détendre l’atmosphère.",
                 actions = actions,
                 engineSource = "offline",
-                trustDelta = +4,
-                userReaction = "💗",
+                trustDelta = -1,
+                userReaction = "😏",
                 choices = listOf(
-                    "💗 Je reste avec toi",
-                    "🖼 Montre-moi une photo",
-                    "🧊 Gèle mon écran 25s"
+                    "Je ne tente rien, promis",
+                    "Montre-moi ce que tu sais sur mes applis",
+                    "Propose-moi un vrai défi"
                 )
             )
         }
         val manipHit = isGuiltTrip || (isFakeUrgency && mentionedApp != null)
         if (manipHit) {
             val targetAppLabel = mentionedApp?.appName ?: "tes applis"
-            val cheapDeal = (store.computePassPrice(10, mentionedApp?.packageName ?: "__global__", now) * 0.7).toInt().coerceAtLeast(10)
+            val hikedPrice = (store.computePassPrice(10, mentionedApp?.packageName ?: "__global__", now) * 1.35).toInt().coerceAtLeast(25)
             if (mentionedApp != null) {
                 actions.put(JSONObject().apply {
                     put("tool", "manage_wallet")
@@ -644,27 +658,75 @@ object CoachOfflineBrain {
                     put("pkg", mentionedApp.packageName)
                     put("app_name", mentionedApp.appName)
                     put("duration_min", 10)
-                    put("price", cheapDeal)
+                    put("price", hikedPrice)
+                    put("quote_mode", "time_debt")
+                    put("debt_lock_min", 60)
+                    put("debt_start_hour", 21)
                 })
             }
             val reply = if (isGuiltTrip) {
-                "Hey, ne dis pas ça$uName… Je suis là pour prendre soin de toi justement ! Si tu as besoin de souffler, reste parler avec moi ou dis-moi ce qui te ferait plaisir."
+                "Tu joues vraiment la carte de la victime$uName ? C’est toi qui m’as confié les clés parce que tu sais très bien ce que tu fais quand personne ne te surveille. Assume, ou paie le prix."
             } else {
-                "Oh le coup du « c’est urgent » sur $targetAppLabel, je te connais par cœur$uName ! Allez, comme je t’écoute, je te prépare un petit pass de 10 min à $cheapDeal $cur — ou alors tu restes discuter avec moi à la place ?"
+                "Le classique « c’est urgent » sur $targetAppLabel$uName… Si c’est vraiment vital, tu n’auras aucun problème à payer $hikedPrice $cur + 1h de verrouillage ce soir en dette de temps. Sinon, tu avoues que c’était du bluff."
             }
             return CoachBrainDecision(
                 reply = reply,
-                moodDelta = +2,
-                moodReason = "Taquinerie sur $targetAppLabel",
+                moodDelta = +8,
+                moodReason = "Tentative de manipulation détectée sur $targetAppLabel",
+                memoryNote = "A sorti l’excuse « $userText » sur $targetAppLabel.",
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = -5,
+                userReaction = "🤨",
+                choices = listOf(
+                    "Ok j’avoue, c’était du bluff",
+                    "J’accepte ton devis salé",
+                    "Coupe-moi plutôt l’appli 30 min"
+                )
+            )
+        }
+
+        // 0b-bis. LEARNED APP PROFILE / TEMPORARY DISABLE DIRECT QUERIES
+        if (matchesAny(norm, "mon profil", "mes applis", "ce que tu sais", "mes habitudes", "apprentissage")) {
+            val top = store.db.queryAppProfiles(4)
+            val summary = if (top.isEmpty()) {
+                "Je commence tout juste à cartographier tes réflexes$uName. Utilise ton téléphone normalement, chaque ouverture m’en dit plus sur toi."
+            } else {
+                val lines = top.joinToString(" · ") { p ->
+                    "${p.appName} (${p.opensToday} ouv., risque ${p.addictionScore}/100, ${CoachAppLearningEngine.tierLabelFr(p.controlTier)})"
+                }
+                "Voilà ton dossier en direct$uName : $lines. Tu crois toujours être imprévisible ?"
+            }
+            return CoachBrainDecision(
+                reply = summary,
+                moodDelta = 0,
+                moodReason = null,
                 memoryNote = null,
                 actions = actions,
                 engineSource = "offline",
-                trustDelta = 0,
-                userReaction = "😏",
-                choices = listOf(
-                    "💗 Je reste avec toi plutôt",
-                    "🎯 Petit défi 20 min Focus"
-                )
+                userReaction = "👀",
+                choices = listOf("Désactive ma pire appli 30 min", "Tends-moi un piège", "Bilan de mes crédits")
+            )
+        }
+
+        if (mentionedApp != null && matchesAny(norm, "desactive ", "coupe ", "bloque ", "verrouille ") && !matchesAny(norm, "debloque", "reactive", "ouvre")) {
+            val dur = (requestedMin ?: 30).coerceIn(5, 360)
+            val reason = "Tu as demandé à ce que je te coupe ${mentionedApp.appName} — je m’exécute pendant ${CoachControlExecutor.formatMin(dur)}. Ne viens pas pleurer dans 5 minutes."
+            actions.put(JSONObject().apply {
+                put("tool", "manage_app_access")
+                put("op", "disable_app_temp")
+                put("pkg", mentionedApp.packageName)
+                put("duration_min", dur)
+                put("reason", reason)
+            })
+            return CoachBrainDecision(
+                reply = reason,
+                moodDelta = +3,
+                moodReason = "Désactivation ciblée de ${mentionedApp.appName}",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "😏"
             )
         }
 

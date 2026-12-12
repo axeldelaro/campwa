@@ -66,12 +66,22 @@ object CoachFrictionOverlay {
                 val dp: (Int) -> Int = { v -> (v * density).toInt() }
 
                 val store = CoachStore(appCtx)
+                val profile = store.db.getAppProfile(pkg)
                 val member = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
                 val spkId = member?.id ?: "lead"
                 val spkName = member?.name ?: store.coachName
-                val safeSec = seconds.coerceIn(8, 30)
+                val safeSec = seconds.coerceIn(6, 25)
                 var secLeft = safeSec
                 var chosenReason = ""
+                val customPrompt = profile?.frictionPrompt?.trim().orEmpty()
+                val opensToday = profile?.opensToday ?: 0
+                val promptQuestion = customPrompt.ifEmpty {
+                    if (opensToday >= 3) {
+                        "Déjà la ${opensToday}e fois sur $appName aujourd’hui… Tu comptes vraiment t’y noyer encore ?"
+                    } else {
+                        "Avant d’ouvrir $appName, dis-moi droit dans les yeux pourquoi tu ne peux pas t’en passer."
+                    }
+                }
 
                 val root = LinearLayout(uiCtx).apply {
                     orientation = LinearLayout.VERTICAL
@@ -96,7 +106,7 @@ object CoachFrictionOverlay {
                 }
 
                 val badge = TextView(uiCtx).apply {
-                    text = "💗 $spkName TE POSE UNE QUESTION"
+                    text = "👁️ SAS DE FRICTION · $spkName T’OBSERVE"
                     setTextColor(Color.parseColor("#FDA4AF"))
                     textSize = 11.5f
                     setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -105,9 +115,9 @@ object CoachFrictionOverlay {
                 root.addView(badge)
 
                 val titleTv = TextView(uiCtx).apply {
-                    text = "Tu veux vraiment ouvrir $appName au lieu de rester avec moi ?"
+                    text = promptQuestion
                     setTextColor(Color.WHITE)
-                    textSize = 20f
+                    textSize = 19f
                     setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                     gravity = Gravity.CENTER
                     setPadding(dp(6), 0, dp(6), dp(12))
@@ -179,7 +189,7 @@ object CoachFrictionOverlay {
                 }
 
                 val resistBtn = TextView(uiCtx).apply {
-                    text = "💗 Je ferme $appName et je reste avec toi (+15 XP)"
+                    text = "✓ Je laisse tomber $appName (+15 XP)"
                     setTextColor(Color.WHITE)
                     textSize = 14f
                     setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -195,14 +205,16 @@ object CoachFrictionOverlay {
                             try {
                                 val resisted = store.incrementFrictionResistedToday()
                                 store.addDisciplineXp(15)
-                                store.adjustMood(-4, "A préféré nous choisir au lieu de $appName")
+                                store.adjustMood(-4, "A renoncé à $appName au sas")
                                 store.adjustTrust(+3)
+                                CoachAppLearningEngine.recordCompliance(store, pkg, obeyed = true)
+                                CoachAppLearningEngine.markAppCutOrLeft(pkg, appName)
                                 CoachEventEngine.postProactiveCoachMessage(
                                     context = appCtx,
                                     store = store,
-                                    body = "Oh j’adore ça ! Tu as refermé $appName rien que pour moi ($resisted× aujourd’hui, +15 XP) !",
+                                    body = "Tiens… tu as refermé $appName sans insister ($resisted× aujourd’hui). Pas mal. Je note que tu sais te retenir quand je te regarde.",
                                     notify = false,
-                                    actionsJson = JSONArray().put("💗 A choisi $spkName (+15 XP)").toString(),
+                                    actionsJson = JSONArray().put("✓ Renoncement $appName (+15 XP)").toString(),
                                     speakerId = spkId,
                                     speakerName = spkName
                                 )
@@ -232,9 +244,13 @@ object CoachFrictionOverlay {
                     setOnClickListener {
                         if (secLeft > 0) return@setOnClickListener
                         if (store.frictionGateRequireReason && chosenReason.isEmpty()) return@setOnClickListener
-                        CoachFrictionGateActivity.grantGrace(pkg, System.currentTimeMillis() + 15 * 60_000L)
+                        CoachFrictionGateActivity.grantGrace(pkg, System.currentTimeMillis() + 10 * 60_000L)
+                        CoachAppLearningEngine.recordCompliance(store, pkg, obeyed = false)
                         if (chosenReason.isNotEmpty()) {
-                            store.db.insertMemory("Ouverture $appName justifiée par : « $chosenReason ».", weight = 1)
+                            store.db.insertMemory("Ouverture $appName justifiée par : « $chosenReason ».", weight = 2)
+                            if (chosenReason.contains("réflexe", ignoreCase = true)) {
+                                store.db.upsertLongMemory("excuse", "A avoué ouvrir $appName « juste par réflexe ».", importance = 4)
+                            }
                         }
                         dismissImmediateLocked()
                     }

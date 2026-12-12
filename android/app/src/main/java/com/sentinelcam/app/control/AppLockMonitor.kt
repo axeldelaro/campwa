@@ -168,16 +168,7 @@ class AppLockMonitor(
                 scStore.getWeeklySchedules().isNotEmpty()
             )
 
-        val v43HasWork = coachStore.coachEnabled && (
-            scStore.nuclearDetoxUntilMs > now ||
-                coachStore.sedentaryLockActive ||
-                coachStore.pickupCooldownUntilMs > now ||
-                coachStore.scrollQuotaEnabled ||
-                coachStore.hasAnyActiveScrollCooldown(now) ||
-                coachStore.dripFeedEnabled ||
-                coachStore.volumeCapEnabled ||
-                coachStore.frictionGateEnabled
-            )
+        val v43HasWork = coachStore.coachEnabled
 
         if (!lostEnabled && !mandatoryPending &&
             pausedUntil == 0L && !curfewConfigured && !hasEnabledSchedules &&
@@ -297,33 +288,123 @@ class AppLockMonitor(
                 }
             }
 
-            // === v43/v45 AUTONOMOUS COUNCIL DISCIPLINE CONTROLS (#3, #7, #12, #18) ===
+            // === v50 UNIFIED AUTONOMOUS COACH PER-APP RESTRICTIONS (ALL WORKING AT 0 MS!) ===
             if (coachStore.coachEnabled) {
-                val fgNameV43 = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
-                val isDistractionV43 = coachStore.isDistractionPackage(fgPkg)
+                val fgNameV50 = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
+                val isDistractionV50 = coachStore.isDistractionPackage(fgPkg)
+                val profile = coachStore.db.getAppProfile(fgPkg)
 
-                // #3 Anti-Sedentary Guard ("Bouge pour débloquer")
-                if (coachStore.sedentaryLockActive && isDistractionV43) {
-                    launchShield(AppBlockActivity.MODE_SEDENTARY, fgPkg, fgNameV43, now + 3_600_000L)
+                // A. Temporary App Disable or Quarantine decided by the AI (0 ms native overlay with custom reason!)
+                if (profile != null) {
+                    if (profile.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_QUARANTINE) {
+                        launchShield(
+                            mode = AppBlockActivity.MODE_QUARANTINE,
+                            pkg = fgPkg,
+                            appName = fgNameV50,
+                            untilMs = if (profile.disabledUntilMs > now) profile.disabledUntilMs else now + 12L * 3600_000L,
+                            customReason = profile.disabledReason,
+                            speakerName = profile.disabledBy
+                        )
+                        break
+                    }
+                    if (profile.disabledUntilMs > now) {
+                        launchShield(
+                            mode = AppBlockActivity.MODE_APP_LOCK,
+                            pkg = fgPkg,
+                            appName = fgNameV50,
+                            untilMs = profile.disabledUntilMs,
+                            customReason = profile.disabledReason,
+                            speakerName = profile.disabledBy
+                        )
+                        break
+                    }
+                }
+
+                // B. Newly installed app quarantine (works even when legacy scOn == false!)
+                if (scStore.getQuarantinedPackages().contains(fgPkg)) {
+                    launchShield(
+                        mode = AppBlockActivity.MODE_QUARANTINE,
+                        pkg = fgPkg,
+                        appName = fgNameV50,
+                        untilMs = now + 3_600_000L
+                    )
                     break
                 }
 
-                // #18 Hourly / Daily Pickup Quota Automatic Cooldown
+                // C. #3 Anti-Sedentary Guard ("Bouge pour débloquer")
+                if (coachStore.sedentaryLockActive && isDistractionV50) {
+                    launchShield(AppBlockActivity.MODE_SEDENTARY, fgPkg, fgNameV50, now + 3_600_000L)
+                    break
+                }
+
+                // D. #18 Hourly / Daily Pickup Quota Automatic Cooldown
                 val pickupCool = coachStore.pickupCooldownUntilMs
-                if (pickupCool > now && isDistractionV43) {
-                    launchShield(AppBlockActivity.MODE_PICKUP_COOLDOWN, fgPkg, fgNameV43, pickupCool)
+                if (pickupCool > now && isDistractionV50) {
+                    launchShield(AppBlockActivity.MODE_PICKUP_COOLDOWN, fgPkg, fgNameV50, pickupCool)
                     break
                 }
 
-                // #7 Universal Feed Scroll Quota Cooldown
+                // E. #7 Universal Feed Scroll Quota Cooldown
                 val scrollCool = coachStore.getScrollCooldownUntilMs(fgPkg, now)
                 if (scrollCool > now) {
-                    launchShield(AppBlockActivity.MODE_SCROLL_QUOTA, fgPkg, fgNameV43, scrollCool)
+                    launchShield(AppBlockActivity.MODE_SCROLL_QUOTA, fgPkg, fgNameV50, scrollCool)
                     break
                 }
 
-                // #12 Drip-Feed Mode ("Compte-gouttes" : X min every Y min)
-                if (coachStore.dripFeedEnabled && isDistractionV43) {
+                // F. Per-App Max Daily Opens (now LIVE in Coach Mode!)
+                if (profile != null && profile.maxDailyOpens > 0 && profile.opensToday > profile.maxDailyOpens) {
+                    launchShield(
+                        mode = AppBlockActivity.MODE_OPENS,
+                        pkg = fgPkg,
+                        appName = fgNameV50,
+                        untilMs = endOfTodayMs(now),
+                        customReason = "Tu as déjà ouvert $fgNameV50 ${profile.opensToday} fois aujourd’hui (max autorisé : ${profile.maxDailyOpens}). Reviens demain ou négocie."
+                    )
+                    break
+                }
+
+                // G. Per-App Max Session Duration + Automatic Cooldown (now LIVE in Coach Mode!)
+                if (profile != null && profile.maxSessionMin > 0) {
+                    if (profile.sessionCooldownUntilMs > now) {
+                        launchShield(
+                            mode = AppBlockActivity.MODE_SESSION,
+                            pkg = fgPkg,
+                            appName = fgNameV50,
+                            untilMs = profile.sessionCooldownUntilMs,
+                            customReason = "Tu viens de griller ta session de ${profile.maxSessionMin} min sur $fgNameV50. Pause imposée."
+                        )
+                        break
+                    }
+                    if (activeSessionPkg != fgPkg) {
+                        activeSessionPkg = fgPkg
+                        activeSessionStartMs = now
+                    }
+                    val elapsedMs = now - activeSessionStartMs
+                    val maxMs = profile.maxSessionMin * 60_000L
+                    if (elapsedMs >= maxMs) {
+                        val coolUntil = now + 15 * 60_000L
+                        coachStore.db.upsertAppProfile(profile.copy(sessionCooldownUntilMs = coolUntil, updatedAt = now))
+                        activeSessionPkg = null
+                        activeSessionStartMs = 0L
+                        launchShield(
+                            mode = AppBlockActivity.MODE_SESSION,
+                            pkg = fgPkg,
+                            appName = fgNameV50,
+                            untilMs = coolUntil,
+                            customReason = "${profile.maxSessionMin} minutes d’affilée sur $fgNameV50 : c’est terminé. Je coupe 15 min."
+                        )
+                        break
+                    } else {
+                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, (maxMs - elapsedMs).coerceIn(3_000L, 600_000L))
+                    }
+                }
+
+                // H. #12 Drip-Feed Mode ("Compte-gouttes" : X min every Y min — for drip_feed tier or active distractions!)
+                val shouldDrip = coachStore.dripFeedEnabled && (
+                    profile?.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_DRIP_FEED ||
+                        (isDistractionV50 && profile?.controlTier != com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_OBSERVATION)
+                    )
+                if (shouldDrip) {
                     val drip = com.sentinelcam.app.coach.CoachDripFeedEngine.evaluateForegroundDistraction(
                         appContext,
                         coachStore,
@@ -331,7 +412,7 @@ class AppLockMonitor(
                         now
                     )
                     if (drip.blocked) {
-                        launchShield(AppBlockActivity.MODE_DRIP_FEED, fgPkg, fgNameV43, drip.nextWindowAtMs)
+                        launchShield(AppBlockActivity.MODE_DRIP_FEED, fgPkg, fgNameV50, drip.nextWindowAtMs)
                         break
                     } else {
                         nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, drip.remainingMs)
@@ -619,22 +700,27 @@ class AppLockMonitor(
                 }
             }
 
-            // #17 Mindful Friction Gate (10-30s breathing + Council justification BEFORE opening an allowed leisure app!)
+            // #17 Mindful Friction Gate (triggers on friction-tier or high-addiction apps, NOT on silent bait traps!)
             if (coachStore.coachEnabled && coachStore.frictionGateEnabled &&
                 !CoachEventEngine.isAnyModalOverlayShowing() &&
-                coachStore.isDistractionPackage(fgPkg) &&
                 !com.sentinelcam.app.coach.CoachFrictionGateActivity.hasActiveGrace(fgPkg, now) &&
                 (now - lastFrictionLaunchMs) > 2_500L
             ) {
-                lastFrictionLaunchMs = now
-                val label = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
-                com.sentinelcam.app.coach.CoachFrictionGateActivity.launch(
-                    appContext,
-                    fgPkg,
-                    label,
-                    coachStore.frictionGateSec
-                )
-                break
+                val fProf = coachStore.db.getAppProfile(fgPkg)
+                val wantsFriction = fProf?.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_FRICTION ||
+                    (fProf != null && fProf.addictionScore >= 50 && fProf.controlTier != com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_OBSERVATION) ||
+                    (fProf == null && coachStore.isDistractionPackage(fgPkg))
+                if (wantsFriction) {
+                    lastFrictionLaunchMs = now
+                    val label = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
+                    com.sentinelcam.app.coach.CoachFrictionGateActivity.launch(
+                        appContext,
+                        fgPkg,
+                        label,
+                        coachStore.frictionGateSec
+                    )
+                    break
+                }
             }
         }
 
@@ -718,16 +804,7 @@ class AppLockMonitor(
             prefs.getAppQuotas().isNotEmpty() ||
             prefs.getAppGroupQuotas().isNotEmpty() ||
             scStore.selfControlEnabled ||
-            (coachStore.coachEnabled && (
-                scStore.nuclearDetoxUntilMs > now ||
-                    coachStore.sedentaryLockActive ||
-                    coachStore.pickupCooldownUntilMs > now ||
-                    coachStore.scrollQuotaEnabled ||
-                    coachStore.hasAnyActiveScrollCooldown(now) ||
-                    coachStore.dripFeedEnabled ||
-                    coachStore.volumeCapEnabled ||
-                    coachStore.frictionGateEnabled
-                ))
+            coachStore.coachEnabled
         if (hasWork) {
             handler.post(pollRunnable)
         }
@@ -770,19 +847,43 @@ class AppLockMonitor(
         scStore.recordReclaimedAction(pkg, reason, estimatedSavedMin = 8)
     }
 
-    private fun launchShield(mode: String, pkg: String, appName: String, untilMs: Long) {
+    private fun launchShield(
+        mode: String,
+        pkg: String,
+        appName: String,
+        untilMs: Long,
+        customReason: String = "",
+        speakerName: String = ""
+    ) {
         val now = System.currentTimeMillis()
         if (now - lastShieldLaunchMs < 1_000L) return
         lastShieldLaunchMs = now
 
         if (coachStore.coachEnabled && mode != AppBlockActivity.MODE_BYPASS && mode != AppBlockActivity.MODE_MANDATORY_MSG) {
+            com.sentinelcam.app.coach.CoachAppLearningEngine.markAppCutOrLeft(pkg, appName, now)
             CoachEventEngine.onBlockedAppAttempt(appContext, pkg, appName, mode)
         }
 
-        // v35: On Xiaomi MIUI / HyperOS and strict OEMs, background startActivity() is silently
-        // blocked unless a hidden OEM permission is granted. When Accessibility is active, use our
-        // 0-ms TYPE_ACCESSIBILITY_OVERLAY interactive shield + GLOBAL_ACTION_HOME so app locks,
-        // schedules, daily limits and pause work 100% reliably on every phone!
+        // V50: In Coach Mode, ALWAYS use our 0-ms OEM-proof `CoachAppBlockOverlay` (works on Xiaomi/Android 15
+        // even when BAL kills background Activities, AND displays the AI's custom sarcastic reason + Negotiate button!)
+        if (coachStore.coachEnabled &&
+            mode != AppBlockActivity.MODE_BYPASS &&
+            mode != AppBlockActivity.MODE_MANDATORY_MSG &&
+            mode != AppBlockActivity.MODE_LOST
+        ) {
+            val shown = com.sentinelcam.app.coach.CoachAppBlockOverlay.show(
+                context = appContext,
+                mode = mode,
+                pkg = pkg,
+                appName = appName,
+                untilMs = untilMs,
+                customReason = customReason,
+                speakerNameOverride = speakerName
+            )
+            if (shown) return
+        }
+
+        // Legacy / Kidslox Parent Mode / Settings Bypass PIN Shield
         val useOverlayPrimary = SentinelAccessibilityService.isActiveNow() &&
             mode != AppBlockActivity.MODE_LOST &&
             !mode.startsWith("geo_") &&
