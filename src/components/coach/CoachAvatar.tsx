@@ -115,3 +115,37 @@ export function compressAvatarFile(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+/** Locally resizes an uploaded gallery image (preserving aspect ratio up to 1440px) for full-screen Android wallpaper. */
+export function compressWallpaperFile(file: File, maxDim = 1440): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Impossible de lire cette image.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Format image non pris en charge.'));
+      img.onload = () => {
+        try {
+          const longest = Math.max(img.width, img.height, 1);
+          const scale = longest > maxDim ? maxDim / longest : 1;
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas indisponible.'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', 0.88));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('Erreur de traitement image.'));
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}

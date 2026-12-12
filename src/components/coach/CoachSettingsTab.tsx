@@ -2,22 +2,27 @@ import React, { useRef, useState } from 'react';
 import {
   BatteryCharging,
   Bell,
+  BellOff,
   Brain,
   Camera,
   CheckCircle2,
   Cpu,
+  Footprints,
+  Ghost,
   Globe,
+  Image as ImageIcon,
   KeyRound,
   LogOut,
   Moon,
   ShieldAlert,
   ShieldCheck,
   Sun,
+  Trash2,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
 import type { CoachState, CoachVoiceStyle } from '../../types/coach';
 import type { NativePortalState } from '../../types/sentinel';
-import { CoachAvatar, compressAvatarFile, getMoodAccent } from './CoachAvatar';
+import { CoachAvatar, compressAvatarFile, compressWallpaperFile, getMoodAccent } from './CoachAvatar';
 import { PhotoBankPickerCard } from './PhotoBankPickerCard';
 
 interface CoachSettingsTabProps {
@@ -38,6 +43,7 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
   onDeactivated,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const wallFileRef = useRef<HTMLInputElement | null>(null);
   const [darkMode, setDarkMode] = useState(() => document.documentElement.classList.contains('dark'));
 
   const [geminiInput, setGeminiInput] = useState('');
@@ -168,6 +174,16 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
       title: 'Luminosité système',
       icon: Sun,
       onClick: () => SentinelNative.requestWriteSettingsPermission().finally(onRefreshPortal),
+    },
+    !perms?.notificationListener && {
+      title: 'Bouclier Notifications',
+      icon: BellOff,
+      onClick: () => SentinelNative.requestNotificationShieldPermission().finally(onRefreshPortal),
+    },
+    !perms?.activityRecognition && {
+      title: 'Podomètre pas',
+      icon: Footprints,
+      onClick: () => SentinelNative.requestActivityRecognitionPermission().finally(onRefreshPortal),
     },
   ].filter(Boolean) as Array<{ title: string; icon: React.ComponentType<{ className?: string }>; onClick: () => void }>;
 
@@ -438,13 +454,17 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
         </div>
       )}
 
-      {/* AI Engine & Free API Keys */}
+      {/* AI Media Bank (Photos + Videos + Frequency) */}
       <PhotoBankPickerCard
         folderPath={state.photoBankFolderPath || ''}
         autoEnabled={Boolean(state.photoBankAutoEnabled)}
         minSec={state.photoBankMinSec || 15}
         maxSec={state.photoBankMaxSec || 90}
         photoCount={state.photoBankCount}
+        videoCount={state.photoBankVideoCount}
+        videosEnabled={state.photoBankVideosEnabled ?? true}
+        videoAudioEnabled={state.photoBankVideoAudioEnabled ?? true}
+        mediaDropFrequency={state.mediaDropFrequency ?? 2}
         hasStorageAccess={Boolean(perms?.storageManage || perms?.gallery)}
         onRequestStorageAccess={() => {
           void SentinelNative.requestStorageManagePermission().finally(onRefreshPortal);
@@ -455,13 +475,16 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
             autoEnabled: next.autoEnabled,
             minSec: next.minSec,
             maxSec: next.maxSec,
+            videosEnabled: next.videosEnabled,
+            videoAudioEnabled: next.videoAudioEnabled,
+            mediaDropFrequency: next.mediaDropFrequency,
           })
             .then((updated) => {
               onStateUpdated(updated);
-              setFeedback({ ok: true, text: 'Banque de photos enregistrée ✓' });
+              setFeedback({ ok: true, text: 'Banque Photos & Vidéos enregistrée ✓' });
             })
             .catch((err) => {
-              setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur banque de photos.' });
+              setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur banque média.' });
             });
         }}
         testing={testingPhotoOrder}
@@ -478,7 +501,267 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
             })
             .finally(() => setTestingPhotoOrder(false));
         }}
+        onTestVideoNow={() => {
+          setTestingPhotoOrder(true);
+          setFeedback(null);
+          void SentinelNative.testCoachVideoOrder({ durationSec: 15 })
+            .then((updated) => {
+              onStateUpdated(updated);
+              setFeedback({ ok: true, text: 'Vidéo imposée (15s) + ordre lancés ✓' });
+            })
+            .catch((err) => {
+              setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Aucune vidéo lisible dans ce dossier.' });
+            })
+            .finally(() => setTestingPhotoOrder(false));
+        }}
       />
+
+      {/* V41 Floating Presence Mascot ("Petit Diable / Présence Live") */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Ghost className="h-4 w-4 text-rose-500" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Présence flottante (« Petit Diable »)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void SentinelNative.updateCoachAdvancedControls({
+                floatingPresenceEnabled: !(state.floatingPresenceEnabled ?? true),
+              }).then(onStateUpdated);
+            }}
+            className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
+              (state.floatingPresenceEnabled ?? true)
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+            }`}
+          >
+            {(state.floatingPresenceEnabled ?? true) ? 'Activée' : 'Désactivée'}
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Apparaît occasionnellement par-dessus tes applis avec son portrait et une remarque live (déplaçable, disparaît toute seule).
+        </p>
+        <div className="grid grid-cols-3 gap-1.5">
+          {[
+            { lvl: 1, label: 'Discrète' },
+            { lvl: 2, label: 'Normale' },
+            { lvl: 3, label: 'Fréquente' },
+          ].map((opt) => (
+            <button
+              key={opt.lvl}
+              type="button"
+              onClick={() => {
+                void SentinelNative.updateCoachAdvancedControls({ floatingPresenceFreq: opt.lvl })
+                  .then((next) => {
+                    onStateUpdated(next);
+                    setFeedback({ ok: true, text: `Présence flottante : ${opt.label} ✓` });
+                  });
+              }}
+              className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
+                (state.floatingPresenceFreq ?? 2) === opt.lvl
+                  ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            void SentinelNative.testCoachFloatingPresence()
+              .then((next) => {
+                onStateUpdated(next);
+                setFeedback({ ok: true, text: 'Bulle flottante affichée ✓' });
+              })
+              .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur overlay.' }));
+          }}
+          className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-800 dark:border-white/15 dark:bg-white/[0.06] dark:text-white"
+        >
+          Tester l’apparition flottante maintenant
+        </button>
+      </div>
+
+      {/* V41 Device Wallpaper & Chat Background Theme */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <ImageIcon className="h-4 w-4 text-blue-600" />
+          <span className="text-xs font-bold text-slate-900 dark:text-white">
+            Fond d’écran téléphone & Fond du chat
+          </span>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Fond d’écran Android automatique (depuis ton dossier)
+          </p>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'off', label: 'Manuel' },
+                { id: 'daily', label: 'Quotidien' },
+                { id: 'mood', label: 'Sur contrat' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() =>
+                  void SentinelNative.updateCoachAdvancedControls({ wallpaperAutoMode: m.id }).then(onStateUpdated)
+                }
+                className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
+                  (state.wallpaperAutoMode || 'off') === m.id
+                    ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 pt-1">
+            {(
+              [
+                { id: 'both', label: 'Accueil + Verrou' },
+                { id: 'home', label: 'Accueil seul' },
+                { id: 'lock', label: 'Verrou seul' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() =>
+                  void SentinelNative.updateCoachAdvancedControls({ wallpaperTarget: t.id }).then(onStateUpdated)
+                }
+                className={`rounded-xl border py-1.5 text-[10.5px] font-semibold ${
+                  (state.wallpaperTarget || 'both') === t.id
+                    ? 'border-blue-600 bg-blue-600 text-white sc-solid-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                void SentinelNative.applyCoachWallpaperNow({ target: state.wallpaperTarget || 'both' })
+                  .then((next) => {
+                    onStateUpdated(next);
+                    setFeedback({ ok: true, text: 'Fond d’écran changé depuis ton dossier ✓' });
+                  })
+                  .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur fond d’écran.' }));
+              }}
+              className="rounded-xl bg-slate-900 py-2 text-[11px] font-bold text-white sc-solid-white dark:bg-blue-600"
+            >
+              Photo du dossier
+            </button>
+            <button
+              type="button"
+              onClick={() => wallFileRef.current?.click()}
+              className="rounded-xl border border-slate-200 bg-slate-50 py-2 text-[11px] font-bold text-slate-800 dark:border-white/15 dark:bg-white/[0.06] dark:text-white"
+            >
+              Choisir une image
+            </button>
+            <input
+              ref={wallFileRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                void compressWallpaperFile(f, 1440)
+                  .then((dataUrl) => SentinelNative.applyCoachWallpaperNow({ dataUrl, target: state.wallpaperTarget || 'both' }))
+                  .then((next) => {
+                    onStateUpdated(next);
+                    setFeedback({ ok: true, text: 'Fond d’écran personnalisé appliqué ✓' });
+                  })
+                  .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Image invalide.' }));
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="border-t border-slate-100 pt-2.5 dark:border-white/[0.06] space-y-1.5">
+          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Fond de la discussion SMS
+          </p>
+          <div className="grid grid-cols-4 gap-1.5">
+            {(
+              [
+                { id: 'clean', label: 'Épuré' },
+                { id: 'obsidian', label: 'Obsidienne' },
+                { id: 'velvet', label: 'Velours' },
+                { id: 'portrait_blur', label: 'Portrait' },
+              ] as const
+            ).map((th) => (
+              <button
+                key={th.id}
+                type="button"
+                onClick={() =>
+                  void SentinelNative.updateCoachAdvancedControls({ chatTheme: th.id }).then(onStateUpdated)
+                }
+                className={`rounded-xl border py-1.5 text-[10.5px] font-semibold ${
+                  (state.chatTheme || 'clean') === th.id
+                    ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                }`}
+              >
+                {th.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* V41 Deep Long-Term Psychological Memory Viewer */}
+      {((state.longMemories && state.longMemories.length > 0) || state.weakestHour != null) && (
+        <div className="sc-card p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Brain className="h-4 w-4 text-violet-600" />
+              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                Mémoire psychologique ({state.longMemories?.length || 0})
+              </span>
+            </div>
+            {state.weakestHour != null && (
+              <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                Heure fragile : {state.weakestHour}h
+              </span>
+            )}
+          </div>
+          <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+            {(state.longMemories || []).slice(0, 12).map((m) => (
+              <div
+                key={m.id}
+                className="flex items-start justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] dark:bg-white/[0.04]"
+              >
+                <div className="min-w-0">
+                  <span className="mr-1.5 rounded bg-violet-100 px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-violet-700 dark:bg-violet-500/20 dark:text-violet-300">
+                    {m.category}
+                  </span>
+                  <span className="text-slate-700 dark:text-slate-200">{m.fact}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void SentinelNative.deleteCoachLongMemory({ id: m.id }).then(onStateUpdated)}
+                  className="shrink-0 text-slate-400 hover:text-rose-500"
+                  aria-label="Oublier ce souvenir"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="sc-card p-4 space-y-3">
         <div className="flex items-center justify-between">

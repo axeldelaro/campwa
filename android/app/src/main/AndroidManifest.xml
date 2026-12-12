@@ -19,6 +19,9 @@
 
     <!-- Optional User-Controlled Sharing & Management Permissions -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -177,6 +180,17 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/sentinel_accessibility_config" />
+        </service>
+
+        <!-- Opt-In Local Notification Shield & Deferred Digest Service (v41) -->
+        <service
+            android:name=".control.SentinelNotificationShieldService"
+            android:label="AdminHub Bouclier Notifications"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
 
         <!-- Standard Android Device Admin Receiver (Lock Screen & Anti-Uninstall Protection) -->

@@ -583,6 +583,60 @@ class SentinelAccessibilityService : AccessibilityService() {
                 }
             }
         }
+
+        // 3) V41 Surgical In-App Anti-Dopamine Killer (YouTube Shorts ONLY, Instagram Reels ONLY, Snap Spotlight) & Coach Keyword Guard!
+        if (parentActive) {
+            val coachStore = try { com.sentinelcam.app.coach.CoachStore(applicationContext) } catch (_: Throwable) { null }
+            if (coachStore != null && coachStore.coachEnabled) {
+                if (isFeedKillerCandidate(lower) && now - lastFeedKillMs > 1_800L) {
+                    val targets = LinkedHashSet<String>()
+                    if (coachStore.blockYoutubeShorts) targets.add("yt_shorts")
+                    if (coachStore.blockInstagramReels) targets.add("ig_reels")
+                    if (coachStore.blockSnapSpotlight) targets.add("snap_spotlight")
+                    if (targets.isNotEmpty()) {
+                        val killed = checkAndKillAddictiveFeed(lower, targets)
+                        if (killed != null) {
+                            lastFeedKillMs = now
+                            try {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            } catch (_: Throwable) {}
+                            val feedLabel = when (killed) {
+                                "yt_shorts" -> "YouTube Shorts"
+                                "ig_reels" -> "Instagram Reels"
+                                "snap_spotlight" -> "Snapchat Spotlight"
+                                else -> "Fil court"
+                            }
+                            com.sentinelcam.app.coach.CoachEventEngine.onSurgicalFeedBlocked(applicationContext, feedLabel)
+                            return
+                        }
+                    }
+                }
+
+                // Personal Coach Search Keyword Guard (works in browsers & YouTube!)
+                val coachKeywords = coachStore.getCoachBlockedKeywords()
+                if (coachKeywords.isNotEmpty() && (isKnownBrowser(lower) || lower == "com.google.android.youtube") &&
+                    now - lastWebKeywordAlertMs > 6_000L
+                ) {
+                    val signals = collectScreenSignals(maxNodes = 44)
+                    if (signals.isNotEmpty()) {
+                        val normScreen = normalizeText(signals)
+                        val hit = coachKeywords.firstOrNull { kw ->
+                            val clean = normalizeText(kw)
+                            clean.length >= 3 && normScreen.contains(clean)
+                        }
+                        if (hit != null) {
+                            lastWebKeywordAlertMs = now
+                            try {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            } catch (_: Throwable) {}
+                            val appLabel = ScreenTimeHelper.resolveAppName(packageManager, pkg)
+                            com.sentinelcam.app.coach.CoachEventEngine.onCoachKeywordBlocked(applicationContext, hit, appLabel)
+                            return
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun isYouTubeShortsPlayer(signals: String): Boolean =

@@ -1,16 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   CheckCheck,
   Clock,
   CreditCard,
+  Mic,
+  MicOff,
+  ScrollText,
   Send,
   Snowflake,
   Target,
   X,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
-import type { CoachChallengeItem, CoachQuoteItem, CoachState } from '../../types/coach';
+import type { CoachChallengeItem, CoachContractItem, CoachQuoteItem, CoachState } from '../../types/coach';
 import { CoachAvatar, getMoodAccent } from './CoachAvatar';
 
 interface CoachChatTabProps {
@@ -39,6 +43,8 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
   const [draft, setDraft] = useState('');
   const [optimisticText, setOptimisticText] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [capturingProof, setCapturingProof] = useState(false);
+  const [listeningVoice, setListeningVoice] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -54,6 +60,12 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
     for (const c of state.challenges || []) map.set(c.id, c);
     return map;
   }, [state.challenges]);
+
+  const contractsById = useMemo(() => {
+    const map = new Map<string, CoachContractItem>();
+    for (const c of state.contracts || []) map.set(c.id, c);
+    return map;
+  }, [state.contracts]);
 
   useEffect(() => {
     if (prefillPrompt) {
@@ -145,6 +157,81 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
     }
   };
 
+  const handleSignContract = async (contractId: string) => {
+    setActionBusyId(contractId);
+    setInlineNotice(null);
+    try {
+      const next = await SentinelNative.signCoachContract({ contractId });
+      onStateUpdated(next);
+    } catch (err) {
+      setInlineNotice(err instanceof Error ? err.message : 'Signature impossible.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleDeclineContract = async (contractId: string) => {
+    setActionBusyId(contractId);
+    setInlineNotice(null);
+    try {
+      const next = await SentinelNative.declineCoachContract({ contractId });
+      onStateUpdated(next);
+    } catch (err) {
+      setInlineNotice(err instanceof Error ? err.message : 'Action impossible.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleCapturePhotoProof = async () => {
+    if (capturingProof || sending) return;
+    setCapturingProof(true);
+    setInlineNotice(null);
+    const cap = draft.trim();
+    try {
+      const next = await SentinelNative.captureCoachPhotoProof({ caption: cap });
+      setDraft('');
+      onStateUpdated(next);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg && !msg.toLowerCase().includes('annul')) {
+        setInlineNotice(msg);
+      }
+    } finally {
+      setCapturingProof(false);
+    }
+  };
+
+  const handleToggleVoiceDictation = () => {
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setInlineNotice('Dictée vocale indisponible sur cette WebView.');
+      return;
+    }
+    if (listeningVoice) return;
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'fr-FR';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setListeningVoice(true);
+      rec.onresult = (ev: any) => {
+        const transcript = ev?.results?.[0]?.[0]?.transcript || '';
+        if (transcript) {
+          setDraft((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        }
+      };
+      rec.onerror = () => setListeningVoice(false);
+      rec.onend = () => setListeningVoice(false);
+      rec.start();
+    } catch {
+      setListeningVoice(false);
+    }
+  };
+
   const moodAccent = getMoodAccent(state.moodState);
   const frozen = state.spendingFreezeUntilMs > Date.now();
   const hasPendingCheckin = Boolean(state.pendingCheckinQuestion && state.pendingCheckinDeadlineMs > 0);
@@ -157,16 +244,30 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
     return null;
   }, [messages]);
   const quickChips = [
+    'Contrat Mode Moine',
+    'Vidéo + ordre',
+    'Bilan hebdo',
     'Quitte ou double',
-    'Donne-moi un ordre',
     'Pomodoro 45m',
-    'Bilan 7j',
-    'Mon rang',
     'Un plan',
   ];
 
+  const chatThemeClass =
+    state.chatTheme === 'obsidian'
+      ? 'bg-[#090c12]'
+      : state.chatTheme === 'velvet'
+        ? 'bg-gradient-to-b from-[#170e18] via-[#110d17] to-[#0b0e14]'
+        : 'bg-[#f5f6f8] dark:bg-[#0b0e14]';
+
   return (
-    <div className="flex h-[calc(100dvh-64px)] flex-col bg-[#f5f6f8] dark:bg-[#0b0e14]">
+    <div className={`relative flex h-[calc(100dvh-64px)] flex-col overflow-hidden ${chatThemeClass}`}>
+      {/* Subtle Portrait Blur Wallpaper Mode */}
+      {(state.chatTheme === 'portrait_blur' || state.chatTheme === 'folder_blur') && state.avatarDataUrl && (
+        <div
+          className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-15 blur-xl scale-110"
+          style={{ backgroundImage: `url(${state.avatarDataUrl})` }}
+        />
+      )}
       {/* Authentic SMS Conversation Top Bar */}
       <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-md dark:border-white/[0.08] dark:bg-[#11151e]/95">
         <div className="flex min-w-0 items-center gap-3">
@@ -252,6 +353,7 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
           const isLatestUserMsg = isUser && msg.id === lastUserMsgId;
           const quote = msg.quoteId ? quotesById.get(msg.quoteId) : undefined;
           const chal = msg.challengeId ? challengesById.get(msg.challengeId) : undefined;
+          const contract = msg.contractId ? contractsById.get(msg.contractId) : undefined;
           const badges = (msg.actions || []).filter((b) => Boolean(b && b.trim()));
 
           return (
@@ -282,6 +384,30 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
                       : `${groupedWithNext ? 'rounded-bl-xl' : 'rounded-bl-md'} border border-slate-200/80 bg-white text-slate-900 dark:border-white/[0.08] dark:bg-[#171c28] dark:text-slate-100`
                   }`}
                 >
+                  {msg.imageThumb && (
+                    <div className="mb-1.5 overflow-hidden rounded-xl border border-white/15">
+                      <img
+                        src={msg.imageThumb}
+                        alt="Preuve photo"
+                        className="max-h-48 w-full object-cover"
+                      />
+                      {msg.proofStatus && (
+                        <div
+                          className={`px-2 py-1 text-[10px] font-bold text-center ${
+                            msg.proofStatus === 'approved'
+                              ? 'bg-emerald-600/90 text-white'
+                              : msg.proofStatus === 'rejected'
+                                ? 'bg-rose-600/90 text-white'
+                                : 'bg-black/60 text-white/90'
+                          }`}
+                        >
+                          {msg.proofStatus === 'approved' && '✓ Preuve vérifiée par Vision IA'}
+                          {msg.proofStatus === 'rejected' && '✕ Preuve refusée'}
+                          {msg.proofStatus === 'pending' && '🔍 Analyse Vision en cours...'}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <p className="whitespace-pre-wrap break-words">{msg.body}</p>
                   {(!groupedWithNext || isUser) && (
                     <div
@@ -447,6 +573,59 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Interactive Signed Multi-Day Contract Card */}
+              {!isUser && contract && (
+                <div className="mt-2 ml-10 w-[82%] max-w-xs rounded-2xl border border-amber-300/90 bg-amber-50/85 p-3 shadow-xs dark:border-amber-500/35 dark:bg-amber-500/15">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-amber-950 dark:text-amber-200">
+                      <ScrollText className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span className="truncate">{contract.title}</span>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-amber-600 px-2 py-0.5 text-[10.5px] font-bold text-white sc-solid-white">
+                      {contract.durationHours}h
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-amber-900/85 dark:text-amber-100/80">
+                    {contract.description}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5 text-[10.5px] font-bold">
+                    <span className="rounded-lg bg-emerald-600/15 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">
+                      +{contract.rewardCredits} {state.currencyLabel} · -{contract.rewardDiscountPct}%
+                    </span>
+                    <span className="rounded-lg bg-rose-600/15 px-2 py-0.5 text-rose-700 dark:text-rose-300">
+                      Échec : -{contract.penaltyCredits} {state.currencyLabel}
+                    </span>
+                  </div>
+                  {contract.status === 'proposed' ? (
+                    <div className="mt-2.5 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={actionBusyId === contract.id}
+                        onClick={() => void handleSignContract(contract.id)}
+                        className="flex-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white sc-solid-white dark:bg-amber-500 dark:text-slate-950"
+                      >
+                        ✍️ Signer le contrat
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusyId === contract.id}
+                        onClick={() => void handleDeclineContract(contract.id)}
+                        className="rounded-xl border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-500/30 dark:text-amber-200"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                      {contract.status === 'active' && '🔒 Contrat signé et actif'}
+                      {contract.status === 'completed' && '🏆 Contrat honoré !'}
+                      {contract.status === 'broken' && '✕ Contrat rompu'}
+                      {contract.status === 'declined' && 'Refusé'}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
@@ -510,23 +689,49 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
             e.preventDefault();
             void sendText(draft);
           }}
-          className="flex items-end gap-2"
+          className="flex items-end gap-1.5"
         >
+          <button
+            type="button"
+            disabled={sending || capturingProof}
+            onClick={() => void handleCapturePhotoProof()}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-700 transition active:scale-95 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+            title="Envoyer une preuve photo en direct (Vision IA)"
+            aria-label="Preuve photo"
+          >
+            <Camera className={`h-4 w-4 ${capturingProof ? 'animate-pulse text-blue-600' : ''}`} />
+          </button>
           <input
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder={
-              state.awaitingJustification
-                ? `Réponds franchement à ${state.coachName}...`
-                : `Écrire à ${state.coachName}...`
+              capturingProof
+                ? 'Analyse photo Vision IA...'
+                : state.awaitingJustification
+                  ? `Réponds franchement à ${state.coachName}...`
+                  : `Écrire à ${state.coachName}...`
             }
-            disabled={sending}
-            className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-white/10 dark:bg-white/[0.05] dark:text-white dark:focus:border-blue-500"
+            disabled={sending || capturingProof}
+            className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-white/10 dark:bg-white/[0.05] dark:text-white dark:focus:border-blue-500"
           />
           <button
+            type="button"
+            disabled={sending || capturingProof}
+            onClick={handleToggleVoiceDictation}
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition active:scale-95 ${
+              listeningVoice
+                ? 'border-rose-500 bg-rose-500 text-white sc-solid-white animate-pulse'
+                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300'
+            }`}
+            title="Dictée vocale"
+            aria-label="Dictée vocale"
+          >
+            {listeningVoice ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+          </button>
+          <button
             type="submit"
-            disabled={sending || !draft.trim()}
+            disabled={sending || capturingProof || !draft.trim()}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-900 text-white sc-solid-white transition active:scale-95 disabled:opacity-40 dark:bg-blue-600"
             aria-label="Envoyer"
           >

@@ -16,9 +16,11 @@ import android.net.VpnService
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -1817,6 +1819,7 @@ class SentinelNativePlugin : Plugin() {
                     put("parentPath", res.parentPath ?: JSONObject.NULL)
                     put("rootPath", res.rootPath)
                     put("photoCountRecursive", res.photoCountRecursive)
+                    put("videoCountRecursive", res.videoCountRecursive)
                     put("folders", foldersArr)
                 })
             } catch (t: Throwable) {
@@ -1830,8 +1833,14 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             try {
                 val store = CoachStore(context)
-                call.getString("folderPath")?.let { store.photoBankFolderPath = it.trim() }
+                call.getString("folderPath")?.let {
+                    store.photoBankFolderPath = it.trim()
+                    CoachPhotoBankHelper.invalidateCache()
+                }
                 call.getBoolean("autoEnabled")?.let { store.photoBankAutoEnabled = it }
+                call.getBoolean("videosEnabled")?.let { store.photoBankVideosEnabled = it }
+                call.getBoolean("videoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
+                call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
                 val minSec = call.getInt("minSec")?.coerceIn(10, 180)
                 val maxSec = call.getInt("maxSec")?.coerceIn(10, 180)
                 if (minSec != null) store.photoBankMinSec = minSec
@@ -1959,7 +1968,8 @@ class SentinelNativePlugin : Plugin() {
                     rewardCredits = 30,
                     requireAck = false,
                     store = store,
-                    postFollowUpChat = true
+                    postFollowUpChat = true,
+                    preferVideo = false
                 )
                 if (!res.ok) {
                     call.reject(res.detail.ifBlank { "Affichage impossible." })
@@ -1969,6 +1979,345 @@ class SentinelNativePlugin : Plugin() {
             } catch (t: Throwable) {
                 call.reject(t.message ?: "Test impossible.")
             }
+        }.start()
+    }
+
+    /* ==================== V41 VISION PROOFS, CONTRACTS, MEMORY, FLOATING PRESENCE, VIDEOS, WALLPAPER, NOTIF SHIELD & SHOP ==================== */
+
+    private var pendingProofTempFile: java.io.File? = null
+    private var pendingProofCaption: String = ""
+
+    @PluginMethod
+    fun captureCoachPhotoProof(call: PluginCall) {
+        try {
+            pendingProofCaption = call.getString("caption", "")?.trim().orEmpty()
+            val file = java.io.File(context.cacheDir, "coach_proof_${System.currentTimeMillis()}.jpg")
+            pendingProofTempFile = file
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            grantTemporarySettingsGrace(45_000L)
+            startActivityForResult(call, intent, "coachPhotoProofCallback")
+        } catch (t: Throwable) {
+            call.reject(t.message ?: "Impossible d’ouvrir l’appareil photo.")
+        }
+    }
+
+    @ActivityCallback
+    fun coachPhotoProofCallback(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val file = pendingProofTempFile
+        val caption = pendingProofCaption
+        pendingProofTempFile = null
+        pendingProofCaption = ""
+        if (result.resultCode != Activity.RESULT_OK || file == null || !file.exists() || file.length() < 1024L) {
+            try { file?.delete() } catch (_: Throwable) {}
+            call.reject("Capture annulée.")
+            return
+        }
+        Thread {
+            try {
+                val bytes = file.readBytes()
+                try { file.delete() } catch (_: Throwable) {}
+                com.sentinelcam.app.coach.CoachVisionProofEngine.processLivePhotoProof(context, bytes, caption)
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                try { file.delete() } catch (_: Throwable) {}
+                call.reject(t.message ?: "Analyse photo impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun submitCoachPhotoProofDataUrl(call: PluginCall) {
+        val dataUrl = call.getString("dataUrl", "")?.trim().orEmpty()
+        val caption = call.getString("caption", "")?.trim().orEmpty()
+        if (dataUrl.isEmpty()) {
+            call.reject("Photo vide.")
+            return
+        }
+        Thread {
+            try {
+                val b64 = dataUrl.substringAfter("base64,", dataUrl).trim()
+                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                com.sentinelcam.app.coach.CoachVisionProofEngine.processLivePhotoProof(context, bytes, caption)
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Analyse photo impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun proposeCoachContract(call: PluginCall) {
+        val ruleKind = call.getString("ruleKind", com.sentinelcam.app.coach.CoachContractEngine.RULE_MONK_MODE)
+            ?: com.sentinelcam.app.coach.CoachContractEngine.RULE_MONK_MODE
+        val durationHours = (call.getInt("durationHours") ?: 48).coerceIn(12, 168)
+        Thread {
+            try {
+                val store = CoachStore(context)
+                com.sentinelcam.app.coach.CoachContractEngine.proposeContractInChat(context, store, ruleKind, durationHours)
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Création du contrat impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun signCoachContract(call: PluginCall) {
+        val id = call.getString("contractId", "")?.trim().orEmpty()
+        Thread {
+            val (ok, msg) = com.sentinelcam.app.coach.CoachContractEngine.signContract(context, id)
+            if (ok) resolveCoachState(call) else call.reject(msg)
+        }.start()
+    }
+
+    @PluginMethod
+    fun declineCoachContract(call: PluginCall) {
+        val id = call.getString("contractId", "")?.trim().orEmpty()
+        Thread {
+            val (ok, msg) = com.sentinelcam.app.coach.CoachContractEngine.declineContract(context, id)
+            if (ok) resolveCoachState(call) else call.reject(msg)
+        }.start()
+    }
+
+    @PluginMethod
+    fun generateCoachWeeklyReport(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                com.sentinelcam.app.coach.CoachMemoryEngine.generateWeeklyReportNow(context, store, prefs)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Génération du bilan impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun deleteCoachLongMemory(call: PluginCall) {
+        val id = call.data.optLong("id", -1L)
+        Thread {
+            if (id > 0L) {
+                CoachStore(context).db.deleteLongMemory(id)
+                CoachEventEngine.notifyCoachStateChanged()
+            }
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateCoachAdvancedControls(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                call.getBoolean("photoBankVideosEnabled")?.let { store.photoBankVideosEnabled = it }
+                call.getBoolean("photoBankVideoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
+                call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
+                call.getBoolean("floatingPresenceEnabled")?.let { store.floatingPresenceEnabled = it }
+                call.getInt("floatingPresenceFreq")?.let { store.floatingPresenceFreq = it.coerceIn(1, 3) }
+                call.getBoolean("blockYoutubeShorts")?.let { store.blockYoutubeShorts = it }
+                call.getBoolean("blockInstagramReels")?.let { store.blockInstagramReels = it }
+                call.getBoolean("blockSnapSpotlight")?.let { store.blockSnapSpotlight = it }
+                call.getArray("coachBlockedKeywords")?.let { arr ->
+                    val list = ArrayList<String>()
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.length >= 3) list.add(s)
+                    }
+                    store.setCoachBlockedKeywords(list)
+                }
+                call.getBoolean("notifShieldEnabled")?.let { store.notifShieldEnabled = it }
+                call.getString("wallpaperAutoMode")?.let {
+                    if (it in setOf("off", "daily", "mood")) store.wallpaperAutoMode = it
+                }
+                call.getString("wallpaperTarget")?.let {
+                    if (it in setOf("both", "home", "lock")) store.wallpaperTarget = it
+                }
+                call.getString("chatTheme")?.let {
+                    if (it in setOf("clean", "obsidian", "portrait_blur", "folder_blur", "velvet")) store.chatTheme = it
+                }
+                call.getInt("dailyStepGoal")?.let { store.dailyStepGoal = it.coerceIn(1000, 30_000) }
+                call.getBoolean("morningRoutineEnabled")?.let { store.morningRoutineEnabled = it }
+                call.getBoolean("procrastinationTaxEnabled")?.let { store.procrastinationTaxEnabled = it }
+
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Mise à jour impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun testCoachVideoOrder(call: PluginCall) {
+        val durSec = (call.getInt("durationSec") ?: 15).coerceIn(10, 180)
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val order = CoachOfflineBrain.pickPhotoOrderDirective(store)
+                val res = CoachControlExecutor.triggerPhotoBankOrderNow(
+                    context = context,
+                    orderText = order,
+                    durationSec = durSec,
+                    rewardCredits = 35,
+                    requireAck = false,
+                    store = store,
+                    postFollowUpChat = true,
+                    preferVideo = true
+                )
+                if (!res.ok) {
+                    call.reject(res.detail.ifBlank { "Aucune vidéo lisible dans le dossier configuré." })
+                    return@Thread
+                }
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Test vidéo impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun testCoachFloatingPresence(call: PluginCall) {
+        val msg = call.getString("message", "")?.trim().orEmpty()
+        Thread {
+            val store = CoachStore(context)
+            val text = msg.ifEmpty { "Je suis là, je te garde à l’œil. Reste droit sur tes objectifs." }
+            val ok = com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(context, text, 9_000L)
+            if (ok) resolveCoachState(call) else call.reject("Autorise la superposition par-dessus les applis.")
+        }.start()
+    }
+
+    @PluginMethod
+    fun applyCoachWallpaperNow(call: PluginCall) {
+        val dataUrl = call.getString("dataUrl", "")?.trim().orEmpty()
+        val target = call.getString("target", "")?.trim().orEmpty()
+        Thread {
+            val store = CoachStore(context)
+            val tgt = target.ifEmpty { store.wallpaperTarget }
+            val (ok, msg) = if (dataUrl.isNotEmpty()) {
+                com.sentinelcam.app.coach.CoachWallpaperHelper.applyFromDataUrl(context, dataUrl, tgt)
+            } else {
+                com.sentinelcam.app.coach.CoachWallpaperHelper.applyRandomFromFolder(context, store, tgt)
+            }
+            if (ok) {
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } else {
+                call.reject(msg)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun requestNotificationShieldPermission(call: PluginCall) {
+        try {
+            grantTemporarySettingsGrace(60_000L)
+            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            call.resolve(buildPortalStateObject())
+        } catch (t: Throwable) {
+            call.reject(t.message ?: "Impossible d’ouvrir les paramètres de notifications.")
+        }
+    }
+
+    @PluginMethod
+    fun deliverCoachNotifDigest(call: PluginCall) {
+        Thread {
+            val store = CoachStore(context)
+            store.db.markAllShieldedNotifsDelivered()
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun clearCoachShieldedNotifs(call: PluginCall) {
+        Thread {
+            val store = CoachStore(context)
+            store.db.clearShieldedNotifs()
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun upsertCoachShopItem(call: PluginCall) {
+        val title = call.getString("title", "")?.trim().orEmpty()
+        val description = call.getString("description", "")?.trim().orEmpty()
+        val price = (call.getInt("price") ?: 250).coerceIn(20, 50_000)
+        val id = call.getString("id")?.trim().takeIf { !it.isNullOrEmpty() } ?: "shop-${CryptoProtocol.randomHex(4)}"
+        if (title.length < 2) {
+            call.reject("Nom de récompense requis.")
+            return
+        }
+        Thread {
+            val store = CoachStore(context)
+            store.db.upsertShopItem(com.sentinelcam.app.coach.CoachShopItem(id, title, description, price, 0, 0L))
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun deleteCoachShopItem(call: PluginCall) {
+        val id = call.getString("id", "")?.trim().orEmpty()
+        Thread {
+            if (id.isNotEmpty()) {
+                CoachStore(context).db.deleteShopItem(id)
+                CoachEventEngine.notifyCoachStateChanged()
+            }
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun redeemCoachShopItem(call: PluginCall) {
+        val id = call.getString("id", "")?.trim().orEmpty()
+        Thread {
+            val store = CoachStore(context)
+            val now = System.currentTimeMillis()
+            if (store.isSpendingFrozenNow(now)) {
+                call.reject("Tes achats sont actuellement gelés.")
+                return@Thread
+            }
+            val item = store.db.queryShopItems().firstOrNull { it.id == id }
+            if (item == null) {
+                call.reject("Récompense introuvable.")
+                return@Thread
+            }
+            val tx = store.debit(item.price, "pass", "Privilège : ${item.title}", item.description)
+            if (tx == null) {
+                call.reject("Solde insuffisant (${store.balance}/${item.price} ${store.currencyLabel}).")
+                return@Thread
+            }
+            store.db.upsertShopItem(item.copy(redeemedCount = item.redeemedCount + 1, lastRedeemedAt = now))
+            val u = com.sentinelcam.app.coach.CoachVoiceStyleEngine.formatUserTag(store)
+            CoachEventEngine.postProactiveCoachMessage(
+                context = context,
+                store = store,
+                body = "Bon de privilège accordé$u : « ${item.title} » (-${item.price} ${store.currencyLabel}). Tu l’as gagné proprement — profite sans culpabilité.",
+                notify = false,
+                actionsJson = org.json.JSONArray().put("💎 Privilège débloqué : ${item.title}").toString()
+            )
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun completeMorningRoutineNow(call: PluginCall) {
+        Thread {
+            val store = CoachStore(context)
+            store.markMorningRoutineDone()
+            store.addDisciplineXp(20)
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
         }.start()
     }
 
@@ -2054,7 +2403,7 @@ class SentinelNativePlugin : Plugin() {
             put("callLog", false)
             put("callScreening", false)
             put("writeSettings", SystemControlHelper.canWriteSystemSettings(context))
-            put("notificationListener", false)
+            put("notificationListener", com.sentinelcam.app.control.SentinelNotificationShieldService.isEnabled(context))
             put("gallery", GalleryHelper.hasGalleryPermission(context))
             put("storageManage", GalleryHelper.hasStorageManagePermission(context))
             put("usageAccess", ScreenTimeHelper.hasUsageAccess(context))

@@ -20,6 +20,10 @@ interface PhotoBankPickerCardProps {
   minSec: number;
   maxSec: number;
   photoCount?: number;
+  videoCount?: number;
+  videosEnabled?: boolean;
+  videoAudioEnabled?: boolean;
+  mediaDropFrequency?: number;
   hasStorageAccess: boolean;
   onRequestStorageAccess: () => void;
   onChange: (next: {
@@ -27,8 +31,12 @@ interface PhotoBankPickerCardProps {
     autoEnabled: boolean;
     minSec: number;
     maxSec: number;
+    videosEnabled?: boolean;
+    videoAudioEnabled?: boolean;
+    mediaDropFrequency?: number;
   }) => void;
   onTestNow?: () => void;
+  onTestVideoNow?: () => void;
   testing?: boolean;
 }
 
@@ -47,10 +55,15 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
   minSec,
   maxSec,
   photoCount,
+  videoCount,
+  videosEnabled = true,
+  videoAudioEnabled = true,
+  mediaDropFrequency = 2,
   hasStorageAccess,
   onRequestStorageAccess,
   onChange,
   onTestNow,
+  onTestVideoNow,
   testing = false,
 }) => {
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -58,10 +71,15 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
   const [browseData, setBrowseData] = useState<FolderBrowseResult | null>(null);
   const [browseError, setBrowseError] = useState<string | null>(null);
   const [localCount, setLocalCount] = useState<number | null>(photoCount ?? null);
+  const [localVideoCount, setLocalVideoCount] = useState<number | null>(videoCount ?? null);
 
   useEffect(() => {
     if (typeof photoCount === 'number') setLocalCount(photoCount);
   }, [photoCount]);
+
+  useEffect(() => {
+    if (typeof videoCount === 'number') setLocalVideoCount(videoCount);
+  }, [videoCount]);
 
   const loadFolder = async (path?: string) => {
     setBrowsing(true);
@@ -84,11 +102,15 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
   const selectCurrentBrowseFolder = () => {
     if (!browseData) return;
     setLocalCount(browseData.photoCountRecursive);
+    setLocalVideoCount(browseData.videoCountRecursive ?? 0);
     onChange({
       folderPath: browseData.currentPath,
       autoEnabled,
       minSec,
       maxSec,
+      videosEnabled,
+      videoAudioEnabled,
+      mediaDropFrequency,
     });
     setBrowserOpen(false);
   };
@@ -104,18 +126,18 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
           <div className="flex items-center gap-2">
             <ImageIcon className="h-4 w-4 text-violet-600 dark:text-violet-400" />
             <span className="text-xs font-bold text-slate-900 dark:text-white">
-              Banque de photos & Ordres IA
+              Banque Photos & Vidéos + Ordres IA
             </span>
           </div>
           {folderPath && localCount !== null && (
             <span className="rounded-full bg-violet-50 px-2.5 py-0.5 text-[10.5px] font-bold text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
-              {localCount} photo{localCount > 1 ? 's' : ''}
+              {localCount} img{localVideoCount ? ` · ${localVideoCount} vid` : ''}
             </span>
           )}
         </div>
 
         <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-          Choisis un dossier local (lit automatiquement les <strong>sous-dossiers</strong> et <strong>dossiers masqués</strong> <code>.nom</code>). Les photos tombent en plein écran de 10 s à 3 min suivies d’un ordre à exécuter.
+          Dossier local récursif (lit <strong>sous-dossiers</strong> et <strong>dossiers masqués</strong> <code>.nom</code>). Les photos & vidéos tombent en plein écran de 10 s à 3 min suivies d’un ordre IA.
         </p>
 
         {!hasStorageAccess && (
@@ -210,35 +232,129 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-1">
-          <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-            <input
-              type="checkbox"
-              checked={autoEnabled}
-              onChange={(e) =>
-                onChange({
-                  folderPath,
-                  autoEnabled: e.target.checked,
-                  minSec,
-                  maxSec,
-                })
-              }
-              className="rounded"
-            />
-            <span>Déclenchement auto (sautes d’humeur & écarts)</span>
-          </label>
+        <div className="space-y-2 pt-1">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={autoEnabled}
+                onChange={(e) =>
+                  onChange({
+                    folderPath,
+                    autoEnabled: e.target.checked,
+                    minSec,
+                    maxSec,
+                    videosEnabled,
+                    videoAudioEnabled,
+                    mediaDropFrequency,
+                  })
+                }
+                className="rounded"
+              />
+              <span>Auto</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={videosEnabled}
+                onChange={(e) =>
+                  onChange({
+                    folderPath,
+                    autoEnabled,
+                    minSec,
+                    maxSec,
+                    videosEnabled: e.target.checked,
+                    videoAudioEnabled,
+                    mediaDropFrequency,
+                  })
+                }
+                className="rounded"
+              />
+              <span>Vidéos incluses</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={videoAudioEnabled}
+                onChange={(e) =>
+                  onChange({
+                    folderPath,
+                    autoEnabled,
+                    minSec,
+                    maxSec,
+                    videosEnabled,
+                    videoAudioEnabled: e.target.checked,
+                    mediaDropFrequency,
+                  })
+                }
+                className="rounded"
+              />
+              <span>Son vidéo</span>
+            </label>
+          </div>
+
+          <div>
+            <p className="mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              Fréquence des apparitions photos & vidéos
+            </p>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { lvl: 1, label: 'Modérée' },
+                { lvl: 2, label: 'Fréquente' },
+                { lvl: 3, label: 'Intense' },
+              ].map((f) => (
+                <button
+                  key={f.lvl}
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      folderPath,
+                      autoEnabled,
+                      minSec,
+                      maxSec,
+                      videosEnabled,
+                      videoAudioEnabled,
+                      mediaDropFrequency: f.lvl,
+                    })
+                  }
+                  className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
+                    mediaDropFrequency === f.lvl
+                      ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
-        {onTestNow && (
-          <button
-            type="button"
-            disabled={testing}
-            onClick={onTestNow}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-800 transition active:scale-95 disabled:opacity-50 dark:border-white/15 dark:bg-white/[0.06] dark:text-white"
-          >
-            <Play className="h-3.5 w-3.5" />
-            <span>{testing ? 'Lancement...' : 'Tester une photo + ordre (10s)'}</span>
-          </button>
+        {(onTestNow || onTestVideoNow) && (
+          <div className="grid grid-cols-2 gap-2">
+            {onTestNow && (
+              <button
+                type="button"
+                disabled={testing}
+                onClick={onTestNow}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-800 transition active:scale-95 disabled:opacity-50 dark:border-white/15 dark:bg-white/[0.06] dark:text-white"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>Photo (10s)</span>
+              </button>
+            )}
+            {onTestVideoNow && (
+              <button
+                type="button"
+                disabled={testing}
+                onClick={onTestVideoNow}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 py-2 text-xs font-semibold text-violet-800 transition active:scale-95 disabled:opacity-50 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-200"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>Vidéo (15s)</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -266,7 +382,7 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
               <span className="font-semibold text-slate-700 dark:text-slate-200">
                 {browsing
                   ? 'Analyse récursive...'
-                  : `${browseData?.photoCountRecursive ?? 0} photo(s) trouvée(s) ici (+ sous-dossiers & cachés)`}
+                  : `${browseData?.photoCountRecursive ?? 0} photo(s) · ${browseData?.videoCountRecursive ?? 0} vidéo(s) (+ sous-dossiers & cachés)`}
               </span>
               {browseData?.parentPath && (
                 <button

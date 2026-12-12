@@ -150,12 +150,15 @@ object CoachEventEngine {
         }
         if (started) return
         started = true
+        CoachStepCounterHelper.start(appCtx)
         mainHandler.removeCallbacks(heartbeatRunnable)
         mainHandler.postDelayed(heartbeatRunnable, 8_000L)
     }
 
     fun stop() {
         started = false
+        CoachStepCounterHelper.stop()
+        CoachFloatingPresenceOverlay.dismissNow()
         mainHandler.removeCallbacks(heartbeatRunnable)
         if (unlockReceiverRegistered) {
             try {
@@ -195,6 +198,7 @@ object CoachEventEngine {
         )
         store.db.insertMessage(userMsg)
         store.lastUserMessageAtMs = now
+        CoachMemoryEngine.ingestUserMessagePatterns(store, cleanText, now)
         notifyCoachStateChanged()
 
         val decisionStartMs = System.currentTimeMillis()
@@ -280,6 +284,7 @@ object CoachEventEngine {
             val badgesArr = JSONArray()
             var createdQuoteId: String? = null
             var createdChallengeId: String? = null
+            var createdContractId: String? = null
             for (ex in executed) {
                 if (ex.badge.isNotEmpty()) {
                     badgesArr.put(ex.badge)
@@ -287,6 +292,7 @@ object CoachEventEngine {
                 }
                 if (ex.createdQuoteId != null) createdQuoteId = ex.createdQuoteId
                 if (ex.createdChallengeId != null) createdChallengeId = ex.createdChallengeId
+                if (ex.createdContractId != null) createdContractId = ex.createdContractId
             }
 
             val bubbles = CoachHumanPresenceEngine.toHumanBubbles(
@@ -315,7 +321,8 @@ object CoachEventEngine {
                     engineSource = decision.engineSource,
                     actionsJson = if (isLast) badgesArr.toString() else "[]",
                     quoteId = if (isLast) createdQuoteId else null,
-                    challengeId = if (isLast) createdChallengeId else null
+                    challengeId = if (isLast) createdChallengeId else null,
+                    contractId = if (isLast) createdContractId else null
                 )
                 store.db.insertMessage(coachMsg)
                 store.lastCoachMessageAtMs = ts
@@ -342,7 +349,69 @@ object CoachEventEngine {
         CoachChatTurnResult(userMsg, lastCoachMsg, combinedReply, badgesList, decision.engineSource)
     }
 
-    /* ==================== V39 REAL-TIME SECURITY & BYPASS EVENT HOOKS ==================== */
+    /* ==================== V39/V41 REAL-TIME SECURITY, SURGICAL FEED & BYPASS EVENT HOOKS ==================== */
+
+    fun onSurgicalFeedBlocked(context: Context, feedLabel: String) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                val now = System.currentTimeMillis()
+                val count = store.incrementSurgicalKillsToday()
+                CoachMemoryEngine.recordBehaviorNow(store, slips = 1, nowMs = now)
+                if (store.floatingPresenceEnabled && (now - store.lastFloatingPresenceAtMs) > 90_000L) {
+                    CoachFloatingPresenceOverlay.show(
+                        appCtx,
+                        "$feedLabel coupé instantanément ($count aujourd’hui). Pas de scroll infini.",
+                        7_000L
+                    )
+                }
+                if (count % 3 == 0 && store.canRunScenario("surgical_feed_msg", 15 * 60_000L, now)) {
+                    store.markScenarioRan("surgical_feed_msg", now)
+                    store.adjustMood(+6, "Tentatives répétées sur $feedLabel")
+                    val u = CoachVoiceStyleEngine.formatUserTag(store)
+                    postProactiveCoachMessage(
+                        appCtx,
+                        store,
+                        "Déjà $count coupures sur $feedLabel aujourd’hui$u. L’appli reste utilisable, mais le fil court reste fermé.",
+                        notify = true,
+                        actionsJson = JSONArray().put("🎯 $feedLabel bloqué ($count×)").toString()
+                    )
+                } else {
+                    notifyCoachStateChanged()
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun onCoachKeywordBlocked(context: Context, keyword: String, appName: String) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                val now = System.currentTimeMillis()
+                CoachMemoryEngine.recordBehaviorNow(store, slips = 2, nowMs = now)
+                if (store.floatingPresenceEnabled) {
+                    CoachFloatingPresenceOverlay.show(appCtx, "Mot-clé « $keyword » coupé sur $appName.", 8_000L)
+                }
+                if (store.canRunScenario("coach_kw_react", 8 * 60_000L, now)) {
+                    store.markScenarioRan("coach_kw_react", now)
+                    store.adjustMood(+9, "Recherche bloquée (« $keyword »)")
+                    store.adjustTrust(-5)
+                    val u = CoachVoiceStyleEngine.formatUserTag(store)
+                    postProactiveCoachMessage(
+                        appCtx,
+                        store,
+                        "J’ai fermé ta recherche « $keyword » sur $appName$u. Tu as fixé cette règle toi-même, je la fais respecter.",
+                        notify = true,
+                        actionsJson = JSONArray().put("🚫 Mot-clé « $keyword » coupé").toString()
+                    )
+                }
+            } catch (_: Throwable) {}
+        }
+    }
 
     fun onTamperAttempt(context: Context, reason: String) {
         val appCtx = context.applicationContext
@@ -733,9 +802,94 @@ object CoachEventEngine {
 
         val telemetry = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
 
-        // 4c-bis. Run Deep Real-World Scenario Engine (Morning/Lunch/Evening/Budget/Battery/Milestones/Graduation)
+        // 4c-bis. Run Deep Real-World Scenario Engine + Contracts + Weekly Report + Silence Check
         CoachScenarioEngine.evaluatePeriodicScenarios(context, store, prefs, telemetry, now)
+        CoachContractEngine.evaluateActiveContractsTick(context, store, prefs, telemetry, now)
+        CoachMemoryEngine.checkAndEmitWeeklyReportIfDue(context, store, prefs, now)
         CoachHumanPresenceEngine.checkSilenceGhosting(context, store, now)
+
+        // 4c-ter. V41 Daily Auto-Wallpaper from defined folder
+        if (store.wallpaperAutoMode == "daily" && store.photoBankFolderPath.isNotEmpty() &&
+            store.lastWallpaperChangeDay != todayKey && hour in 7..22
+        ) {
+            CoachWallpaperHelper.applyRandomFromFolder(context, store)
+        }
+
+        // 4c-quater. V41 Frequent Imposed Photos & Videos from defined folder (scales with mediaDropFrequency 1..3!)
+        val mediaCooldownMs = store.getMediaDropCooldownMs()
+        val fgPkgEarly = telemetry.currentFgPkg
+        val isOwnAppFg = fgPkgEarly == context.packageName
+        if (store.photoBankAutoEnabled && store.photoBankFolderPath.isNotEmpty() && !isOwnAppFg &&
+            hour in 8..22 && (now - store.lastPhotoOrderAtMs) >= mediaCooldownMs
+        ) {
+            val dropChance = when (store.mediaDropFrequency) {
+                3 -> 38
+                2 -> 22
+                else -> 11
+            }
+            if (Random.nextInt(100) < dropChance) {
+                val order = CoachOfflineBrain.pickPhotoOrderDirective(store)
+                CoachControlExecutor.triggerPhotoBankOrderNow(
+                    context = context,
+                    orderText = order,
+                    durationSec = store.pickRandomOrderDurationSec(),
+                    rewardCredits = 35,
+                    requireAck = store.getMoodState() == CoachStore.MOOD_INFLEXIBLE,
+                    store = store,
+                    postFollowUpChat = true,
+                    preferVideo = null // naturally mixes BOTH photos AND videos!
+                )
+            }
+        }
+
+        // 4c-quinquies. V41 Floating Presence Mascot ("Petit Diable / Présence Live")
+        if (store.floatingPresenceEnabled && !isOwnAppFg && hour in 8..23 &&
+            (now - store.lastFloatingPresenceAtMs) >= store.getFloatingPresenceCooldownMs()
+        ) {
+            val floatChance = when (store.floatingPresenceFreq) {
+                3 -> 42
+                2 -> 24
+                else -> 12
+            }
+            val onWatchApp = !fgPkgEarly.isNullOrEmpty() && (
+                fgPkgEarly in store.getManagedDistractionPackages() ||
+                    ScreenTimeHelper.getAppCategoryForPackage(context, fgPkgEarly) in setOf("social", "video", "games", "shopping")
+                )
+            if (onWatchApp || telemetry.currentSessionMinutes >= 10 || Random.nextInt(100) < floatChance) {
+                val u = CoachVoiceStyleEngine.formatUserTag(store)
+                val line = when {
+                    onWatchApp && telemetry.currentFgName.isNotEmpty() ->
+                        "Je te vois sur ${telemetry.currentFgName}$u. Garde un œil sur ton temps."
+                    telemetry.todayTotalMinutes > telemetry.avg7DayMinutes && telemetry.avg7DayMinutes > 20 ->
+                        "Tu dépasses ta moyenne 7j$u (${CoachControlExecutor.formatMin(telemetry.todayTotalMinutes)}). Ralentis."
+                    store.getStepsToday() < 1500 && hour >= 16 ->
+                        "Seulement ${store.getStepsToday()} pas aujourd’hui$u. Pose cet écran et bouge."
+                    else -> listOf(
+                        "Je te garde à l’œil$u. Tu avances sur ce qui compte ?",
+                        "Petit passage éclair$u : reste droit sur tes objectifs.",
+                        "N’oublie pas qui tient le cadre aujourd’hui$u."
+                    ).random()
+                }
+                CoachFloatingPresenceOverlay.show(context, line, 8_500L)
+            }
+        }
+
+        // 4c-sexies. V41 Optional Live Procrastination Micro-Tax (-5 cr / 5 min over daily global cap on distraction!)
+        if (store.procrastinationTaxEnabled && prefs.globalDailyLimitMinutes > 0 &&
+            telemetry.todayTotalMinutes > prefs.globalDailyLimitMinutes &&
+            !fgPkgEarly.isNullOrEmpty() && fgPkgEarly in store.getManagedDistractionPackages() &&
+            (now - store.lastProcrastinationTaxMs) >= 5 * 60_000L
+        ) {
+            store.lastProcrastinationTaxMs = now
+            val tax = 5
+            if (store.balance > 0) {
+                store.debit(tax, "fine", "Taxe procrastination", "Dépassement du plafond quotidien sur ${telemetry.currentFgName}.", allowZeroFloor = true)
+                if (store.floatingPresenceEnabled) {
+                    CoachFloatingPresenceOverlay.show(context, "-$tax ${store.currencyLabel} prélevés (plafond dépassé sur ${telemetry.currentFgName}).", 6_500L)
+                }
+                notifyCoachStateChanged()
+            }
+        }
 
         // 4d. Real-Time Continuous Foreground Session Patrol (catches doomscrolling on ANY distraction app!)
         val sessLim = store.continuousSessionLimitMin
@@ -961,6 +1115,9 @@ object CoachEventEngine {
                 put("challengeId", m.challengeId ?: JSONObject.NULL)
                 put("reaction", m.reaction ?: JSONObject.NULL)
                 put("readAt", m.readAt)
+                put("contractId", m.contractId ?: JSONObject.NULL)
+                put("imageThumb", m.imageThumb ?: JSONObject.NULL)
+                put("proofStatus", m.proofStatus ?: JSONObject.NULL)
             })
         }
 
@@ -1094,6 +1251,84 @@ object CoachEventEngine {
         val liveTel = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
         val (budgetSpentPct, budgetMonthPct, budgetHealth) = store.getBudgetHealthStatus(now)
         val posture = CoachVoiceStyleEngine.resolvePosture(store)
+        store.db.seedDefaultShopIfEmpty(store.monthlySalary)
+        val (weakHourVal, peakHourVal) = CoachMemoryEngine.analyzeVulnerableAndPeakHours(store)
+
+        val contractsArr = JSONArray()
+        for (ct in store.db.queryContracts(15)) {
+            contractsArr.put(JSONObject().apply {
+                put("id", ct.id)
+                put("timestamp", ct.timestamp)
+                put("title", ct.title)
+                put("description", ct.description)
+                put("ruleKind", ct.ruleKind)
+                put("durationHours", ct.durationHours)
+                put("startedAt", ct.startedAt)
+                put("expiresAt", ct.expiresAt)
+                put("rewardCredits", ct.rewardCredits)
+                put("rewardDiscountPct", ct.rewardDiscountPct)
+                put("penaltyCredits", ct.penaltyCredits)
+                put("status", ct.status)
+                put("breaches", ct.breaches)
+            })
+        }
+
+        val weeklyArr = JSONArray()
+        for (wr in store.db.queryWeeklyReports(8)) {
+            weeklyArr.put(JSONObject().apply {
+                put("id", wr.id)
+                put("weekKey", wr.weekKey)
+                put("timestamp", wr.timestamp)
+                put("score20", wr.score20)
+                put("totalScreenMin", wr.totalScreenMin)
+                put("avgDailyMin", wr.avgDailyMin)
+                put("slipsCount", wr.slipsCount)
+                put("contractsWon", wr.contractsWon)
+                put("weakestHour", wr.weakestHour)
+                put("summary", wr.summary)
+                put("strategyNextWeek", wr.strategyNextWeek)
+            })
+        }
+
+        val longMemArr = JSONArray()
+        for (lm in store.db.queryLongMemories(30)) {
+            longMemArr.put(JSONObject().apply {
+                put("id", lm.id)
+                put("timestamp", lm.timestamp)
+                put("category", lm.category)
+                put("fact", lm.fact)
+                put("importance", lm.importance)
+                put("reinforcements", lm.reinforcements)
+            })
+        }
+
+        val shieldedAll = store.db.queryShieldedNotifs(onlyUndelivered = false, limit = 40)
+        val shieldedArr = JSONArray()
+        var shieldedUndel = 0
+        for (sn in shieldedAll) {
+            if (!sn.delivered) shieldedUndel++
+            shieldedArr.put(JSONObject().apply {
+                put("id", sn.id)
+                put("timestamp", sn.timestamp)
+                put("packageName", sn.packageName)
+                put("appName", sn.appName)
+                put("title", sn.title)
+                put("text", sn.text)
+                put("delivered", sn.delivered)
+            })
+        }
+
+        val shopArr = JSONArray()
+        for (si in store.db.queryShopItems()) {
+            shopArr.put(JSONObject().apply {
+                put("id", si.id)
+                put("title", si.title)
+                put("description", si.description)
+                put("price", si.price)
+                put("redeemedCount", si.redeemedCount)
+                put("lastRedeemedAt", si.lastRedeemedAt)
+            })
+        }
 
         return JSONObject().apply {
             put("coachEnabled", store.coachEnabled)
@@ -1184,6 +1419,40 @@ object CoachEventEngine {
                     CoachPhotoBankHelper.countImagesRecursive(store.photoBankFolderPath)
                 } else 0
             )
+            put(
+                "photoBankVideoCount",
+                if (store.photoBankFolderPath.isNotEmpty()) {
+                    CoachPhotoBankHelper.countVideosRecursive(store.photoBankFolderPath)
+                } else 0
+            )
+            put("photoBankVideosEnabled", store.photoBankVideosEnabled)
+            put("photoBankVideoAudioEnabled", store.photoBankVideoAudioEnabled)
+            put("mediaDropFrequency", store.mediaDropFrequency)
+            put("floatingPresenceEnabled", store.floatingPresenceEnabled)
+            put("floatingPresenceFreq", store.floatingPresenceFreq)
+            put("blockYoutubeShorts", store.blockYoutubeShorts)
+            put("blockInstagramReels", store.blockInstagramReels)
+            put("blockSnapSpotlight", store.blockSnapSpotlight)
+            put("coachBlockedKeywords", JSONArray(store.getCoachBlockedKeywords().toList()))
+            put("surgicalKillsToday", store.surgicalKillsToday)
+            put("notifShieldEnabled", store.notifShieldEnabled)
+            put("notifShieldConnected", com.sentinelcam.app.control.SentinelNotificationShieldService.isEnabled(context))
+            put("shieldedUndeliveredCount", shieldedUndel)
+            put("wallpaperAutoMode", store.wallpaperAutoMode)
+            put("wallpaperTarget", store.wallpaperTarget)
+            put("chatTheme", store.chatTheme)
+            put("stepsToday", store.getStepsToday())
+            put("dailyStepGoal", store.dailyStepGoal)
+            put("morningRoutineEnabled", store.morningRoutineEnabled)
+            put("morningRoutinePending", store.isMorningRoutinePendingNow(now))
+            put("procrastinationTaxEnabled", store.procrastinationTaxEnabled)
+            put("weakestHour", weakHourVal ?: JSONObject.NULL)
+            put("peakFocusHour", peakHourVal ?: JSONObject.NULL)
+            put("contracts", contractsArr)
+            put("weeklyReports", weeklyArr)
+            put("longMemories", longMemArr)
+            put("shieldedNotifs", shieldedArr)
+            put("shopItems", shopArr)
 
             put("managedPackages", JSONArray(store.getManagedDistractionPackages().toList()))
             put("blockedCategories", JSONArray(prefs.getBlockedAppCategories().toList()))

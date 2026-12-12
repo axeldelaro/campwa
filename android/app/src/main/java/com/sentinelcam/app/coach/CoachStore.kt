@@ -694,6 +694,160 @@ class CoachStore(context: Context) {
             .commit()
     }
 
+    /* ==================== V41 MEDIA BANK VIDEOS, FLOATING PRESENCE, SURGICAL FEED, NOTIF SHIELD, WALLPAPER & STEPS ==================== */
+
+    var photoBankVideosEnabled: Boolean
+        get() = prefs.getBoolean(K_PB_VIDEOS, true)
+        set(value) { prefs.edit().putBoolean(K_PB_VIDEOS, value).commit() }
+
+    var photoBankVideoAudioEnabled: Boolean
+        get() = prefs.getBoolean(K_PB_VIDEO_AUDIO, true)
+        set(value) { prefs.edit().putBoolean(K_PB_VIDEO_AUDIO, value).commit() }
+
+    /** 1 = Modérée (40m), 2 = Fréquente (16m), 3 = Intense (7m) */
+    var mediaDropFrequency: Int
+        get() = prefs.getInt(K_MEDIA_DROP_FREQ, 2).coerceIn(1, 3)
+        set(value) { prefs.edit().putInt(K_MEDIA_DROP_FREQ, value.coerceIn(1, 3)).commit() }
+
+    fun getMediaDropCooldownMs(): Long = when (mediaDropFrequency) {
+        3 -> 7L * 60_000L
+        2 -> 16L * 60_000L
+        else -> 40L * 60_000L
+    }
+
+    var floatingPresenceEnabled: Boolean
+        get() = prefs.getBoolean(K_FLOAT_ENABLED, true)
+        set(value) { prefs.edit().putBoolean(K_FLOAT_ENABLED, value).commit() }
+
+    /** 1 = Discrète (25m), 2 = Normale (11m), 3 = Fréquente (5m) */
+    var floatingPresenceFreq: Int
+        get() = prefs.getInt(K_FLOAT_FREQ, 2).coerceIn(1, 3)
+        set(value) { prefs.edit().putInt(K_FLOAT_FREQ, value.coerceIn(1, 3)).commit() }
+
+    var lastFloatingPresenceAtMs: Long
+        get() = prefs.getLong(K_LAST_FLOAT_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_FLOAT_MS, value).commit() }
+
+    fun getFloatingPresenceCooldownMs(): Long = when (floatingPresenceFreq) {
+        3 -> 5L * 60_000L
+        2 -> 11L * 60_000L
+        else -> 25L * 60_000L
+    }
+
+    var blockYoutubeShorts: Boolean
+        get() = prefs.getBoolean(K_BLK_YT_SHORTS, true)
+        set(value) { prefs.edit().putBoolean(K_BLK_YT_SHORTS, value).commit() }
+
+    var blockInstagramReels: Boolean
+        get() = prefs.getBoolean(K_BLK_IG_REELS, true)
+        set(value) { prefs.edit().putBoolean(K_BLK_IG_REELS, value).commit() }
+
+    var blockSnapSpotlight: Boolean
+        get() = prefs.getBoolean(K_BLK_SNAP_SPOT, true)
+        set(value) { prefs.edit().putBoolean(K_BLK_SNAP_SPOT, value).commit() }
+
+    fun getCoachBlockedKeywords(): Set<String> {
+        val raw = prefs.getString(K_COACH_KEYWORDS, "") ?: ""
+        if (raw.isBlank()) return emptySet()
+        return raw.split('\n').map { it.trim().lowercase() }.filter { it.length >= 3 }.toSet()
+    }
+
+    fun setCoachBlockedKeywords(words: Collection<String>) {
+        val clean = words.map { it.trim().lowercase() }.filter { it.length >= 3 }.distinct().take(40)
+        prefs.edit().putString(K_COACH_KEYWORDS, clean.joinToString("\n")).commit()
+    }
+
+    var notifShieldEnabled: Boolean
+        get() = prefs.getBoolean(K_NOTIF_SHIELD, true)
+        set(value) { prefs.edit().putBoolean(K_NOTIF_SHIELD, value).commit() }
+
+    /** "off" | "daily" | "mood" */
+    var wallpaperAutoMode: String
+        get() = prefs.getString(K_WALL_MODE, "off") ?: "off"
+        set(value) { prefs.edit().putString(K_WALL_MODE, value).commit() }
+
+    /** "both" | "home" | "lock" */
+    var wallpaperTarget: String
+        get() = prefs.getString(K_WALL_TARGET, "both") ?: "both"
+        set(value) { prefs.edit().putString(K_WALL_TARGET, value).commit() }
+
+    var lastWallpaperChangeDay: String
+        get() = prefs.getString(K_LAST_WALL_DAY, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_WALL_DAY, value).commit() }
+
+    /** "clean" | "obsidian" | "portrait_blur" | "folder_blur" | "velvet" */
+    var chatTheme: String
+        get() = prefs.getString(K_CHAT_THEME, "clean") ?: "clean"
+        set(value) { prefs.edit().putString(K_CHAT_THEME, value).commit() }
+
+    var dailyStepGoal: Int
+        get() = prefs.getInt(K_STEP_GOAL, 6000).coerceIn(1000, 30_000)
+        set(value) { prefs.edit().putInt(K_STEP_GOAL, value.coerceIn(1000, 30_000)).commit() }
+
+    fun getStepsToday(): Int {
+        val today = todayDateKey()
+        if (prefs.getString(K_STEPS_DAY, "") != today) return 0
+        return prefs.getInt(K_STEPS_TODAY, 0).coerceAtLeast(0)
+    }
+
+    fun updateSensorStepCounter(totalSinceBoot: Int): Int {
+        val today = todayDateKey()
+        val savedDay = prefs.getString(K_STEPS_DAY, "") ?: ""
+        val baseline = prefs.getInt(K_STEPS_BASE, -1)
+        return if (savedDay != today || baseline < 0 || totalSinceBoot < baseline) {
+            prefs.edit()
+                .putString(K_STEPS_DAY, today)
+                .putInt(K_STEPS_BASE, totalSinceBoot)
+                .putInt(K_STEPS_TODAY, if (savedDay == today && baseline > totalSinceBoot) getStepsToday() else 0)
+                .commit()
+            getStepsToday()
+        } else {
+            val steps = (totalSinceBoot - baseline).coerceAtLeast(0)
+            prefs.edit().putInt(K_STEPS_TODAY, steps).commit()
+            steps
+        }
+    }
+
+    var morningRoutineEnabled: Boolean
+        get() = prefs.getBoolean(K_MORNING_GATE, false)
+        set(value) { prefs.edit().putBoolean(K_MORNING_GATE, value).commit() }
+
+    fun isMorningRoutinePendingNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!morningRoutineEnabled) return false
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        if (hour !in 5..12) return false
+        return prefs.getString(K_MORNING_GATE_DONE_DAY, "") != todayDateKey()
+    }
+
+    fun markMorningRoutineDone() {
+        prefs.edit().putString(K_MORNING_GATE_DONE_DAY, todayDateKey()).commit()
+    }
+
+    var procrastinationTaxEnabled: Boolean
+        get() = prefs.getBoolean(K_PROCRAST_TAX, false)
+        set(value) { prefs.edit().putBoolean(K_PROCRAST_TAX, value).commit() }
+
+    var lastProcrastinationTaxMs: Long
+        get() = prefs.getLong(K_LAST_TAX_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_TAX_MS, value).commit() }
+
+    var lastWeeklyReportKey: String
+        get() = prefs.getString(K_LAST_WEEKLY_KEY, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_WEEKLY_KEY, value).commit() }
+
+    var surgicalKillsToday: Int
+        get() = if (prefs.getString(K_SURG_DAY, "") == todayDateKey()) prefs.getInt(K_SURG_COUNT, 0) else 0
+        set(value) {
+            prefs.edit().putString(K_SURG_DAY, todayDateKey()).putInt(K_SURG_COUNT, value.coerceAtLeast(0)).commit()
+        }
+
+    fun incrementSurgicalKillsToday(): Int {
+        val next = surgicalKillsToday + 1
+        surgicalKillsToday = next
+        return next
+    }
+
     /** Deterministic bank debit (returns null on insufficient funds). */
     fun debit(amount: Int, kind: String, title: String, detail: String, allowZeroFloor: Boolean = false): CoachTransaction? {
         val cleanAmt = amount.coerceAtLeast(1)
@@ -1241,6 +1395,32 @@ class CoachStore(context: Context) {
         private const val K_JUST_APP = "await_just_app"
         private const val K_JUST_MIN = "await_just_min"
         private const val K_JUST_AT = "await_just_at"
+        private const val K_PB_VIDEOS = "pb_videos_enabled"
+        private const val K_PB_VIDEO_AUDIO = "pb_video_audio"
+        private const val K_MEDIA_DROP_FREQ = "media_drop_freq"
+        private const val K_FLOAT_ENABLED = "float_presence_enabled"
+        private const val K_FLOAT_FREQ = "float_presence_freq"
+        private const val K_LAST_FLOAT_MS = "last_float_presence_ms"
+        private const val K_BLK_YT_SHORTS = "blk_yt_shorts"
+        private const val K_BLK_IG_REELS = "blk_ig_reels"
+        private const val K_BLK_SNAP_SPOT = "blk_snap_spot"
+        private const val K_COACH_KEYWORDS = "coach_blocked_keywords"
+        private const val K_NOTIF_SHIELD = "notif_shield_enabled"
+        private const val K_WALL_MODE = "wallpaper_auto_mode"
+        private const val K_WALL_TARGET = "wallpaper_target"
+        private const val K_LAST_WALL_DAY = "last_wallpaper_day"
+        private const val K_CHAT_THEME = "chat_theme"
+        private const val K_STEP_GOAL = "daily_step_goal"
+        private const val K_STEPS_DAY = "steps_day"
+        private const val K_STEPS_BASE = "steps_base"
+        private const val K_STEPS_TODAY = "steps_today"
+        private const val K_MORNING_GATE = "morning_routine_gate"
+        private const val K_MORNING_GATE_DONE_DAY = "morning_routine_done_day"
+        private const val K_PROCRAST_TAX = "procrast_tax_enabled"
+        private const val K_LAST_TAX_MS = "last_procrast_tax_ms"
+        private const val K_LAST_WEEKLY_KEY = "last_weekly_report_key"
+        private const val K_SURG_DAY = "surg_kills_day"
+        private const val K_SURG_COUNT = "surg_kills_count"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

@@ -31,7 +31,8 @@ data class ExecutedCoachAction(
     val badge: String,
     val detail: String,
     val createdQuoteId: String? = null,
-    val createdChallengeId: String? = null
+    val createdChallengeId: String? = null,
+    val createdContractId: String? = null
 )
 
 data class ResolvedApp(
@@ -911,7 +912,7 @@ object CoachControlExecutor {
                 ExecutedCoachAction("manage_nudges_and_presence", op, true, "⚡ Rappel plein écran (${sec}s)", msg)
             }
 
-            "trigger_photo_order" -> {
+            "trigger_photo_order", "trigger_video_order", "trigger_media_order" -> {
                 val orderText = args.optString("order_text", "").trim()
                     .ifEmpty { CoachOfflineBrain.pickPhotoOrderDirective(store) }
                     .take(220)
@@ -922,6 +923,11 @@ object CoachControlExecutor {
                 }
                 val reward = args.optInt("reward_credits", 35).coerceIn(15, 90)
                 val requireAck = args.optBoolean("require_ack", false)
+                val preferVideo: Boolean? = when (op) {
+                    "trigger_video_order" -> true
+                    "trigger_photo_order" -> false
+                    else -> null
+                }
                 triggerPhotoBankOrderNow(
                     context = context,
                     orderText = orderText,
@@ -929,8 +935,15 @@ object CoachControlExecutor {
                     rewardCredits = reward,
                     requireAck = requireAck,
                     store = store,
-                    prefs = prefs
+                    prefs = prefs,
+                    preferVideo = preferVideo
                 )
+            }
+
+            "show_floating_presence" -> {
+                val msg = args.optString("message", "Je te garde à l’œil.").trim().take(120)
+                val ok = CoachFloatingPresenceOverlay.show(context, msg, 9_000L)
+                ExecutedCoachAction("manage_nudges_and_presence", op, ok, if (ok) "👁 Présence flottante" else "", msg)
             }
 
             "send_mandatory_ack" -> {
@@ -1313,6 +1326,59 @@ object CoachControlExecutor {
                 ExecutedCoachAction("manage_device_discipline", op, true, badge, "XP mis à jour (${store.disciplineXp}).")
             }
 
+            "propose_contract" -> {
+                val ruleKind = args.optString("rule_kind", CoachContractEngine.RULE_MONK_MODE).trim()
+                val hours = args.optInt("duration_hours", 48).coerceIn(12, 168)
+                val c = CoachContractEngine.buildContractTemplate(ruleKind, hours, store)
+                store.db.upsertContract(c)
+                ExecutedCoachAction(
+                    "manage_device_discipline",
+                    op,
+                    true,
+                    "📜 Contrat : ${c.title}",
+                    c.description,
+                    createdContractId = c.id
+                )
+            }
+
+            "change_device_wallpaper" -> {
+                val target = args.optString("target", store.wallpaperTarget).ifBlank { "both" }
+                val (ok, msg) = CoachWallpaperHelper.applyRandomFromFolder(context, store, target)
+                ExecutedCoachAction("manage_device_discipline", op, ok, if (ok) "🖼 Fond d’écran changé" else "", msg)
+            }
+
+            "toggle_surgical_shorts" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.blockYoutubeShorts = enabled
+                ExecutedCoachAction("manage_device_discipline", op, true, if (enabled) "🎯 YT Shorts bloqués" else "YT Shorts autorisés", "Blocage chirurgical YT Shorts.")
+            }
+
+            "toggle_surgical_reels" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.blockInstagramReels = enabled
+                ExecutedCoachAction("manage_device_discipline", op, true, if (enabled) "🎯 Insta Reels bloqués" else "Insta Reels autorisés", "Blocage chirurgical Insta Reels.")
+            }
+
+            "add_blocked_keyword" -> {
+                val kw = args.optString("keyword", "").trim().lowercase(Locale.FRENCH)
+                if (kw.length < 3) return ExecutedCoachAction("manage_device_discipline", op, false, "", "Mot-clé trop court.")
+                val next = store.getCoachBlockedKeywords().toMutableSet()
+                next.add(kw)
+                store.setCoachBlockedKeywords(next)
+                ExecutedCoachAction("manage_device_discipline", op, true, "🚫 Mot-clé « $kw » filtré", "Mot-clé ajouté au filtre temps réel.")
+            }
+
+            "generate_weekly_report" -> {
+                val rep = CoachMemoryEngine.generateWeeklyReportNow(context, store, prefs, now)
+                ExecutedCoachAction("manage_device_discipline", op, true, "📊 Bilan hebdo : ${rep.score20}/20", rep.summary)
+            }
+
+            "deliver_notif_digest" -> {
+                val undel = store.db.queryShieldedNotifs(onlyUndelivered = true, limit = 40)
+                store.db.markAllShieldedNotifsDelivered()
+                ExecutedCoachAction("manage_device_discipline", op, true, "🔇 Digest : ${undel.size} notif(s)", "Notifications en attente consultées.")
+            }
+
             else -> ExecutedCoachAction("manage_device_discipline", op, false, "", "Opération discipline inconnue : $op")
         }
     }
@@ -1327,15 +1393,16 @@ object CoachControlExecutor {
         requireAck: Boolean = false,
         store: CoachStore = CoachStore(context),
         prefs: PortalPreferences = PortalPreferences(context),
-        postFollowUpChat: Boolean = false
+        postFollowUpChat: Boolean = false,
+        preferVideo: Boolean? = null
     ): ExecutedCoachAction {
         val appCtx = context.applicationContext
         val now = System.currentTimeMillis()
         val safeSec = durationSec.coerceIn(10, 180)
         val cleanOrder = orderText.trim().ifEmpty { CoachOfflineBrain.pickPhotoOrderDirective(store) }.take(220)
         val cur = store.currencyLabel
-        val picked = CoachPhotoBankHelper.pickRandomPhotoBytes(appCtx, store)
-        val imgBytes = picked?.first ?: store.getAvatarBytes()
+        val pickedMedia = CoachPhotoBankHelper.pickRandomMedia(appCtx, store, preferVideo = preferVideo)
+        val imgBytes = pickedMedia?.imageBytes ?: if (pickedMedia?.isVideo != true) store.getAvatarBytes() else null
 
         // Create an interactive active directive card right away so user can validate execution right after!
         val orderId = "ord-${CryptoProtocol.randomHex(5)}"
@@ -1358,6 +1425,7 @@ object CoachControlExecutor {
         )
         store.lastPhotoOrderAtMs = now
 
+        val mediaEmoji = if (pickedMedia?.isVideo == true) "🎬" else "🖼"
         val onFinishAction: () -> Unit = {
             try {
                 if (requireAck) {
@@ -1368,9 +1436,9 @@ object CoachControlExecutor {
                     CoachEventEngine.postProactiveCoachMessage(
                         context = appCtx,
                         store = store,
-                        body = "Maintenant exécute mon ordre : $cleanOrder (valide dans le chat dès que c’est fait pour +$safeReward $cur).",
+                        body = "Maintenant exécute mon ordre : $cleanOrder (envoie une preuve 📸 ou valide dans le chat pour +$safeReward $cur).",
                         notify = true,
-                        actionsJson = JSONArray().put("🖼 Superposition terminée (${formatSec(safeSec)})").toString(),
+                        actionsJson = JSONArray().put("$mediaEmoji Superposition terminée (${formatSec(safeSec)})").toString(),
                         challengeId = orderId
                     )
                 } else {
@@ -1386,23 +1454,39 @@ object CoachControlExecutor {
         }
 
         val caption = "${store.coachName} · $cleanOrder"
-        val (ok, err) = if (imgBytes != null) {
-            FlashOverlayManager.showImage(appCtx, imgBytes, caption, safeSec, onFinishAction)
-        } else {
-            // Fallback to text overlay if neither photo bank nor avatar image exists yet
-            val r = FlashOverlayManager.showTextMessage(appCtx, "${store.coachName}\n\n$cleanOrder", safeSec.coerceAtMost(60))
-            if (r.first) {
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(onFinishAction, safeSec.coerceAtMost(60) * 1000L)
+        val (ok, err) = when {
+            pickedMedia?.isVideo == true -> {
+                FlashOverlayManager.showVideo(
+                    context = appCtx,
+                    videoFilePath = pickedMedia.file.absolutePath,
+                    caption = caption,
+                    durationSeconds = safeSec,
+                    withAudio = store.photoBankVideoAudioEnabled,
+                    onFinished = onFinishAction
+                )
             }
-            r
+            imgBytes != null -> {
+                FlashOverlayManager.showImage(appCtx, imgBytes, caption, safeSec, onFinishAction)
+            }
+            else -> {
+                val r = FlashOverlayManager.showTextMessage(appCtx, "${store.coachName}\n\n$cleanOrder", safeSec.coerceAtMost(60))
+                if (r.first) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(onFinishAction, safeSec.coerceAtMost(60) * 1000L)
+                }
+                r
+            }
         }
 
-        val srcLabel = if (picked != null) "Photo banque" else "Portrait"
+        val srcLabel = when {
+            pickedMedia?.isVideo == true -> "Vidéo banque"
+            pickedMedia != null -> "Photo banque"
+            else -> "Portrait"
+        }
         return ExecutedCoachAction(
             tool = "manage_nudges_and_presence",
-            op = "trigger_photo_order",
+            op = if (pickedMedia?.isVideo == true) "trigger_video_order" else "trigger_photo_order",
             ok = ok,
-            badge = if (ok) "🖼 $srcLabel (${formatSec(safeSec)}) + Ordre" else "Affichage impossible",
+            badge = if (ok) "$mediaEmoji $srcLabel (${formatSec(safeSec)}) + Ordre" else "Affichage impossible",
             detail = err ?: cleanOrder,
             createdChallengeId = orderId
         )

@@ -4,21 +4,28 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.PixelFormat
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -42,6 +49,8 @@ object FlashOverlayManager {
     private var activeView: View? = null
     private var activeWindowManager: WindowManager? = null
     private var activeBitmap: Bitmap? = null
+    private var activeMediaPlayer: MediaPlayer? = null
+    private var activeVideoSurface: Surface? = null
     private var primaryDismissRunnable: Runnable? = null
     private var hardWatchdogRunnable: Runnable? = null
     private var countdownTickRunnable: Runnable? = null
@@ -303,6 +312,172 @@ object FlashOverlayManager {
         }
     }
 
+    /**
+     * Fullscreen imposed local video overlay (v41):
+     * Uses TextureView + MediaPlayer so hardware-decoded video renders reliably on top of EVERY app
+     * (Xiaomi HyperOS, Samsung OneUI, Pixel Android 15) with seamless looping, aspect-fit centering,
+     * countdown pill, AI directive banner, and triple-fail-safe auto-dismiss & resource release!
+     */
+    fun showVideo(
+        context: Context,
+        videoFilePath: String,
+        caption: String = "",
+        durationSeconds: Int = 20,
+        withAudio: Boolean = true,
+        onFinished: (() -> Unit)? = null
+    ): Pair<Boolean, String?> {
+        val file = File(videoFilePath)
+        if (!file.exists() || !file.isFile || file.length() < 4096L) {
+            return Pair(false, "Vidéo introuvable ou illisible.")
+        }
+        val safeSec = durationSeconds.coerceIn(5, 180)
+        val appCtx = context.applicationContext
+        val cleanCaption = caption.trim().take(240)
+
+        wakeScreenBriefly(appCtx)
+
+        if (!canShowOverlay(appCtx)) {
+            return Pair(false, "Autorisez « Afficher par-dessus les autres applis » pour la vidéo imposée.")
+        }
+
+        val overlayErr = runOnMainBlocking {
+            try {
+                dismissImmediateLocked(fireCallback = false)
+                val (uiCtx, wm, useA11y) = resolveOverlayHost(appCtx)
+                val density = uiCtx.resources.displayMetrics.density
+                fun dp(v: Int): Int = (v * density).toInt()
+
+                val root = FrameLayout(uiCtx).apply {
+                    setBackgroundColor(Color.BLACK)
+                    alpha = 1f
+                    visibility = View.VISIBLE
+                }
+
+                val textureView = TextureView(uiCtx)
+                textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        try {
+                            val surface = Surface(st)
+                            activeVideoSurface = surface
+                            val mp = MediaPlayer().apply {
+                                setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                        .build()
+                                )
+                                setDataSource(file.absolutePath)
+                                setSurface(surface)
+                                isLooping = true
+                                if (!withAudio) setVolume(0f, 0f)
+                                setOnVideoSizeChangedListener { _, vw, vh ->
+                                    if (vw > 0 && vh > 0 && width > 0 && height > 0) {
+                                        val viewRatio = width.toFloat() / height.toFloat()
+                                        val videoRatio = vw.toFloat() / vh.toFloat()
+                                        val sx: Float
+                                        val sy: Float
+                                        if (videoRatio > viewRatio) {
+                                            sx = 1f
+                                            sy = viewRatio / videoRatio
+                                        } else {
+                                            sx = videoRatio / viewRatio
+                                            sy = 1f
+                                        }
+                                        val m = Matrix()
+                                        m.setScale(sx, sy, width / 2f, height / 2f)
+                                        textureView.setTransform(m)
+                                    }
+                                }
+                                setOnPreparedListener { player ->
+                                    try { player.start() } catch (_: Throwable) {}
+                                }
+                                setOnErrorListener { _, _, _ -> true }
+                                prepareAsync()
+                            }
+                            activeMediaPlayer = mp
+                        } catch (_: Throwable) {
+                        }
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        releaseVideoPlayerLocked()
+                        return true
+                    }
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                }
+
+                root.addView(
+                    textureView,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+
+                val timerPill = TextView(uiCtx).apply {
+                    text = "🎬 ${formatTimer(safeSec)}"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(185, 15, 23, 42))
+                        cornerRadius = dp(99).toFloat()
+                        setStroke(dp(1), Color.argb(90, 255, 255, 255))
+                    }
+                }
+                root.addView(
+                    timerPill,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.END
+                    ).apply {
+                        topMargin = dp(46)
+                        rightMargin = dp(18)
+                    }
+                )
+
+                if (cleanCaption.isNotEmpty()) {
+                    val captionBox = LinearLayout(uiCtx).apply {
+                        setBackgroundColor(Color.argb(205, 0, 0, 0))
+                        setPadding(dp(20), dp(16), dp(20), dp(34))
+                        gravity = Gravity.CENTER
+                    }
+                    val tv = TextView(uiCtx).apply {
+                        text = cleanCaption
+                        setTextColor(Color.WHITE)
+                        textSize = if (cleanCaption.length > 110) 15.5f else 17.5f
+                        setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                    }
+                    captionBox.addView(tv)
+                    root.addView(
+                        captionBox,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM
+                        )
+                    )
+                }
+
+                attachWithTripleFailsafe(wm, root, null, safeSec * 1000L, useA11y, timerPill, onFinished)
+                null
+            } catch (t: Throwable) {
+                dismissImmediateLocked(fireCallback = false)
+                t.message ?: "video_overlay_error"
+            }
+        }
+
+        return if (overlayErr == null) {
+            Pair(true, null)
+        } else {
+            Pair(false, "Lecture vidéo overlay impossible ($overlayErr).")
+        }
+    }
+
     fun dismissNow() {
         mainHandler.post {
             dismissImmediateLocked()
@@ -424,7 +599,25 @@ object FlashOverlayManager {
         return "%02d:%02d".format(m, s)
     }
 
+    private fun releaseVideoPlayerLocked() {
+        val mp = activeMediaPlayer
+        activeMediaPlayer = null
+        if (mp != null) {
+            try {
+                if (mp.isPlaying) mp.stop()
+            } catch (_: Throwable) {}
+            try { mp.reset() } catch (_: Throwable) {}
+            try { mp.release() } catch (_: Throwable) {}
+        }
+        val surf = activeVideoSurface
+        activeVideoSurface = null
+        if (surf != null) {
+            try { surf.release() } catch (_: Throwable) {}
+        }
+    }
+
     private fun dismissImmediateLocked(fireCallback: Boolean = false) {
+        releaseVideoPlayerLocked()
         primaryDismissRunnable?.let { mainHandler.removeCallbacks(it) }
         hardWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         countdownTickRunnable?.let { mainHandler.removeCallbacks(it) }

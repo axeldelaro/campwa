@@ -2,18 +2,24 @@ import React, { useState } from 'react';
 import {
   Activity,
   AlarmClock,
+  BellOff,
   CheckCircle2,
   Clock,
+  Footprints,
   Globe,
   Lock,
   MessageSquare,
   Moon,
+  Plus,
+  Scissors,
   ScrollText,
   Shield,
   Smartphone,
   Sparkles,
+  Sun,
   Timer,
   Unlock,
+  X,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
 import type { CoachState } from '../../types/coach';
@@ -44,8 +50,19 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
   onStateUpdated,
 }) => {
   const [ritualBusy, setRitualBusy] = useState<string | null>(null);
+  const [kwInput, setKwInput] = useState('');
+  const [showNotifList, setShowNotifList] = useState(false);
   const now = Date.now();
   const maxUsage = Math.max(15, ...(state.topUsageToday || []).map((u) => u.usedMinutes));
+
+  const patchAdvanced = async (patch: Parameters<typeof SentinelNative.updateCoachAdvancedControls>[0]) => {
+    try {
+      const next = await SentinelNative.updateCoachAdvancedControls(patch);
+      onStateUpdated?.(next);
+    } catch {
+      // ignore
+    }
+  };
 
   const validateRitual = async (kind: 'morning' | 'focus' | 'evening') => {
     setRitualBusy(kind);
@@ -165,6 +182,226 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* V41 Surgical In-App Anti-Dopamine & Search Keyword Guard */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <Scissors className="h-4 w-4 text-rose-500" />
+            <span>Anti-dopamine chirurgical (dans l’appli)</span>
+          </div>
+          {(state.surgicalKillsToday || 0) > 0 && (
+            <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+              {state.surgicalKillsToday} coupé(s)
+            </span>
+          )}
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Ferme instantanément les flux courts sans bloquer le reste (vidéos longues YouTube & DM Insta restent ouverts).
+        </p>
+        <div className="grid grid-cols-3 gap-1.5">
+          {[
+            { key: 'blockYoutubeShorts' as const, label: 'YT Shorts', val: Boolean(state.blockYoutubeShorts) },
+            { key: 'blockInstagramReels' as const, label: 'Insta Reels', val: Boolean(state.blockInstagramReels) },
+            { key: 'blockSnapSpotlight' as const, label: 'Spotlight', val: Boolean(state.blockSnapSpotlight) },
+          ].map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => void patchAdvanced({ [item.key]: !item.val })}
+              className={`rounded-xl border py-2 text-[11px] font-bold transition ${
+                item.val
+                  ? 'border-rose-600 bg-rose-600 text-white sc-solid-white'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+              }`}
+            >
+              {item.val ? '✓ ' : ''}
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="pt-1 space-y-1.5">
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={kwInput}
+              onChange={(e) => setKwInput(e.target.value)}
+              placeholder="Ajouter un mot-clé bloqué (navigateurs & YT)..."
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const clean = kwInput.trim().toLowerCase();
+                if (clean.length < 3) return;
+                const next = Array.from(new Set([...(state.coachBlockedKeywords || []), clean]));
+                setKwInput('');
+                void patchAdvanced({ coachBlockedKeywords: next });
+              }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white sc-solid-white dark:bg-blue-600"
+              aria-label="Ajouter mot-clé"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
+          {(state.coachBlockedKeywords || []).length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {(state.coachBlockedKeywords || []).map((kw) => (
+                <span
+                  key={kw}
+                  className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-white/10 dark:text-slate-200"
+                >
+                  {kw}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void patchAdvanced({
+                        coachBlockedKeywords: (state.coachBlockedKeywords || []).filter((w) => w !== kw),
+                      })
+                    }
+                    className="text-slate-400 hover:text-rose-500"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* V41 Notification Shield + Deferred Digest */}
+      <div className="sc-card p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <BellOff className="h-4 w-4 text-indigo-500" />
+            <span>Bouclier Anti-Notifications</span>
+          </div>
+          {state.notifShieldConnected ? (
+            <button
+              type="button"
+              onClick={() => void patchAdvanced({ notifShieldEnabled: !state.notifShieldEnabled })}
+              className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
+                state.notifShieldEnabled
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+              }`}
+            >
+              {state.notifShieldEnabled ? 'Actif' : 'En pause'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void SentinelNative.requestNotificationShieldPermission()}
+              className="rounded-full bg-amber-600 px-2.5 py-0.5 text-[10.5px] font-bold text-white sc-solid-white"
+            >
+              Activer l’accès
+            </button>
+          )}
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Met en sourdine les notifications des applis bloquées pendant Focus / Couvre-feu / Contrats et les regroupe ici.
+        </p>
+        {(state.shieldedNotifs || []).length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotifList((v) => !v);
+                  if (!showNotifList && (state.shieldedUndeliveredCount || 0) > 0) {
+                    void SentinelNative.deliverCoachNotifDigest().then((n) => onStateUpdated?.(n)).catch(() => {});
+                  }
+                }}
+                className="text-xs font-bold text-indigo-600 dark:text-indigo-400"
+              >
+                {showNotifList
+                  ? 'Masquer le digest'
+                  : `Voir le digest (${state.shieldedNotifs!.length} interceptée(s))`}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void SentinelNative.clearCoachShieldedNotifs().then((n) => onStateUpdated?.(n)).catch(() => {})
+                }
+                className="text-[11px] font-semibold text-slate-400"
+              >
+                Vider
+              </button>
+            </div>
+            {showNotifList && (
+              <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                {state.shieldedNotifs!.slice(0, 15).map((n) => (
+                  <div key={n.id} className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] dark:bg-white/[0.04]">
+                    <p className="font-bold text-slate-800 dark:text-slate-100">
+                      {n.appName} · {n.title}
+                    </p>
+                    <p className="truncate text-slate-500 dark:text-slate-400">{n.text}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* V41 Real-Life Anchors: Hardware Pedometer, Anti-Snooze Morning Routine & Procrastination Micro-Tax */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <Footprints className="h-4 w-4 text-emerald-600" />
+            <span>Activité & Routine réelle</span>
+          </div>
+          <span className="text-xs font-bold sc-tabular text-emerald-600 dark:text-emerald-400">
+            {state.stepsToday || 0} / {state.dailyStepGoal || 6000} pas
+          </span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/[0.08]">
+          <div
+            className="h-full rounded-full bg-emerald-500 transition-all"
+            style={{
+              width: `${Math.min(100, Math.round(((state.stepsToday || 0) / Math.max(1, state.dailyStepGoal || 6000)) * 100))}%`,
+            }}
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => void patchAdvanced({ morningRoutineEnabled: !state.morningRoutineEnabled })}
+            className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[11px] font-semibold ${
+              state.morningRoutineEnabled
+                ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200'
+                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+            }`}
+          >
+            <Sun className="h-3.5 w-3.5" />
+            <span>Anti-Snooze {state.morningRoutineEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void patchAdvanced({ procrastinationTaxEnabled: !state.procrastinationTaxEnabled })}
+            className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[11px] font-semibold ${
+              state.procrastinationTaxEnabled
+                ? 'border-rose-500 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200'
+                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+            }`}
+          >
+            <span>Micro-taxe {state.procrastinationTaxEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+        </div>
+        {state.morningRoutinePending && (
+          <button
+            type="button"
+            onClick={() =>
+              void SentinelNative.completeMorningRoutineNow().then((n) => onStateUpdated?.(n)).catch(() => {})
+            }
+            className="w-full rounded-xl bg-amber-500 py-2 text-xs font-bold text-white sc-solid-white"
+          >
+            ☀️ Valider mon lever maintenant (+20 XP)
+          </button>
+        )}
       </div>
 
       {/* Imposed House Rules & Scheduled Check-ins */}

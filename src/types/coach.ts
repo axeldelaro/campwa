@@ -13,6 +13,67 @@ export interface CoachMessageItem {
   challengeId?: string | null;
   reaction?: string | null;
   readAt?: number;
+  contractId?: string | null;
+  imageThumb?: string | null;
+  proofStatus?: 'pending' | 'approved' | 'rejected' | null;
+}
+
+export interface CoachContractItem {
+  id: string;
+  timestamp: number;
+  title: string;
+  description: string;
+  ruleKind: string;
+  durationHours: number;
+  startedAt: number;
+  expiresAt: number;
+  rewardCredits: number;
+  rewardDiscountPct: number;
+  penaltyCredits: number;
+  status: 'proposed' | 'active' | 'completed' | 'broken' | 'declined';
+  breaches: number;
+}
+
+export interface CoachWeeklyReportItem {
+  id: string;
+  weekKey: string;
+  timestamp: number;
+  score20: number;
+  totalScreenMin: number;
+  avgDailyMin: number;
+  slipsCount: number;
+  contractsWon: number;
+  weakestHour: number;
+  summary: string;
+  strategyNextWeek: string;
+}
+
+export interface CoachLongMemoryItem {
+  id: number;
+  timestamp: number;
+  category: string;
+  fact: string;
+  importance: number;
+  reinforcements: number;
+}
+
+export interface CoachShieldedNotifItem {
+  id: number;
+  timestamp: number;
+  packageName: string;
+  appName: string;
+  title: string;
+  text: string;
+  delivered: boolean;
+}
+
+export interface CoachShopItem {
+  id: string;
+  title: string;
+  description: string;
+  price: number;
+  redeemedCount: number;
+  lastRedeemedAt: number;
 }
 
 export interface CoachQuoteItem {
@@ -185,6 +246,35 @@ export interface CoachState {
   photoBankMinSec: number;
   photoBankMaxSec: number;
   photoBankCount: number;
+  photoBankVideoCount?: number;
+  photoBankVideosEnabled?: boolean;
+  photoBankVideoAudioEnabled?: boolean;
+  mediaDropFrequency?: number;
+  floatingPresenceEnabled?: boolean;
+  floatingPresenceFreq?: number;
+  blockYoutubeShorts?: boolean;
+  blockInstagramReels?: boolean;
+  blockSnapSpotlight?: boolean;
+  coachBlockedKeywords?: string[];
+  surgicalKillsToday?: number;
+  notifShieldEnabled?: boolean;
+  notifShieldConnected?: boolean;
+  shieldedUndeliveredCount?: number;
+  wallpaperAutoMode?: 'off' | 'daily' | 'mood';
+  wallpaperTarget?: 'both' | 'home' | 'lock';
+  chatTheme?: 'clean' | 'obsidian' | 'portrait_blur' | 'folder_blur' | 'velvet';
+  stepsToday?: number;
+  dailyStepGoal?: number;
+  morningRoutineEnabled?: boolean;
+  morningRoutinePending?: boolean;
+  procrastinationTaxEnabled?: boolean;
+  weakestHour?: number | null;
+  peakFocusHour?: number | null;
+  contracts?: CoachContractItem[];
+  weeklyReports?: CoachWeeklyReportItem[];
+  longMemories?: CoachLongMemoryItem[];
+  shieldedNotifs?: CoachShieldedNotifItem[];
+  shopItems?: CoachShopItem[];
 
   managedPackages: string[];
   blockedCategories: string[];
@@ -248,5 +338,6 @@ export interface FolderBrowseResult {
   parentPath: string | null;
   rootPath: string;
   photoCountRecursive: number;
+  videoCountRecursive?: number;
   folders: FolderBrowserEntry[];
 }

@@ -302,6 +302,146 @@ object CoachOfflineBrain {
             )
         }
 
+        // 0c-bis. V41 NATURAL COMMANDS: IMPOSED VIDEO / CONTRACT / WEEKLY REPORT / WALLPAPER / NOTIF DIGEST / STEPS / FLOATING PRESENCE
+        if (matchesAny(norm, "envoie une video", "impose une video", "ordre video", "video du dossier", "montre une video")) {
+            val order = pickPhotoOrderDirective(store)
+            val dur = requestedMin?.let { (it * 60).coerceIn(10, 180) } ?: store.pickRandomOrderDurationSec()
+            actions.put(JSONObject().apply {
+                put("tool", "manage_nudges_and_presence")
+                put("op", "trigger_video_order")
+                put("duration_sec", dur)
+                put("order_text", order)
+                put("reward_credits", 40)
+            })
+            return CoachBrainDecision(
+                reply = "Regarde bien jusqu’au bout$uName. Et juste après : $order",
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                bubbles = listOf("Regarde bien jusqu’au bout$uName.", "Et juste après : $order"),
+                userReaction = "👀"
+            )
+        }
+
+        if (matchesAny(norm, "contrat", "mode moine", "pacte", "zero reseau", "zero shorts")) {
+            val kind = when {
+                matchesAny(norm, "moine") -> CoachContractEngine.RULE_MONK_MODE
+                matchesAny(norm, "18h", "reseau") -> CoachContractEngine.RULE_NO_SOCIAL_BEFORE_18
+                matchesAny(norm, "sommeil", "23h", "nuit") -> CoachContractEngine.RULE_STRICT_SLEEP_23
+                matchesAny(norm, "shorts", "reels") -> CoachContractEngine.RULE_ZERO_SHORTS
+                else -> CoachContractEngine.RULE_MONK_MODE
+            }
+            val hours = if (kind == CoachContractEngine.RULE_MONK_MODE) 48 else 72
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "propose_contract")
+                put("rule_kind", kind)
+                put("duration_hours", hours)
+            })
+            return CoachBrainDecision(
+                reply = "Tu veux un vrai engagement$uName ? Voilà le contrat. Si tu signes, je verrouille les conditions et je ne lâche rien jusqu’à la fin.",
+                moodDelta = moodDelta - 4,
+                moodReason = moodReason ?: "Demande un contrat formel",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +4,
+                bubbles = listOf("Tu veux un vrai engagement$uName ?", "Voilà le contrat. Lis bien les clauses et signe si tu assumes."),
+                userReaction = "🔥"
+            )
+        }
+
+        if (matchesAny(norm, "bilan de la semaine", "bilan hebdo", "rapport hebdo", "ma note", "note de la semaine")) {
+            val rep = CoachMemoryEngine.generateWeeklyReportNow(context, store, prefs, now)
+            return CoachBrainDecision(
+                reply = "Bilan de ta semaine$uName : ${rep.score20}/20. ${rep.summary} Stratégie suivante : ${rep.strategyNextWeek}",
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                bubbles = listOf("Bilan de ta semaine$uName : ${rep.score20}/20.", rep.summary, rep.strategyNextWeek)
+            )
+        }
+
+        if (matchesAny(norm, "fond d'ecran", "fond decran", "wallpaper")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "change_device_wallpaper")
+                put("target", store.wallpaperTarget)
+            })
+            return CoachBrainDecision(
+                reply = "C’est fait$uName, je viens de changer ton fond d’écran depuis ton dossier. Comme ça tu te souviens qui tient le cadre dès que tu allumes ton téléphone.",
+                moodDelta = moodDelta - 2,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "😏"
+            )
+        }
+
+        if (matchesAny(norm, "notifications bloquees", "digest", "mes notifs", "notifs bloquees")) {
+            val undel = store.db.queryShieldedNotifs(onlyUndelivered = true, limit = 30)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "deliver_notif_digest")
+            })
+            val msg = if (undel.isEmpty()) {
+                "Rien en attente$uName : aucune notification distractive interceptée récemment."
+            } else {
+                val byApp = undel.groupingBy { it.appName }.eachCount().entries.sortedByDescending { it.value }
+                    .take(4).joinToString(", ") { "${it.key} (${it.value})" }
+                "J’ai mis ${undel.size} notification(s) de côté pendant ton focus : $byApp. Tu peux consulter le détail dans l’onglet Contrôle."
+            }
+            return CoachBrainDecision(
+                reply = msg,
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline"
+            )
+        }
+
+        if (matchesAny(norm, "mes pas", "combien de pas", "podometre")) {
+            val st = store.getStepsToday()
+            val goal = store.dailyStepGoal
+            val pct = (st * 100 / goal.coerceAtLeast(1)).coerceAtMost(200)
+            val reply = if (st >= goal) {
+                "Tu es à $st pas aujourd’hui ($pct % de ton objectif de $goal)$uName. Propre, continue comme ça."
+            } else {
+                "Seulement $st pas sur ton objectif de $goal ($pct %)$uName. Lève-toi et bouge un peu au lieu de rester sur l’écran."
+            }
+            return CoachBrainDecision(
+                reply = reply,
+                moodDelta = if (st >= goal) moodDelta - 4 else moodDelta + 2,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline"
+            )
+        }
+
+        if (matchesAny(norm, "petit diable", "apparais", "presence flottante")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_nudges_and_presence")
+                put("op", "show_floating_presence")
+                put("message", "Je suis juste là$uName. Ne perds pas le fil.")
+            })
+            return CoachBrainDecision(
+                reply = "Tu m’as appelée$uName ? Me voilà juste au-dessus de ton écran.",
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "😏"
+            )
+        }
+
         // 0d. POMODORO / SILENCE SPRINT / IMMEDIATE BEDTIME
         if (matchesAny(norm, "pomodoro", "sprint silence", "silence total", "mode silence")) {
             val workMin = (requestedMin ?: 45).coerceIn(15, 90)

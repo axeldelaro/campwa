@@ -17,7 +17,10 @@ data class CoachMessage(
     val quoteId: String? = null,
     val challengeId: String? = null,
     val reaction: String? = null,
-    val readAt: Long = 0L
+    val readAt: Long = 0L,
+    val contractId: String? = null,
+    val imageThumb: String? = null,
+    val proofStatus: String? = null // "approved" | "rejected" | "pending"
 )
 
 data class CoachTransaction(
@@ -87,6 +90,74 @@ data class CoachScheduledPing(
     val kind: String // "followup" | "checkin" | "audit"
 )
 
+data class CoachLongMemoryItem(
+    val id: Long,
+    val timestamp: Long,
+    val category: String, // "goal" | "excuse" | "weak_hour" | "victory" | "promise" | "trigger" | "preference" | "pattern"
+    val fact: String,
+    val importance: Int, // 1..5
+    val reinforcements: Int,
+    val lastRecalledAt: Long
+)
+
+data class CoachHeatmapCell(
+    val dow: Int, // 1=Sun .. 7=Sat
+    val hour: Int, // 0..23
+    val slips: Int,
+    val unlockReqs: Int,
+    val focusWins: Int,
+    val screenMin: Int
+)
+
+data class CoachContractItem(
+    val id: String,
+    val timestamp: Long,
+    val title: String,
+    val description: String,
+    val ruleKind: String, // "monk_mode" | "no_social_before_18" | "strict_sleep_23" | "zero_shorts" | "daily_cap_90" | "savings_lock"
+    val durationHours: Int,
+    val startedAt: Long,
+    val expiresAt: Long,
+    val rewardCredits: Int,
+    val rewardDiscountPct: Int,
+    val penaltyCredits: Int,
+    val status: String, // "proposed" | "active" | "completed" | "broken" | "declined"
+    val breaches: Int
+)
+
+data class CoachWeeklyReportItem(
+    val id: String,
+    val weekKey: String,
+    val timestamp: Long,
+    val score20: Int,
+    val totalScreenMin: Int,
+    val avgDailyMin: Int,
+    val slipsCount: Int,
+    val contractsWon: Int,
+    val weakestHour: Int,
+    val summary: String,
+    val strategyNextWeek: String
+)
+
+data class CoachShieldedNotifItem(
+    val id: Long,
+    val timestamp: Long,
+    val packageName: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+    val delivered: Boolean
+)
+
+data class CoachShopItem(
+    val id: String,
+    val title: String,
+    val description: String,
+    val price: Int,
+    val redeemedCount: Int,
+    val lastRedeemedAt: Long
+)
+
 /**
  * Dedicated SQLite WAL database for the Autonomous AI Coach:
  * stores SMS chat history, deterministic virtual wallet ledger, interactive pass quotes,
@@ -125,7 +196,10 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 quote_id TEXT,
                 challenge_id TEXT,
                 reaction TEXT,
-                read_at INTEGER NOT NULL DEFAULT 0
+                read_at INTEGER NOT NULL DEFAULT 0,
+                contract_id TEXT,
+                image_thumb TEXT,
+                proof_status TEXT
             )
             """.trimIndent()
         )
@@ -232,6 +306,102 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_coach_pings_at ON coach_scheduled_pings(trigger_at ASC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_long_memory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                fact TEXT NOT NULL,
+                importance INTEGER NOT NULL DEFAULT 2,
+                reinforcements INTEGER NOT NULL DEFAULT 1,
+                last_recalled_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_coach_lmem_imp ON coach_long_memory(importance DESC, ts DESC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_behavior_heatmap (
+                dow INTEGER NOT NULL,
+                hour INTEGER NOT NULL,
+                slips INTEGER NOT NULL DEFAULT 0,
+                unlock_reqs INTEGER NOT NULL DEFAULT 0,
+                focus_wins INTEGER NOT NULL DEFAULT 0,
+                screen_min INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (dow, hour)
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_contracts (
+                id TEXT PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                rule_kind TEXT NOT NULL,
+                duration_hours INTEGER NOT NULL,
+                started_at INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER NOT NULL DEFAULT 0,
+                reward_credits INTEGER NOT NULL DEFAULT 120,
+                reward_discount_pct INTEGER NOT NULL DEFAULT 15,
+                penalty_credits INTEGER NOT NULL DEFAULT 80,
+                status TEXT NOT NULL DEFAULT 'proposed',
+                breaches INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_coach_contracts_ts ON coach_contracts(ts DESC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_weekly_reports (
+                id TEXT PRIMARY KEY,
+                week_key TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                score20 INTEGER NOT NULL,
+                total_screen_min INTEGER NOT NULL,
+                avg_daily_min INTEGER NOT NULL,
+                slips_count INTEGER NOT NULL,
+                contracts_won INTEGER NOT NULL,
+                weakest_hour INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                strategy_next_week TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_shielded_notifs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                pkg TEXT NOT NULL,
+                app_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                delivered INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_coach_snotif_ts ON coach_shielded_notifs(ts DESC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_shop_items (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                price INTEGER NOT NULL,
+                redeemed_count INTEGER NOT NULL DEFAULT 0,
+                last_redeemed_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -239,6 +409,11 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 3) {
             try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN reaction TEXT") } catch (_: Throwable) {}
             try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0") } catch (_: Throwable) {}
+        }
+        if (oldVersion < 4) {
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN contract_id TEXT") } catch (_: Throwable) {}
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN image_thumb TEXT") } catch (_: Throwable) {}
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN proof_status TEXT") } catch (_: Throwable) {}
         }
     }
 
@@ -259,6 +434,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 if (msg.challengeId != null) put("challenge_id", msg.challengeId) else putNull("challenge_id")
                 if (msg.reaction != null) put("reaction", msg.reaction) else putNull("reaction")
                 put("read_at", msg.readAt)
+                if (msg.contractId != null) put("contract_id", msg.contractId) else putNull("contract_id")
+                if (msg.imageThumb != null) put("image_thumb", msg.imageThumb) else putNull("image_thumb")
+                if (msg.proofStatus != null) put("proof_status", msg.proofStatus) else putNull("proof_status")
             }
             db.insertWithOnConflict("chat_messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             db.execSQL(
@@ -290,12 +468,20 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun updateMessageProofStatus(msgId: String, status: String) {
+        try {
+            val cv = ContentValues().apply { put("proof_status", status) }
+            writableDatabase.update("chat_messages", cv, "id = ?", arrayOf(msgId))
+        } catch (_: Throwable) {
+        }
+    }
+
     fun queryRecentMessages(limit: Int = 80): List<CoachMessage> {
         val out = ArrayList<CoachMessage>()
         try {
             readableDatabase.rawQuery(
                 """
-                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at
+                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at, contract_id, image_thumb, proof_status
                 FROM chat_messages ORDER BY ts DESC LIMIT ?
                 """.trimIndent(),
                 arrayOf(limit.coerceIn(1, 200).toString())
@@ -313,7 +499,10 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                             quoteId = if (c.isNull(7)) null else c.getString(7),
                             challengeId = if (c.isNull(8)) null else c.getString(8),
                             reaction = if (c.isNull(9)) null else c.getString(9),
-                            readAt = c.getLong(10)
+                            readAt = c.getLong(10),
+                            contractId = if (c.isNull(11)) null else c.getString(11),
+                            imageThumb = if (c.isNull(12)) null else c.getString(12),
+                            proofStatus = if (c.isNull(13)) null else c.getString(13)
                         )
                     )
                 }
@@ -771,6 +960,367 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         return out
     }
 
+    /* ==================== V41 LONG MEMORY, HEATMAP, CONTRACTS, WEEKLY REPORTS, NOTIF SHIELD & SHOP ==================== */
+
+    fun upsertLongMemory(category: String, fact: String, importance: Int = 2) {
+        val clean = fact.trim().take(240)
+        if (clean.length < 5) return
+        val cat = category.trim().lowercase().ifEmpty { "pattern" }
+        val imp = importance.coerceIn(1, 5)
+        try {
+            val db = writableDatabase
+            val now = System.currentTimeMillis()
+            val prefix = clean.take(48).lowercase()
+            var existingId = -1L
+            var existingReinf = 1
+            var existingImp = imp
+            readableDatabase.rawQuery(
+                "SELECT id, reinforcements, importance, fact FROM coach_long_memory WHERE category = ? ORDER BY ts DESC LIMIT 30",
+                arrayOf(cat)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val f = c.getString(3).lowercase()
+                    if (f == clean.lowercase() || (prefix.length >= 16 && f.startsWith(prefix))) {
+                        existingId = c.getLong(0)
+                        existingReinf = c.getInt(1)
+                        existingImp = c.getInt(2)
+                        break
+                    }
+                }
+            }
+            if (existingId > 0L) {
+                val cv = ContentValues().apply {
+                    put("ts", now)
+                    put("fact", clean)
+                    put("reinforcements", (existingReinf + 1).coerceAtMost(50))
+                    put("importance", maxOf(existingImp, imp).coerceAtMost(5))
+                }
+                db.update("coach_long_memory", cv, "id = ?", arrayOf(existingId.toString()))
+            } else {
+                val cv = ContentValues().apply {
+                    put("ts", now)
+                    put("category", cat)
+                    put("fact", clean)
+                    put("importance", imp)
+                    put("reinforcements", 1)
+                    put("last_recalled_at", 0L)
+                }
+                db.insert("coach_long_memory", null, cv)
+                db.execSQL(
+                    """
+                    DELETE FROM coach_long_memory WHERE id NOT IN (
+                        SELECT id FROM coach_long_memory ORDER BY importance DESC, reinforcements DESC, ts DESC LIMIT 180
+                    )
+                    """.trimIndent()
+                )
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryLongMemories(limit: Int = 40, category: String? = null): List<CoachLongMemoryItem> {
+        val out = ArrayList<CoachLongMemoryItem>()
+        try {
+            val sql = if (category != null) {
+                "SELECT id, ts, category, fact, importance, reinforcements, last_recalled_at FROM coach_long_memory WHERE category = ? ORDER BY importance DESC, reinforcements DESC, ts DESC LIMIT ?"
+            } else {
+                "SELECT id, ts, category, fact, importance, reinforcements, last_recalled_at FROM coach_long_memory ORDER BY importance DESC, reinforcements DESC, ts DESC LIMIT ?"
+            }
+            val args = if (category != null) arrayOf(category, limit.coerceIn(1, 180).toString()) else arrayOf(limit.coerceIn(1, 180).toString())
+            readableDatabase.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CoachLongMemoryItem(
+                            id = c.getLong(0),
+                            timestamp = c.getLong(1),
+                            category = c.getString(2),
+                            fact = c.getString(3),
+                            importance = c.getInt(4),
+                            reinforcements = c.getInt(5),
+                            lastRecalledAt = c.getLong(6)
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun markLongMemoryRecalled(id: Long, nowMs: Long = System.currentTimeMillis()) {
+        try {
+            val cv = ContentValues().apply { put("last_recalled_at", nowMs) }
+            writableDatabase.update("coach_long_memory", cv, "id = ?", arrayOf(id.toString()))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun deleteLongMemory(id: Long) {
+        try {
+            writableDatabase.delete("coach_long_memory", "id = ?", arrayOf(id.toString()))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun recordHeatmapEvent(dow: Int, hour: Int, slipsDelta: Int = 0, unlockDelta: Int = 0, focusWinDelta: Int = 0, screenMinDelta: Int = 0) {
+        try {
+            val d = dow.coerceIn(1, 7)
+            val h = hour.coerceIn(0, 23)
+            val db = writableDatabase
+            db.execSQL(
+                """
+                INSERT INTO coach_behavior_heatmap (dow, hour, slips, unlock_reqs, focus_wins, screen_min)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(dow, hour) DO UPDATE SET
+                    slips = slips + excluded.slips,
+                    unlock_reqs = unlock_reqs + excluded.unlock_reqs,
+                    focus_wins = focus_wins + excluded.focus_wins,
+                    screen_min = screen_min + excluded.screen_min
+                """.trimIndent(),
+                arrayOf(d, h, slipsDelta, unlockDelta, focusWinDelta, screenMinDelta)
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryHeatmap(): List<CoachHeatmapCell> {
+        val out = ArrayList<CoachHeatmapCell>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT dow, hour, slips, unlock_reqs, focus_wins, screen_min FROM coach_behavior_heatmap",
+                emptyArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(CoachHeatmapCell(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3), c.getInt(4), c.getInt(5)))
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun upsertContract(contract: CoachContractItem) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", contract.id)
+                put("ts", contract.timestamp)
+                put("title", contract.title.take(100))
+                put("description", contract.description.take(280))
+                put("rule_kind", contract.ruleKind)
+                put("duration_hours", contract.durationHours)
+                put("started_at", contract.startedAt)
+                put("expires_at", contract.expiresAt)
+                put("reward_credits", contract.rewardCredits)
+                put("reward_discount_pct", contract.rewardDiscountPct)
+                put("penalty_credits", contract.penaltyCredits)
+                put("status", contract.status)
+                put("breaches", contract.breaches)
+            }
+            writableDatabase.insertWithOnConflict("coach_contracts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun getContractById(id: String): CoachContractItem? {
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT id, ts, title, description, rule_kind, duration_hours, started_at, expires_at, reward_credits, reward_discount_pct, penalty_credits, status, breaches
+                FROM coach_contracts WHERE id = ? LIMIT 1
+                """.trimIndent(),
+                arrayOf(id)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    return CoachContractItem(
+                        c.getString(0), c.getLong(1), c.getString(2), c.getString(3),
+                        c.getString(4), c.getInt(5), c.getLong(6), c.getLong(7),
+                        c.getInt(8), c.getInt(9), c.getInt(10), c.getString(11), c.getInt(12)
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    fun queryContracts(limit: Int = 15): List<CoachContractItem> {
+        val out = ArrayList<CoachContractItem>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT id, ts, title, description, rule_kind, duration_hours, started_at, expires_at, reward_credits, reward_discount_pct, penalty_credits, status, breaches
+                FROM coach_contracts ORDER BY ts DESC LIMIT ?
+                """.trimIndent(),
+                arrayOf(limit.coerceIn(1, 30).toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CoachContractItem(
+                            c.getString(0), c.getLong(1), c.getString(2), c.getString(3),
+                            c.getString(4), c.getInt(5), c.getLong(6), c.getLong(7),
+                            c.getInt(8), c.getInt(9), c.getInt(10), c.getString(11), c.getInt(12)
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun upsertWeeklyReport(rep: CoachWeeklyReportItem) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", rep.id)
+                put("week_key", rep.weekKey)
+                put("ts", rep.timestamp)
+                put("score20", rep.score20)
+                put("total_screen_min", rep.totalScreenMin)
+                put("avg_daily_min", rep.avgDailyMin)
+                put("slips_count", rep.slipsCount)
+                put("contracts_won", rep.contractsWon)
+                put("weakest_hour", rep.weakestHour)
+                put("summary", rep.summary.take(500))
+                put("strategy_next_week", rep.strategyNextWeek.take(300))
+            }
+            writableDatabase.insertWithOnConflict("coach_weekly_reports", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryWeeklyReports(limit: Int = 8): List<CoachWeeklyReportItem> {
+        val out = ArrayList<CoachWeeklyReportItem>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT id, week_key, ts, score20, total_screen_min, avg_daily_min, slips_count, contracts_won, weakest_hour, summary, strategy_next_week
+                FROM coach_weekly_reports ORDER BY ts DESC LIMIT ?
+                """.trimIndent(),
+                arrayOf(limit.coerceIn(1, 20).toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CoachWeeklyReportItem(
+                            c.getString(0), c.getString(1), c.getLong(2), c.getInt(3),
+                            c.getInt(4), c.getInt(5), c.getInt(6), c.getInt(7),
+                            c.getInt(8), c.getString(9), c.getString(10)
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun insertShieldedNotif(pkg: String, appName: String, title: String, body: String) {
+        try {
+            val db = writableDatabase
+            val cv = ContentValues().apply {
+                put("ts", System.currentTimeMillis())
+                put("pkg", pkg.take(120))
+                put("app_name", appName.take(60))
+                put("title", title.take(120))
+                put("body", body.take(200))
+                put("delivered", 0)
+            }
+            db.insert("coach_shielded_notifs", null, cv)
+            db.execSQL(
+                """
+                DELETE FROM coach_shielded_notifs WHERE id NOT IN (
+                    SELECT id FROM coach_shielded_notifs ORDER BY ts DESC LIMIT 120
+                )
+                """.trimIndent()
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryShieldedNotifs(onlyUndelivered: Boolean = false, limit: Int = 50): List<CoachShieldedNotifItem> {
+        val out = ArrayList<CoachShieldedNotifItem>()
+        try {
+            val where = if (onlyUndelivered) "WHERE delivered = 0" else ""
+            readableDatabase.rawQuery(
+                "SELECT id, ts, pkg, app_name, title, body, delivered FROM coach_shielded_notifs $where ORDER BY ts DESC LIMIT ?",
+                arrayOf(limit.coerceIn(1, 100).toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CoachShieldedNotifItem(
+                            c.getLong(0), c.getLong(1), c.getString(2), c.getString(3),
+                            c.getString(4), c.getString(5), c.getInt(6) != 0
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun markAllShieldedNotifsDelivered() {
+        try {
+            val cv = ContentValues().apply { put("delivered", 1) }
+            writableDatabase.update("coach_shielded_notifs", cv, "delivered = 0", null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun clearShieldedNotifs() {
+        try {
+            writableDatabase.delete("coach_shielded_notifs", null, null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun upsertShopItem(item: CoachShopItem) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", item.id)
+                put("title", item.title.trim().take(80))
+                put("description", item.description.trim().take(200))
+                put("price", item.price.coerceIn(20, 50_000))
+                put("redeemed_count", item.redeemedCount)
+                put("last_redeemed_at", item.lastRedeemedAt)
+            }
+            writableDatabase.insertWithOnConflict("coach_shop_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun deleteShopItem(id: String) {
+        try {
+            writableDatabase.delete("coach_shop_items", "id = ?", arrayOf(id))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryShopItems(): List<CoachShopItem> {
+        val out = ArrayList<CoachShopItem>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT id, title, description, price, redeemed_count, last_redeemed_at FROM coach_shop_items ORDER BY price ASC",
+                emptyArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(CoachShopItem(c.getString(0), c.getString(1), c.getString(2), c.getInt(3), c.getInt(4), c.getLong(5)))
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun seedDefaultShopIfEmpty(monthlySalary: Int) {
+        if (queryShopItems().isNotEmpty()) return
+        val p1 = ((monthlySalary * 0.22).toInt() / 10 * 10).coerceIn(80, 400)
+        val p2 = ((monthlySalary * 0.45).toInt() / 10 * 10).coerceIn(180, 900)
+        val p3 = ((monthlySalary * 0.80).toInt() / 10 * 10).coerceIn(350, 1800)
+        upsertShopItem(CoachShopItem("shop-ep", "1 épisode / film le soir", "Un moment détente mérité sans culpabilité.", p1, 0, 0L))
+        upsertShopItem(CoachShopItem("shop-eve", "Soirée libre (2h sans restriction)", "Déblocage global de 2h le soir après une bonne semaine.", p2, 0, 0L))
+        upsertShopItem(CoachShopItem("shop-treat", "Petit plaisir / Resto réel", "Récompense réelle que tu t’accordes une fois validée par elle.", p3, 0, 0L))
+    }
+
     fun clearAll() {
         try {
             val db = writableDatabase
@@ -782,13 +1332,19 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             db.delete("coach_memory", null, null)
             db.delete("coach_rules", null, null)
             db.delete("coach_scheduled_pings", null, null)
+            db.delete("coach_long_memory", null, null)
+            db.delete("coach_behavior_heatmap", null, null)
+            db.delete("coach_contracts", null, null)
+            db.delete("coach_weekly_reports", null, null)
+            db.delete("coach_shielded_notifs", null, null)
+            db.delete("coach_shop_items", null, null)
         } catch (_: Throwable) {
         }
     }
 
     companion object {
         private const val DB_NAME = "coach_autonomous_v37.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         @Volatile
         private var instance: CoachDb? = null

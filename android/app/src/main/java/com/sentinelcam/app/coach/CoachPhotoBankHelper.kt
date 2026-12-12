@@ -20,21 +20,38 @@ data class FolderBrowseResult(
     val parentPath: String?,
     val rootPath: String,
     val photoCountRecursive: Int,
+    val videoCountRecursive: Int = 0,
     val folders: List<FolderBrowserEntry>
 )
 
+data class PickedMediaBankItem(
+    val isVideo: Boolean,
+    val file: File,
+    val imageBytes: ByteArray? = null
+)
+
 /**
- * Recursive Local Photo Bank Scanner & Non-Repeating Picker (v37):
- * - Scans a user-defined folder on internal/shared storage recursively.
+ * Recursive Local Photo & Video Bank Scanner & Non-Repeating Picker (v41):
+ * - Scans a user-defined folder on internal/shared storage recursively for BOTH photos & videos.
  * - Explicitly reads nested subfolders AND hidden directories/files (names starting with `.`
  *   and directories containing `.nomedia` files!).
- * - Zero cloud uploads: all decoding & resizing happens 100% locally on-device.
+ * - Zero cloud uploads: all decoding & playback happens 100% locally on-device.
  */
 object CoachPhotoBankHelper {
 
-    private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp")
+    private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "heic")
+    private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp")
     private const val MAX_DEPTH = 10
     private const val MAX_SCAN_FILES = 3000
+
+    @Volatile private var cachedCountPath: String = ""
+    @Volatile private var cachedPhotoCount: Int = 0
+    @Volatile private var cachedVideoCount: Int = 0
+    @Volatile private var cachedCountAtMs: Long = 0L
+
+    fun invalidateCache() {
+        cachedCountAtMs = 0L
+    }
 
     fun getDefaultStorageRoot(): String {
         return try {
@@ -96,7 +113,65 @@ object CoachPhotoBankHelper {
     }
 
     fun countImagesRecursive(folderPath: String): Int {
-        return scanImagesRecursive(folderPath, maxFiles = 2000).size
+        val now = System.currentTimeMillis()
+        if (folderPath == cachedCountPath && (now - cachedCountAtMs) < 30_000L) {
+            return cachedPhotoCount
+        }
+        val imgs = scanImagesRecursive(folderPath, maxFiles = 2000).size
+        val vids = scanVideosRecursive(folderPath, maxFiles = 1000).size
+        cachedCountPath = folderPath
+        cachedPhotoCount = imgs
+        cachedVideoCount = vids
+        cachedCountAtMs = now
+        return imgs
+    }
+
+    /** Recursively collects all video files including inside hidden `.folders` and `.nomedia` subdirectories. */
+    fun scanVideosRecursive(folderPath: String, maxFiles: Int = 1000): List<File> {
+        val trimmed = folderPath.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val rootDir = resolveFolder(trimmed)
+        if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
+
+        val out = ArrayList<File>()
+        val visited = HashSet<String>()
+
+        fun walk(dir: File, depth: Int) {
+            if (depth > MAX_DEPTH || out.size >= maxFiles) return
+            val canonical = try { dir.canonicalPath } catch (_: Throwable) { dir.absolutePath }
+            if (!visited.add(canonical)) return
+
+            val children = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
+            for (f in children) {
+                if (out.size >= maxFiles) break
+                try {
+                    if (f.isDirectory) {
+                        val name = f.name
+                        if (depth == 0 && rootDir.absolutePath == getDefaultStorageRoot() &&
+                            (name == "Android" || name == ".thumbnails")
+                        ) {
+                            continue
+                        }
+                        walk(f, depth + 1)
+                    } else if (f.isFile && f.length() >= 16_384L && isSupportedVideo(f.name)) {
+                        out.add(f)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        walk(rootDir, 0)
+        return out
+    }
+
+    fun countVideosRecursive(folderPath: String): Int {
+        val now = System.currentTimeMillis()
+        if (folderPath == cachedCountPath && (now - cachedCountAtMs) < 30_000L) {
+            return cachedVideoCount
+        }
+        countImagesRecursive(folderPath)
+        return cachedVideoCount
     }
 
     /** Lists immediate subfolders (INCLUDING hidden `.folders`!) for the in-app folder picker UI. */
@@ -135,10 +210,14 @@ object CoachPhotoBankHelper {
         }?.absolutePath
 
         val photoCount = if (safeDir.absolutePath == rootPath) {
-            // Quick shallow count on root so browsing root stays instantaneous
             scanImagesRecursive(safeDir.absolutePath, maxFiles = 200).size
         } else {
             scanImagesRecursive(safeDir.absolutePath, maxFiles = 1500).size
+        }
+        val videoCount = if (safeDir.absolutePath == rootPath) {
+            scanVideosRecursive(safeDir.absolutePath, maxFiles = 100).size
+        } else {
+            scanVideosRecursive(safeDir.absolutePath, maxFiles = 600).size
         }
 
         return FolderBrowseResult(
@@ -146,25 +225,80 @@ object CoachPhotoBankHelper {
             parentPath = parent,
             rootPath = rootPath,
             photoCountRecursive = photoCount,
+            videoCountRecursive = videoCount,
             folders = entries
         )
     }
 
-    /** Picks a random photo from the configured Photo Bank without repeating recently displayed ones. */
+    /** Picks a random photo from the configured Media Bank without repeating recently displayed ones. */
     fun pickRandomPhotoBytes(context: Context, store: CoachStore = CoachStore(context)): Pair<ByteArray, String>? {
+        val file = pickRandomPhotoFile(store) ?: return null
+        val bytes = decodeBoundedJpeg(file, maxDimension = 1280) ?: return null
+        store.recordPhotoBankPath(file.absolutePath)
+        return Pair(bytes, file.name)
+    }
+
+    fun pickRandomPhotoFile(store: CoachStore): File? {
         val path = store.photoBankFolderPath
         if (path.isBlank()) return null
         val files = scanImagesRecursive(path)
         if (files.isEmpty()) return null
+        val recent = store.getRecentPhotoBankPaths().toSet()
+        val fresh = files.filterNot { it.absolutePath in recent }
+        val pool = if (fresh.isNotEmpty()) fresh else files
+        return pool.random()
+    }
 
+    fun pickRandomVideoFile(store: CoachStore): File? {
+        val path = store.photoBankFolderPath
+        if (path.isBlank()) return null
+        val files = scanVideosRecursive(path)
+        if (files.isEmpty()) return null
         val recent = store.getRecentPhotoBankPaths().toSet()
         val fresh = files.filterNot { it.absolutePath in recent }
         val pool = if (fresh.isNotEmpty()) fresh else files
         val chosen = pool.random()
-
-        val bytes = decodeBoundedJpeg(chosen, maxDimension = 1280) ?: return null
         store.recordPhotoBankPath(chosen.absolutePath)
-        return Pair(bytes, chosen.name)
+        return chosen
+    }
+
+    /** Picks either a photo or a video (weighted ~45% video when videos exist & enabled) for rich variety! */
+    fun pickRandomMedia(
+        context: Context,
+        store: CoachStore = CoachStore(context),
+        preferVideo: Boolean? = null
+    ): PickedMediaBankItem? {
+        val allowVideo = store.photoBankVideosEnabled
+        val wantVideo = when {
+            preferVideo == true -> true
+            preferVideo == false -> false
+            !allowVideo -> false
+            else -> kotlin.random.Random.nextInt(100) < 45
+        }
+        if (wantVideo) {
+            val vid = pickRandomVideoFile(store)
+            if (vid != null) return PickedMediaBankItem(isVideo = true, file = vid, imageBytes = null)
+        }
+        val photoFile = pickRandomPhotoFile(store)
+        if (photoFile != null) {
+            val bytes = decodeBoundedJpeg(photoFile, maxDimension = 1280)
+            if (bytes != null) {
+                store.recordPhotoBankPath(photoFile.absolutePath)
+                return PickedMediaBankItem(isVideo = false, file = photoFile, imageBytes = bytes)
+            }
+        }
+        if (allowVideo && !wantVideo) {
+            val vid = pickRandomVideoFile(store)
+            if (vid != null) return PickedMediaBankItem(isVideo = true, file = vid, imageBytes = null)
+        }
+        return null
+    }
+
+    private fun isSupportedVideo(fileName: String): Boolean {
+        val dot = fileName.lastIndexOf('.')
+        if (dot <= 0 || dot >= fileName.length - 1) return false
+        val ext = fileName.substring(dot + 1).lowercase(Locale.US)
+        return ext in VIDEO_EXTS
     }
 
     private fun decodeBoundedJpeg(file: File, maxDimension: Int): ByteArray? {

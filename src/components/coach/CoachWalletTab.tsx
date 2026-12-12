@@ -3,12 +3,17 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Award,
+  BarChart3,
   Calendar,
   Flame,
+  Gift,
   Lock,
   PiggyBank,
+  Plus,
+  ScrollText,
   Snowflake,
   Target,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
@@ -27,6 +32,9 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
 }) => {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [addingShop, setAddingShop] = useState(false);
+  const [shopTitle, setShopTitle] = useState('');
+  const [shopPrice, setShopPrice] = useState(250);
 
   const cur = state.currencyLabel;
   const now = Date.now();
@@ -318,6 +326,232 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
               );
             })}
           </div>
+        )}
+      </div>
+
+      {/* Signed Multi-Day Discipline Contracts (v41) */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ScrollText className="h-4 w-4 text-amber-600" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Contrats signés (24h – 7j)
+            </span>
+          </div>
+        </div>
+        {(state.contracts || []).filter((c) => c.status === 'active' || c.status === 'proposed').length > 0 ? (
+          <div className="space-y-2">
+            {(state.contracts || [])
+              .filter((c) => c.status === 'active' || c.status === 'proposed')
+              .slice(0, 3)
+              .map((c) => {
+                const remH = Math.max(1, Math.ceil((c.expiresAt - now) / 3_600_000));
+                return (
+                  <div
+                    key={c.id}
+                    className="rounded-xl border border-amber-200/80 bg-amber-50/70 p-3 dark:border-amber-500/25 dark:bg-amber-500/10"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-amber-950 dark:text-amber-200">{c.title}</p>
+                      <span className="rounded-full bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white sc-solid-white">
+                        {c.status === 'active' ? `${remH}h rest.` : `${c.durationHours}h`}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-amber-900/80 dark:text-amber-100/75">{c.description}</p>
+                    <div className="mt-2 flex items-center justify-between text-[10.5px] font-bold">
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        +{c.rewardCredits} {cur} · -{c.rewardDiscountPct}%
+                      </span>
+                      {c.status === 'proposed' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(() => SentinelNative.signCoachContract({ contractId: c.id }), 'Contrat signé et actif !')
+                          }
+                          className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white sc-solid-white dark:bg-amber-500 dark:text-slate-950"
+                        >
+                          ✍️ Signer
+                        </button>
+                      ) : (
+                        <span className="text-amber-700 dark:text-amber-300">🔒 Actif</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-1.5">
+            {[
+              { kind: 'monk_mode', hours: 48, label: 'Moine 48h' },
+              { kind: 'no_social_before_18', hours: 72, label: '0 Réseau <18h' },
+              { kind: 'zero_shorts', hours: 72, label: '0 Shorts 3j' },
+            ].map((tpl) => (
+              <button
+                key={tpl.kind}
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(
+                    () => SentinelNative.proposeCoachContract({ ruleKind: tpl.kind, durationHours: tpl.hours }),
+                    `Contrat « ${tpl.label} » proposé !`
+                  )
+                }
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-[11px] font-semibold text-slate-800 transition active:scale-95 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200"
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Real-Life Privilege Shop (v41) */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Gift className="h-4 w-4 text-violet-600" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Boutique de privilèges réels
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAddingShop((v) => !v)}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-violet-600 dark:text-violet-400"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Ajouter
+          </button>
+        </div>
+
+        {addingShop && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2 dark:border-white/10 dark:bg-white/[0.04]">
+            <input
+              type="text"
+              value={shopTitle}
+              onChange={(e) => setShopTitle(e.target.value)}
+              placeholder="Ex : 1h de jeu console, Pizza vendredi..."
+              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-white/10 dark:bg-[#131720] dark:text-white"
+            />
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={20}
+                max={20000}
+                value={shopPrice}
+                onChange={(e) => setShopPrice(Math.max(20, Number(e.target.value) || 200))}
+                className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold sc-tabular text-slate-900 dark:border-white/10 dark:bg-[#131720] dark:text-white"
+              />
+              <span className="text-xs text-slate-500">{cur}</span>
+              <button
+                type="button"
+                disabled={busy || shopTitle.trim().length < 2}
+                onClick={() => {
+                  const t = shopTitle.trim();
+                  setShopTitle('');
+                  setAddingShop(false);
+                  void runAction(
+                    () => SentinelNative.upsertCoachShopItem({ title: t, price: shopPrice }),
+                    'Privilège ajouté à ta boutique ✓'
+                  );
+                }}
+                className="ml-auto rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white sc-solid-white disabled:opacity-40 dark:bg-violet-600"
+              >
+                Créer
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          {(state.shopItems || []).map((item) => (
+            <div
+              key={item.id}
+              className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 dark:border-white/10 dark:bg-white/[0.03]"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-bold text-slate-900 dark:text-white">{item.title}</p>
+                <p className="truncate text-[10.5px] text-slate-500 dark:text-slate-400">
+                  {item.description || 'Récompense personnelle'} {item.redeemedCount > 0 ? `· ${item.redeemedCount}×` : ''}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy || frozen || state.balance < item.price}
+                  onClick={() =>
+                    void runAction(
+                      () => SentinelNative.redeemCoachShopItem({ id: item.id }),
+                      `Bon « ${item.title} » accordé !`
+                    )
+                  }
+                  className="rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-bold sc-tabular text-white sc-solid-white disabled:opacity-40"
+                >
+                  {item.price} {cur}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(() => SentinelNative.deleteCoachShopItem({ id: item.id }), 'Retiré.')
+                  }
+                  className="p-1 text-slate-400 hover:text-rose-500"
+                  aria-label="Supprimer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Weekly Psychological Report (/20) Card (v41) */}
+      <div className="sc-card p-4 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="h-4 w-4 text-blue-600" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Bilan Hebdomadaire IA
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void runAction(() => SentinelNative.generateCoachWeeklyReport(), 'Bilan hebdomadaire actualisé ✓')
+            }
+            className="text-xs font-semibold text-blue-600 dark:text-blue-400"
+          >
+            Actualiser
+          </button>
+        </div>
+        {(state.weeklyReports || []).length > 0 ? (
+          (() => {
+            const rep = state.weeklyReports![0];
+            return (
+              <div className="rounded-xl bg-slate-50 p-3 space-y-1.5 dark:bg-white/[0.04]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Semaine {rep.weekKey} · créneau fragile {rep.weakestHour}h
+                  </span>
+                  <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-extrabold sc-tabular text-white sc-solid-white dark:bg-blue-600">
+                    {rep.score20}/20
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700 dark:text-slate-200">{rep.summary}</p>
+                <p className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                  Stratégie : {rep.strategyNextWeek}
+                </p>
+              </div>
+            );
+          })()
+        ) : (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Aucun bilan généré encore. Appuie sur « Actualiser » pour obtenir ta note /20 et ta stratégie personnalisée.
+          </p>
         )}
       </div>
 

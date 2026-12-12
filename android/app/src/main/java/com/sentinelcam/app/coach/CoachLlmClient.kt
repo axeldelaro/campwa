@@ -69,7 +69,7 @@ object CoachLlmClient {
             }
         }
 
-        val systemPrompt = buildSystemPrompt(context, store, prefs, scStore)
+        val systemPrompt = buildSystemPrompt(context, store, prefs, scStore, userText)
         val historyMessages = buildConversationTranscript(store, userText, isProactiveTrigger, proactiveEventDescription)
 
         // 1. Try Google Gemini 2.5 Flash -> Gemini 2.5 Flash-Lite
@@ -349,7 +349,8 @@ object CoachLlmClient {
         context: Context,
         store: CoachStore,
         prefs: PortalPreferences,
-        scStore: SelfControlStore
+        scStore: SelfControlStore,
+        currentUserText: String = ""
     ): String {
         val now = System.currentTimeMillis()
         val timeStr = SimpleDateFormat("EEEE dd MMMM, HH:mm", Locale.FRENCH).format(Date(now))
@@ -410,14 +411,24 @@ object CoachLlmClient {
             "${it.title} (+${it.rewardCredits} ${store.currencyLabel})"
         } ?: "aucun"
         val memories = store.db.queryMemories(10).joinToString(" | ") { it.fact }.ifEmpty { "Début de suivi" }
+        val deepPsychProfile = CoachMemoryEngine.buildLlmPsychologicalProfileBlock(store, currentUserText)
+        val activeContractsStr = store.db.queryContracts(8)
+            .filter { it.status == "active" || it.status == "proposed" }
+            .joinToString(" | ") { "${it.title} (${it.status})" }
+            .ifEmpty { "aucun" }
         val photoBankCount = if (store.photoBankFolderPath.isNotEmpty()) {
             CoachPhotoBankHelper.countImagesRecursive(store.photoBankFolderPath)
         } else 0
-        val photoBankInfo = if (photoBankCount > 0) {
-            "$photoBankCount photos prêtes (durée ${store.photoBankMinSec}s–${store.photoBankMaxSec}s)"
+        val videoBankCount = if (store.photoBankFolderPath.isNotEmpty()) {
+            CoachPhotoBankHelper.countVideosRecursive(store.photoBankFolderPath)
+        } else 0
+        val photoBankInfo = if (photoBankCount > 0 || videoBankCount > 0) {
+            "$photoBankCount photos + $videoBankCount vidéos prêtes (durée ${store.photoBankMinSec}s–${store.photoBankMaxSec}s)"
         } else {
             "non configurée (portrait coach utilisé en secours)"
         }
+        val shieldedNotifsCount = store.db.queryShieldedNotifs(onlyUndelivered = true, limit = 50).size
+        val stepsInfo = "${store.getStepsToday()}/${store.dailyStepGoal} pas aujourd'hui"
         val installedTop = CoachControlExecutor.listInstalledUserApps(context)
             .take(28)
             .joinToString(", ") { "${it.appName}=${it.packageName}" }
@@ -455,8 +466,10 @@ TÉLÉMÉTRIE TEMPS RÉEL ($timeStr) :
 - Devis en attente : $pendingQuote | Défi/Pari actif : $activeChal | Pointage en attente : $checkinInfo
 - Tes règles imposées : $rulesList
 - DNS bloqués : ${scStore.getDnsCategories().joinToString(", ").ifEmpty { "aucun" }}
-- Mémoire longue durée : $memories
-- Banque de photos (superposition 10s–180s) : $photoBankInfo
+- Mémoire courte : $memories
+$deepPsychProfile
+- Contrats actifs/proposés : $activeContractsStr | Pas physiques : $stepsInfo | Notifications filtrées en attente : $shieldedNotifsCount | Coupures chirurgicales Shorts/Reels aujourd'hui : ${store.surgicalKillsToday}
+- Banque Photos & Vidéos (superposition 10s–180s) : $photoBankInfo
 - Applis installées (Nom=package) : $installedTop
 
 OUTILS DISPONIBLES (tableau JSON "actions", 0 à 5 actions max par réponse) :
@@ -471,9 +484,9 @@ OUTILS DISPONIBLES (tableau JSON "actions", 0 à 5 actions max par réponse) :
 5) manage_challenges :
    ops: propose_challenge(title,description,category,duration_min,reward_credits,verify_mode: app_abstinence|honor), activate_challenge(title,description,category,duration_min,reward_credits,verify_mode), complete_challenge(), fail_challenge()
 6) manage_nudges_and_presence :
-   ops: send_flash_message(message,duration_sec), trigger_photo_order(duration_sec: 10..180, order_text, reward_credits: 15..90, require_ack: true|false), send_mandatory_ack(message), update_mood(delta,reason), save_memory(fact,weight), vibrate_nudge()
+   ops: send_flash_message(message,duration_sec), trigger_photo_order(duration_sec: 10..180, order_text, reward_credits: 15..90, require_ack: true|false), trigger_video_order(duration_sec: 10..180, order_text, reward_credits: 15..90), trigger_media_order(duration_sec: 10..180, order_text), show_floating_presence(message), send_mandatory_ack(message), update_mood(delta,reason), save_memory(fact,weight), vibrate_nudge()
 7) manage_device_discipline (100% privé local, jamais de SMS externe) :
-   ops: mute_media(), set_media_volume(percent), set_brightness(percent: 10..100), set_ringer_mode(mode: normal|vibrate|silent), haptic_pattern(pattern: tap|strict_double|warning_triple|heartbeat), set_daily_pickup_limit(max_pickups), set_continuous_session_limit(minutes), add_rule(rule_text), remove_rule(id), request_checkin(question,deadline_min), schedule_surprise_checkin(delay_min,prompt_text), start_double_or_nothing(title,duration_min,stake_credits), grant_mystery_reward(), impose_cooldown_freeze(seconds,message), impose_silence_sprint(duration_min), impose_bedtime_now(), set_focus_pomodoro(work_min,break_min), lock_browsers_temp(duration_min), grant_loyalty_discount(percent,duration_min), complete_ritual(kind: morning|focus|evening), lock_savings_vault(days), extend_commitment(days), grant_xp(amount), update_trust(delta)
+   ops: mute_media(), set_media_volume(percent), set_brightness(percent: 10..100), set_ringer_mode(mode: normal|vibrate|silent), haptic_pattern(pattern: tap|strict_double|warning_triple|heartbeat), set_daily_pickup_limit(max_pickups), set_continuous_session_limit(minutes), add_rule(rule_text), remove_rule(id), request_checkin(question,deadline_min), schedule_surprise_checkin(delay_min,prompt_text), start_double_or_nothing(title,duration_min,stake_credits), grant_mystery_reward(), impose_cooldown_freeze(seconds,message), impose_silence_sprint(duration_min), impose_bedtime_now(), set_focus_pomodoro(work_min,break_min), lock_browsers_temp(duration_min), grant_loyalty_discount(percent,duration_min), complete_ritual(kind: morning|focus|evening), lock_savings_vault(days), extend_commitment(days), grant_xp(amount), update_trust(delta), propose_contract(rule_kind: monk_mode|no_social_before_18|strict_sleep_23|zero_shorts|daily_cap_90, duration_hours: 24..168), change_device_wallpaper(target: both|home|lock), toggle_surgical_shorts(enabled), toggle_surgical_reels(enabled), add_blocked_keyword(keyword), generate_weekly_report(), deliver_notif_digest()
 
 FORMAT DE RÉPONSE STRICTEMENT JSON (aucun texte hors JSON) :
 {

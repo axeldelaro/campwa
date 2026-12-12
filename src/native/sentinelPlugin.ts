@@ -128,6 +128,9 @@ export interface SentinelNativePluginContract {
     autoEnabled?: boolean;
     minSec?: number;
     maxSec?: number;
+    videosEnabled?: boolean;
+    videoAudioEnabled?: boolean;
+    mediaDropFrequency?: number;
   }): Promise<CoachState>;
   updateCoachProactivity(options: {
     proactivityLevel?: number;
@@ -144,6 +147,41 @@ export interface SentinelNativePluginContract {
   lockCoachSavingsVault(options: { days: number }): Promise<CoachState>;
   extendCoachCommitment(options: { days: number }): Promise<CoachState>;
   testCoachPhotoOrder(options?: { durationSec?: number }): Promise<CoachState>;
+  testCoachVideoOrder(options?: { durationSec?: number }): Promise<CoachState>;
+  testCoachFloatingPresence(options?: { message?: string }): Promise<CoachState>;
+  captureCoachPhotoProof(options?: { caption?: string }): Promise<CoachState>;
+  submitCoachPhotoProofDataUrl(options: { dataUrl: string; caption?: string }): Promise<CoachState>;
+  proposeCoachContract(options: { ruleKind: string; durationHours?: number }): Promise<CoachState>;
+  signCoachContract(options: { contractId: string }): Promise<CoachState>;
+  declineCoachContract(options: { contractId: string }): Promise<CoachState>;
+  generateCoachWeeklyReport(): Promise<CoachState>;
+  deleteCoachLongMemory(options: { id: number }): Promise<CoachState>;
+  updateCoachAdvancedControls(options: {
+    photoBankVideosEnabled?: boolean;
+    photoBankVideoAudioEnabled?: boolean;
+    mediaDropFrequency?: number;
+    floatingPresenceEnabled?: boolean;
+    floatingPresenceFreq?: number;
+    blockYoutubeShorts?: boolean;
+    blockInstagramReels?: boolean;
+    blockSnapSpotlight?: boolean;
+    coachBlockedKeywords?: string[];
+    notifShieldEnabled?: boolean;
+    wallpaperAutoMode?: 'off' | 'daily' | 'mood';
+    wallpaperTarget?: 'both' | 'home' | 'lock';
+    chatTheme?: 'clean' | 'obsidian' | 'portrait_blur' | 'folder_blur' | 'velvet';
+    dailyStepGoal?: number;
+    morningRoutineEnabled?: boolean;
+    procrastinationTaxEnabled?: boolean;
+  }): Promise<CoachState>;
+  applyCoachWallpaperNow(options?: { dataUrl?: string; target?: 'both' | 'home' | 'lock' }): Promise<CoachState>;
+  requestNotificationShieldPermission(): Promise<NativePortalState>;
+  deliverCoachNotifDigest(): Promise<CoachState>;
+  clearCoachShieldedNotifs(): Promise<CoachState>;
+  upsertCoachShopItem(options: { id?: string; title: string; description?: string; price: number }): Promise<CoachState>;
+  deleteCoachShopItem(options: { id: string }): Promise<CoachState>;
+  redeemCoachShopItem(options: { id: string }): Promise<CoachState>;
+  completeMorningRoutineNow(): Promise<CoachState>;
   deactivateCoachWithPin(options: { pin: string }): Promise<CoachState>;
   addListener(
     eventName: 'portalStateChanged',
