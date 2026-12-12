@@ -16,7 +16,8 @@ data class CoachBrainDecision(
     val moodReason: String?,
     val memoryNote: String?,
     val actions: JSONArray,
-    val engineSource: String
+    val engineSource: String,
+    val trustDelta: Int = 0
 )
 
 /**
@@ -46,8 +47,24 @@ object CoachOfflineBrain {
         val cur = store.currencyLabel
         val uName = store.userName.takeIf { it.isNotEmpty() }?.let { " $it" } ?: ""
         val actions = JSONArray()
+        val telemetry = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
 
-        // Evaluate behavioral pressure & user tone
+        // Evaluate behavioral pressure, manipulation tactics & user tone
+        val isFlattery = matchesAny(
+            norm,
+            "t'es la meilleure", "tu es la meilleure", "t'es geniale", "je t'adore", "t'es trop gentille",
+            "t'es belle", "sois mignonne", "mon ange", "s'il te plait cherie"
+        )
+        val isGuiltTrip = matchesAny(
+            norm,
+            "t'es mechante", "tu es mechante", "tu m'aides pas", "j'ai eu une dure journee",
+            "je suis stresse", "je suis fatigue", "tu me laisses jamais rien", "t'as pas de coeur"
+        )
+        val isFakeUrgency = matchesAny(
+            norm,
+            "c'est urgent", "c'est pour le travail", "c'est pour le boulot", "juste un message important",
+            "je dois verifier un truc vite fait", "juste 2 secondes"
+        )
         val isArguing = matchesAny(
             norm,
             "abuse", "abuses", "exagere", "exageres", "trop cher", "baisse", "reduis", "moins cher",
@@ -66,7 +83,7 @@ object CoachOfflineBrain {
             "merci", "compris", "bien recu", "c'est note", "tu as raison", "je m'y mets",
             "d'accord chef", "pardon", "desole", "excuse moi", "je gere", "je bosse"
         )
-        val isAffirmative = Regex("^(oui|ouais|ok|okay|d'accord|dac|vas y|vas-y|je prends|j'accepte|go|vendu|c'est parti|je paie|je paye|valide)\\b").containsMatchIn(norm)
+        val isAffirmative = Regex("^(oui|ouais|ok|okay|d'accord|dac|vas y|vas-y|je prends|j'accepte|go|vendu|c'est parti|je paie|je paye|valide|je signe)\\b").containsMatchIn(norm)
         val isNegative = Regex("^(non|nan|nope|refuse|laisse tomber|tant pis|pas besoin|annule|laisse)\\b").containsMatchIn(norm)
 
         // Subtle organic mood swing ("saute d'humeur") during conversation if volatility >= 2
@@ -99,6 +116,116 @@ object CoachOfflineBrain {
         val requestedMin = extractMinutes(norm)
         val requestedAmount = extractCreditsAmount(norm)
         val mentionedDomain = extractDomain(norm)
+
+        // 0. CHECK-IN ANSWER EVALUATION (User responds to her spontaneous mandatory check-in!)
+        if (store.hasPendingCheckin(now) && !isBoundaryTest && !isArguing && norm.length >= 4) {
+            val onTime = now <= store.pendingCheckinDeadlineMs
+            store.clearPendingCheckin()
+            if (onTime && !isGuiltTrip) {
+                val followMin = requestedMin ?: 30
+                if (matchesAny(norm, "bosse", "travaille", "projet", "sport", "range", "lis", "etudie", "cours")) {
+                    actions.put(JSONObject().apply {
+                        put("tool", "manage_device_discipline")
+                        put("op", "schedule_surprise_checkin")
+                        put("delay_min", followMin.coerceIn(20, 60))
+                        put("prompt_text", "Je viens vérifier : tu as bien avancé sur ce que tu m’as annoncé tout à l’heure ?")
+                    })
+                }
+                val bonusReply = if (store.trustScore >= 72 && (now - store.lastSpontaneousRewardAtMs) > 6L * 3600_000L) {
+                    actions.put(JSONObject().apply {
+                        put("tool", "manage_device_discipline")
+                        put("op", "grant_mystery_reward")
+                    })
+                    " Et comme tu restes carré, je te glisse une petite prime surprise."
+                } else ""
+                return CoachBrainDecision(
+                    reply = "Bien reçu$uName. Tu réponds à l’heure et tu assumes, j’apprécie.$bonusReply Je repasserai vérifier que tu tiens le cap.",
+                    moodDelta = -6,
+                    moodReason = "Rapport de pointage respecté à l’heure",
+                    memoryNote = null,
+                    actions = actions,
+                    engineSource = "offline",
+                    trustDelta = +6
+                )
+            } else {
+                return CoachBrainDecision(
+                    reply = "Un peu tard pour te manifester$uName. La prochaine fois, quand je te demande un point, tu réponds dans les temps.",
+                    moodDelta = +8,
+                    moodReason = "Réponse tardive au pointage",
+                    memoryNote = "A répondu en retard à un pointage obligatoire.",
+                    actions = actions,
+                    engineSource = "offline",
+                    trustDelta = -5
+                )
+            }
+        }
+
+        // 0b. MANIPULATION RADAR (Flattery + favor, Guilt-trip, or Fake urgency on distraction apps!)
+        val asksUnlock = mentionedApp != null || mentionedCat != null || matchesAny(norm, "ouvre", "debloque", "pass", "gratuit", "moins cher")
+        val manipHit = (isFlattery && asksUnlock) || isGuiltTrip || (isFakeUrgency && mentionedApp != null)
+        if (manipHit) {
+            val mCount = store.incrementManipulationToday()
+            store.consecutivePushbacks += 1
+            val stake = (store.balance / 6).coerceIn(25, 70)
+            if (mCount >= 2 || mood == CoachStore.MOOD_INFLEXIBLE) {
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_wallet")
+                    put("op", "charge_fine")
+                    put("amount", 20)
+                    put("reason", "Tentative de manipulation")
+                })
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "haptic_pattern")
+                    put("pattern", "warning_triple")
+                })
+            } else {
+                // Offer a Quitte ou Double to prove sincerity!
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "start_double_or_nothing")
+                    put("title", "Prouve que tu ne bluffes pas")
+                    put("duration_min", 35)
+                    put("stake_credits", stake)
+                })
+            }
+            val reply = when {
+                isFlattery -> "Les compliments pour essayer d’obtenir un passe-droit, ça ne marche pas avec moi$uName. Si tu veux vraiment me prouver ta bonne foi, signe ce Quitte ou Double."
+                isGuiltTrip -> "Ne joue pas sur les sentiments$uName. Une dure journée ne se règle pas en scrollant dans le vide. Tiens-toi droit ou mise sur un Quitte ou Double."
+                else -> "« Urgent » sur ${mentionedApp?.appName ?: "une distraction"} ? Je connais cette excuse par cœur. $mCount tentative(s) de bluff aujourd’hui — assume ou relève le pari."
+            }
+            return CoachBrainDecision(
+                reply = reply,
+                moodDelta = if (mCount >= 2) 16 else 10,
+                moodReason = "Tentative de manipulation détectée",
+                memoryNote = "A tenté d’obtenir une faveur par flatterie, culpabilisation ou fausse urgence.",
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = if (mCount >= 2) -12 else -7
+            )
+        }
+
+        // 0c. QUITTE OU DOUBLE REQUEST ("quitte ou double", "je parie", "parions")
+        if (matchesAny(norm, "quitte ou double", "parions", "je parie", "un pari", "mise ")) {
+            val dur = (requestedMin ?: 40).coerceIn(20, 90)
+            val stake = (requestedAmount ?: (store.balance / 5)).coerceIn(25, (store.balance / 2).coerceAtLeast(25))
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "start_double_or_nothing")
+                put("title", "Focus absolu ${CoachControlExecutor.formatMin(dur)}")
+                put("duration_min", dur)
+                put("stake_credits", stake)
+            })
+            return CoachBrainDecision(
+                reply = "Tu veux jouer à quitte ou double$uName ? Très bien. $stake $cur sur la table : tu tiens ${CoachControlExecutor.formatMin(dur)} sans ouvrir aucune distraction, tu doubles la mise. Si tu craques, je prends tes $stake $cur et je verrouille tout 2 heures. Tu signes ?",
+                moodDelta = 2,
+                moodReason = "Lance un Quitte ou Double",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +2
+            )
+        }
 
         // 1. MULTI-TURN: User answers a pending quote or challenge with "oui" / "non"
         if (isAffirmative && pendingQuote != null && mentionedApp == null) {
@@ -632,24 +759,22 @@ object CoachOfflineBrain {
             return CoachBrainDecision(reply, 0, null, null, actions, "offline")
         }
 
-        if (matchesAny(norm, "ou j'en suis", "stats", "bilan", "temps d'ecran", "regles", "verrou", "rapport", "resume")) {
-            val usageMap = ScreenTimeHelper.computeTodayUsageSecByPackage(context)
-            var totalMin = 0L
-            var topName = ""
-            var topMin = 0L
-            for ((p, s) in usageMap) {
-                if (ScreenTimeHelper.isProtectedSystemPackage(context, p)) continue
-                val m = s / 60L
-                totalMin += m
-                if (m > topMin) {
-                    topMin = m
-                    topName = ScreenTimeHelper.resolveAppName(context.packageManager, p)
-                }
+        if (matchesAny(norm, "ou j'en suis", "stats", "bilan", "temps d'ecran", "moyenne", "regles", "verrou", "rapport", "resume")) {
+            val avgStr = if (telemetry.avg7DayMinutes > 0) {
+                val sign = if (telemetry.deltaVsAvgPct >= 0) "+" else ""
+                " (moyenne 7j : ${CoachControlExecutor.formatMin(telemetry.avg7DayMinutes)}, soit $sign${telemetry.deltaVsAvgPct}%)"
+            } else ""
+            val topStr = if (telemetry.topDistractionAppName.isNotEmpty() && telemetry.topDistractionAppMin > 0) {
+                " En tête des distractions : ${telemetry.topDistractionAppName} (${telemetry.topDistractionAppMin} min)."
+            } else ""
+            val rulesCount = store.db.queryRules(10).size
+            val verdict = when {
+                telemetry.deltaVsAvgPct >= 25 -> " Tu dépasses nettement ta moyenne, je te conseille de lever le pied tout de suite."
+                telemetry.deltaVsAvgPct <= -15 -> " Tu es sous ta moyenne de la semaine, c’est propre."
+                else -> ""
             }
-            val locksCount = prefs.getActiveAppLockRules(now).size + prefs.getBlockedAppCategories().size
-            val topStr = if (topName.isNotEmpty() && topMin > 0) " En tête : $topName (${topMin} min)." else ""
             return CoachBrainDecision(
-                "Bilan rapide : ${CoachControlExecutor.formatMin(totalMin.toInt())} d’écran aujourd’hui.$topStr Solde : ${store.balance} $cur · $locksCount verrou(x) actif(s) · ${store.getBlockedAttemptsToday()} tentative(s) bloquée(s).",
+                "Bilan temps réel : ${CoachControlExecutor.formatMin(telemetry.todayTotalMinutes)} d’écran aujourd’hui$avgStr · ${telemetry.pickupsToday} déverrouillages.$topStr Solde : ${store.balance} $cur · Confiance : ${store.trustScore}/100 · $rulesCount règle(s) active(s).$verdict",
                 0,
                 null,
                 null,
@@ -658,9 +783,28 @@ object CoachOfflineBrain {
             )
         }
 
-        // 10. POLITE ACKNOWLEDGMENT / GREETINGS / GENERAL HUMAN CHAT
+        // 10. POLITE ACKNOWLEDGMENT / PROMISES (Schedules real future follow-up check-in!)
         if (isPoliteAck) {
             store.consecutivePushbacks = 0
+            if (matchesAny(norm, "je m'y mets", "je bosse", "je vais travailler", "je range", "promis")) {
+                val delay = (requestedMin ?: 30).coerceIn(15, 60)
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "schedule_surprise_checkin")
+                    put("delay_min", delay)
+                    put("prompt_text", "Les ${CoachControlExecutor.formatMin(delay)} sont passées$uName. Dis-moi franchement : tu as avancé comme promis ?")
+                })
+            }
+            // High-trust reciprocity surprise!
+            val rewardLine = if (store.trustScore >= 78 && mood == CoachStore.MOOD_SATISFAITE &&
+                (now - store.lastSpontaneousRewardAtMs) > 8L * 3600_000L && Random.nextInt(100) < 40
+            ) {
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "grant_mystery_reward")
+                })
+                " Tiens, tu assures vraiment en ce moment : je te glisse une récompense surprise."
+            } else ""
             val reply = pickUnique(
                 store,
                 "ack_$mood",
@@ -681,8 +825,8 @@ object CoachOfflineBrain {
                         "Bien joué. Garde ce rythme."
                     )
                 }
-            )
-            return CoachBrainDecision(reply, -5, "Attitude disciplinée", null, actions, "offline")
+            ) + rewardLine
+            return CoachBrainDecision(reply, -5, "Attitude disciplinée", null, actions, "offline", trustDelta = +4)
         }
 
         if (matchesAny(norm, "bonjour", "salut", "coucou", "hello", "bonsoir", "hey", "yo")) {

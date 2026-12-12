@@ -162,6 +162,11 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
       icon: Globe,
       onClick: () => SentinelNative.requestVpnPermission().finally(onRefreshPortal),
     },
+    !perms?.writeSettings && {
+      title: 'Luminosité système',
+      icon: Sun,
+      onClick: () => SentinelNative.requestWriteSettingsPermission().finally(onRefreshPortal),
+    },
   ].filter(Boolean) as Array<{ title: string; icon: React.ComponentType<{ className?: string }>; onClick: () => void }>;
 
   return (
@@ -234,6 +239,79 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
                 ? 'Période d’engagement terminée'
                 : `Engagement actif · ${daysLeft} j restant(s)`}
             </p>
+          </div>
+        </div>
+
+        {/* Dual Adaptive Trust & Strictness Gauges */}
+        <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3.5 dark:border-white/[0.06]">
+          <div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">Confiance</span>
+              <span className="font-bold sc-tabular text-emerald-600 dark:text-emerald-400">
+                {state.trustScore}/100
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/[0.08]">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all"
+                style={{ width: `${state.trustScore}%` }}
+              />
+            </div>
+            <p className="mt-1 truncate text-[10px] text-slate-400">{state.trustLabel}</p>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">Rigueur / Humeur</span>
+              <span className="font-bold sc-tabular text-rose-600 dark:text-rose-400">
+                {state.moodScore}/100
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/[0.08]">
+              <div
+                className="h-full rounded-full bg-rose-500 transition-all"
+                style={{ width: `${state.moodScore}%` }}
+              />
+            </div>
+            <p className="mt-1 truncate text-[10px] text-slate-400">
+              {state.manipulationCountToday > 0
+                ? `${state.manipulationCountToday} bluff(s) repéré(s) aujourd’hui`
+                : 'Comportement surveillé'}
+            </p>
+          </div>
+        </div>
+
+        {/* Live Proactivity Intensity Switcher */}
+        <div className="mt-3.5 border-t border-slate-100 pt-3 dark:border-white/[0.06]">
+          <p className="mb-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Proactivité temps réel
+          </p>
+          <div className="grid grid-cols-3 gap-1.5">
+            {[
+              { lvl: 1, label: 'Normale' },
+              { lvl: 2, label: 'Très proactive' },
+              { lvl: 3, label: 'Omniprésente' },
+            ].map((opt) => (
+              <button
+                key={opt.lvl}
+                type="button"
+                onClick={() => {
+                  void SentinelNative.updateCoachProactivity({ proactivityLevel: opt.lvl })
+                    .then((next) => {
+                      onStateUpdated(next);
+                      setFeedback({ ok: true, text: `Proactivité réglée sur « ${opt.label} » ✓` });
+                    })
+                    .catch(() => {});
+                }}
+                className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
+                  state.proactivityLevel === opt.lvl
+                    ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
       </div>

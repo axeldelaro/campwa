@@ -2,14 +2,17 @@ package com.sentinelcam.app.coach
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import com.sentinelcam.app.control.AccessibilityPinShieldOverlay
 import com.sentinelcam.app.control.FlashOverlayManager
 import com.sentinelcam.app.control.ReadOnlyScreenOverlay
 import com.sentinelcam.app.control.ScreenTimeHelper
+import com.sentinelcam.app.control.SystemControlHelper
 import com.sentinelcam.app.crypto.CryptoProtocol
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.service.CameraForegroundService
@@ -222,6 +225,10 @@ object CoachControlExecutor {
                 }
                 "manage_challenges" -> execChallenges(context, op, obj, store)
                 "manage_nudges_and_presence" -> execNudges(context, op, obj, store, prefs)
+                "manage_device_discipline" -> {
+                    needMonitorSync = true
+                    execDeviceDiscipline(context, op, obj, store, prefs)
+                }
                 else -> null
             }
             if (res != null) results.add(res)
@@ -962,6 +969,183 @@ object CoachControlExecutor {
         }
     }
 
+    /* ==================== 7. V38 DEVICE DISCIPLINE, RULES, CHECK-INS & QUITTE OU DOUBLE ==================== */
+
+    private fun execDeviceDiscipline(
+        context: Context,
+        op: String,
+        args: JSONObject,
+        store: CoachStore,
+        prefs: PortalPreferences
+    ): ExecutedCoachAction {
+        val now = System.currentTimeMillis()
+        val cur = store.currencyLabel
+        return when (op) {
+            "mute_media", "set_media_volume" -> {
+                val pct = if (op == "mute_media") 0 else args.optInt("percent", 0).coerceIn(0, 100)
+                return try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val target = ((max * pct) / 100).coerceIn(0, max)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                    ExecutedCoachAction(
+                        "manage_device_discipline",
+                        op,
+                        true,
+                        if (pct == 0) "🔇 Son média coupé" else "🔊 Son média $pct%",
+                        "Volume média réglé à $pct%."
+                    )
+                } catch (_: Throwable) {
+                    ExecutedCoachAction("manage_device_discipline", op, false, "", "Réglage volume indisponible.")
+                }
+            }
+
+            "set_brightness" -> {
+                val pct = args.optInt("percent", 20).coerceIn(8, 100)
+                if (!SystemControlHelper.canWriteSystemSettings(context)) {
+                    return ExecutedCoachAction("manage_device_discipline", op, false, "", "Permission WRITE_SETTINGS requise.")
+                }
+                return try {
+                    Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                    )
+                    val val255 = ((pct * 255) / 100).coerceIn(18, 255)
+                    Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, val255)
+                    ExecutedCoachAction("manage_device_discipline", op, true, "☀ Luminosité $pct%", "Luminosité réglée à $pct%.")
+                } catch (_: Throwable) {
+                    ExecutedCoachAction("manage_device_discipline", op, false, "", "Luminosité non modifiable.")
+                }
+            }
+
+            "haptic_pattern" -> {
+                val pattern = args.optString("pattern", "strict_double").lowercase(Locale.US)
+                vibratePattern(context, pattern)
+                ExecutedCoachAction("manage_device_discipline", op, true, "", "Signal haptique envoyé.")
+            }
+
+            "set_daily_pickup_limit" -> {
+                val lim = args.optInt("max_pickups", 45).coerceIn(0, 200)
+                store.dailyPickupLimit = lim
+                val badge = if (lim > 0) "📱 Limite $lim déverrouillages/j" else "Limite déverrouillages retirée"
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Plafond quotidien d’ouvertures ajusté.")
+            }
+
+            "set_continuous_session_limit" -> {
+                val min = args.optInt("minutes", 15).coerceIn(0, 90)
+                store.continuousSessionLimitMin = min
+                val badge = if (min > 0) "⏱ Max $min min d’affilée" else "Limite session continue retirée"
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Durée continue max sur distraction réglée.")
+            }
+
+            "add_rule" -> {
+                val text = args.optString("rule_text", "").trim().take(150)
+                if (text.length < 6) return ExecutedCoachAction("manage_device_discipline", op, false, "", "Règle trop courte.")
+                store.db.upsertRule(CoachRuleItem("rule-${CryptoProtocol.randomHex(4)}", now, text, 0))
+                ExecutedCoachAction("manage_device_discipline", op, true, "📜 Nouvelle règle ajoutée", text)
+            }
+
+            "remove_rule" -> {
+                val target = args.optString("id", "").ifBlank { args.optString("rule_text", "") }
+                store.db.deleteRule(target)
+                ExecutedCoachAction("manage_device_discipline", op, true, "📜 Règle levée", "Règle retirée.")
+            }
+
+            "request_checkin" -> {
+                val q = args.optString("question", "Point rapide : tu fais quoi de concret là ?").trim().take(180)
+                val deadMin = args.optInt("deadline_min", 12).coerceIn(5, 30)
+                store.pendingCheckinQuestion = q
+                store.pendingCheckinDeadlineMs = now + deadMin * 60_000L
+                store.lastSpontaneousCheckinAtMs = now
+                vibratePattern(context, "strict_double")
+                ExecutedCoachAction("manage_device_discipline", op, true, "📋 Rapport attendu (${deadMin} min)", q)
+            }
+
+            "schedule_surprise_checkin" -> {
+                val delayMin = args.optInt("delay_min", 30).coerceIn(5, 240)
+                val prompt = args.optString("prompt_text", "Le délai est passé. Alors, tu as tenu parole ?").trim().take(220)
+                store.db.schedulePing(
+                    CoachScheduledPing(
+                        id = "ping-${CryptoProtocol.randomHex(5)}",
+                        triggerAt = now + delayMin * 60_000L,
+                        promptText = prompt,
+                        kind = "followup"
+                    )
+                )
+                ExecutedCoachAction("manage_device_discipline", op, true, "⏰ Vérification prévue dans ${formatMin(delayMin)}", prompt)
+            }
+
+            "start_double_or_nothing" -> {
+                val title = args.optString("title", "Quitte ou Double · Focus pur").trim().take(80)
+                val durMin = args.optInt("duration_min", 40).coerceIn(15, 120)
+                val maxStake = (store.balance / 3).coerceIn(20, (store.monthlySalary / 8).coerceAtLeast(30))
+                val stake = args.optInt("stake_credits", 40).coerceIn(20, maxStake.coerceAtLeast(20))
+                val winReward = (stake * 2).coerceAtMost((store.getDailyChallengeEarnCap()).coerceAtLeast(40))
+                val id = "qod-${CryptoProtocol.randomHex(5)}"
+                val forbidden = JSONArray()
+                for (p in store.getManagedDistractionPackages()) forbidden.put(p)
+                store.db.upsertChallenge(
+                    CoachChallenge(
+                        id = id,
+                        timestamp = now,
+                        expiresAt = now + 4L * 3600_000L,
+                        title = "🎲 Quitte ou Double : $title",
+                        description = "Enjeu $stake $cur : tiens $durMin min sans distraction pour gagner +$winReward $cur. Si tu craques : -$stake $cur + 2h de blocage.",
+                        category = "double_or_nothing",
+                        durationMin = durMin,
+                        rewardCredits = winReward,
+                        status = "proposed",
+                        startedAt = 0L,
+                        verifyMode = "app_abstinence",
+                        forbiddenPkgsJson = forbidden.toString()
+                    )
+                )
+                store.activeWagerChallengeId = id
+                store.activeWagerStake = stake
+                ExecutedCoachAction(
+                    "manage_device_discipline",
+                    op,
+                    true,
+                    "🎲 Quitte ou Double ($stake → +$winReward $cur)",
+                    "Pari proposé : $durMin min propres.",
+                    createdChallengeId = id
+                )
+            }
+
+            "grant_mystery_reward" -> {
+                val bonus = (store.monthlySalary / 30).coerceIn(20, 60)
+                val tx = store.credit(bonus, "bonus", "Récompense surprise", "Attitude irréprochable récompensée par ${store.coachName}.", isChallenge = true)
+                store.lastSpontaneousRewardAtMs = now
+                val gained = tx?.amount ?: 0
+                if (gained > 0) {
+                    ExecutedCoachAction("manage_device_discipline", op, true, "🎁 Prime surprise +$gained $cur", "Prime surprise créditée.")
+                } else {
+                    store.grantTimedPass("__global__", "Pause récompense", 15, now)
+                    ExecutedCoachAction("manage_device_discipline", op, true, "🎁 Pause surprise 15 min", "15 min de pause offertes.")
+                }
+            }
+
+            "impose_cooldown_freeze" -> {
+                val sec = args.optInt("seconds", 25).coerceIn(10, 90)
+                val msg = args.optString("message", "Pose le téléphone quelques secondes et respire.").trim().take(160)
+                val until = now + sec * 1_000L
+                prefs.readOnlyUntilMs = until
+                ReadOnlyScreenOverlay.syncWithUntilMs(context, until)
+                FlashOverlayManager.showTextMessage(context, "${store.coachName}\n\n$msg", sec.coerceAtMost(12))
+                ExecutedCoachAction("manage_device_discipline", op, true, "🧊 Recadrage (${sec}s)", msg)
+            }
+
+            "update_trust" -> {
+                val delta = args.optInt("delta", 0).coerceIn(-20, 20)
+                store.adjustTrust(delta)
+                ExecutedCoachAction("manage_device_discipline", op, true, "", "Confiance : ${store.trustScore}/100")
+            }
+
+            else -> ExecutedCoachAction("manage_device_discipline", op, false, "", "Opération discipline inconnue : $op")
+        }
+    }
+
     /* ==================== PHOTO BANK OVERLAY (10s - 180s) + FOLLOW-UP AI ORDER ==================== */
 
     fun triggerPhotoBankOrderNow(
@@ -1191,10 +1375,26 @@ object CoachControlExecutor {
             return Pair(false, "Pas si vite : il te reste encore environ $remMin min avant de valider ce défi.")
         }
         store.db.upsertChallenge(ch.copy(status = "completed"))
-        val tx = store.credit(ch.rewardCredits, "challenge", "Défi réussi : ${ch.title}", "Récompense créditée.", isChallenge = true)
-        store.adjustMood(-9, "A tenu le défi « ${ch.title} »")
+        val isWager = ch.category == "double_or_nothing"
+        val tx = store.credit(
+            ch.rewardCredits,
+            "challenge",
+            if (isWager) "Quitte ou Double GAGNÉ : ${ch.title}" else "Défi réussi : ${ch.title}",
+            "Récompense créditée.",
+            isChallenge = !isWager
+        )
+        if (isWager) {
+            store.activeWagerChallengeId = ""
+            store.activeWagerStake = 0
+            store.adjustMood(-14, "A remporté le Quitte ou Double")
+            store.adjustTrust(+10)
+        } else {
+            store.adjustMood(-9, "A tenu le défi « ${ch.title} »")
+            store.adjustTrust(+5)
+        }
         val gained = tx?.amount ?: 0
         val reply = when {
+            isWager -> "Tu as tenu parole sur le Quitte ou Double. J’aime ça : +$gained ${store.currencyLabel} sur ton compte (solde : ${store.balance} ${store.currencyLabel}). Tu remontes dans mon estime."
             gained <= 0 -> "Défi validé. Tu as déjà atteint ton plafond de primes du jour, mais je note ta discipline."
             store.getMoodState() == CoachStore.MOOD_INFLEXIBLE -> "Bien. C’est ce que j’attends de toi. +$gained ${store.currencyLabel} sur ton compte."
             else -> "Très bien tenu. Je te crédite +$gained ${store.currencyLabel} (solde : ${store.balance} ${store.currencyLabel}). Continue comme ça."
@@ -1213,24 +1413,32 @@ object CoachControlExecutor {
         return Pair(true, reply)
     }
 
-    private fun vibrateShort(context: Context) {
+    fun vibratePattern(context: Context, patternName: String) {
+        val timings = when (patternName) {
+            "strict_double" -> longArrayOf(0, 140, 90, 220)
+            "warning_triple" -> longArrayOf(0, 120, 70, 120, 70, 280)
+            "heartbeat" -> longArrayOf(0, 80, 120, 140, 260, 80, 120, 140)
+            else -> longArrayOf(0, 160)
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(180L, VibrationEffect.DEFAULT_AMPLITUDE))
+                vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
             } else {
                 @Suppress("DEPRECATION")
                 val v = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    v.vibrate(VibrationEffect.createOneShot(180L, VibrationEffect.DEFAULT_AMPLITUDE))
+                    v.vibrate(VibrationEffect.createWaveform(timings, -1))
                 } else {
                     @Suppress("DEPRECATION")
-                    v.vibrate(180L)
+                    v.vibrate(timings, -1)
                 }
             }
         } catch (_: Throwable) {
         }
     }
+
+    private fun vibrateShort(context: Context) = vibratePattern(context, "tap")
 
     fun formatMin(min: Int): String {
         return if (min >= 60) {

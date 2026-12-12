@@ -143,9 +143,11 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
 
   const moodAccent = getMoodAccent(state.moodState);
   const frozen = state.spendingFreezeUntilMs > Date.now();
+  const hasPendingCheckin = Boolean(state.pendingCheckinQuestion && state.pendingCheckinDeadlineMs > 0);
   const quickChips = [
+    'Quitte ou double',
     'Donne-moi un ordre',
-    'Où j’en suis ?',
+    'Bilan vs moyenne 7j',
     'Propose un défi',
     'Mode focus 1h',
     'Mon solde',
@@ -194,6 +196,16 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
           <Snowflake className="h-3.5 w-3.5" />
           <span>
             Achats gelés encore {Math.max(1, Math.ceil((state.spendingFreezeUntilMs - Date.now()) / 60000))} min
+          </span>
+        </div>
+      )}
+
+      {/* Active Mandatory Check-In Banner */}
+      {hasPendingCheckin && (
+        <div className="flex items-center justify-between gap-2 bg-amber-500 px-3.5 py-1.5 text-[11px] font-bold text-white sc-solid-white">
+          <span className="truncate">📋 Pointage attendu — réponds-lui ici</span>
+          <span className="shrink-0 sc-tabular">
+            {Math.max(1, Math.ceil((state.pendingCheckinDeadlineMs - Date.now()) / 60000))} min
           </span>
         </div>
       )}

@@ -1,0 +1,258 @@
+package com.sentinelcam.app.coach
+
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import com.sentinelcam.app.control.ScreenTimeHelper
+import com.sentinelcam.app.storage.PortalPreferences
+import com.sentinelcam.app.storage.SentinelStoreDb
+import java.util.Calendar
+import kotlin.math.roundToInt
+
+data class CoachLiveTelemetry(
+    val todayTotalMinutes: Int,
+    val avg7DayMinutes: Int,
+    val deltaVsAvgPct: Int, // e.g. +32 or -18
+    val distractionMinutesToday: Int,
+    val pickupsToday: Int,
+    val reelsSwipesToday: Int,
+    val currentFgPkg: String?,
+    val currentFgName: String,
+    val currentSessionMinutes: Int,
+    val batteryPct: Int,
+    val isCharging: Boolean,
+    val topPeakWeaknessHour: Int?,
+    val topDistractionAppName: String,
+    val topDistractionAppMin: Int
+)
+
+/**
+ * Real-Time Behavioral & Screen-Time Telemetry Engine (v38):
+ * - Computes live today screen time vs rolling 7-day daily average via `UsageStatsManager`
+ *   (smartly cached so background overhead stays ~0%).
+ * - Tracks continuous foreground app session duration, daily phone pickups, Reels/Shorts
+ *   scroll velocity, battery/charging state, and 7-day weakness peak hours.
+ */
+object CoachTelemetryAnalyzer {
+
+    private val lock = Any()
+    private var cachedAvg7dMin: Int = 0
+    private var cachedAvg7dAtMs: Long = 0L
+
+    @Volatile
+    private var trackedFgPkg: String? = null
+
+    @Volatile
+    private var trackedFgStartMs: Long = 0L
+
+    fun notifyForegroundPackage(pkg: String?, nowMs: Long = System.currentTimeMillis()) {
+        if (pkg.isNullOrBlank()) return
+        synchronized(lock) {
+            if (pkg != trackedFgPkg) {
+                trackedFgPkg = pkg
+                trackedFgStartMs = nowMs
+            } else if (trackedFgStartMs == 0L) {
+                trackedFgStartMs = nowMs
+            }
+        }
+    }
+
+    fun notifyScreenOff() {
+        synchronized(lock) {
+            trackedFgPkg = null
+            trackedFgStartMs = 0L
+        }
+    }
+
+    fun computeRolling7DayAvgMinutes(context: Context, nowMs: Long = System.currentTimeMillis()): Int {
+        synchronized(lock) {
+            if (cachedAvg7dAtMs > 0L && (nowMs - cachedAvg7dAtMs) < 30 * 60_000L && cachedAvg7dMin > 0) {
+                return cachedAvg7dMin
+            }
+        }
+        if (!ScreenTimeHelper.hasUsageAccess(context)) return 0
+        val avgMin = try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val calEnd = Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val endOfYesterday = calEnd.timeInMillis
+            val start7dAgo = endOfYesterday - 7L * 24L * 3600_000L
+            val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start7dAgo, endOfYesterday)
+            if (stats.isNullOrEmpty()) {
+                0
+            } else {
+                var totalMs = 0L
+                val daysSeen = HashSet<String>()
+                val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                for (st in stats) {
+                    val pkg = st.packageName ?: continue
+                    val fgMs = st.totalTimeInForeground
+                    if (fgMs <= 0L) continue
+                    if (ScreenTimeHelper.isProtectedSystemPackage(context, pkg)) continue
+                    totalMs += fgMs
+                    if (st.firstTimeStamp > 0L) {
+                        daysSeen.add(dayFmt.format(java.util.Date(st.firstTimeStamp)))
+                    }
+                }
+                val divDays = daysSeen.size.coerceIn(1, 7)
+                ((totalMs / 60_000L) / divDays).toInt().coerceIn(0, 960)
+            }
+        } catch (_: Throwable) {
+            0
+        }
+        synchronized(lock) {
+            cachedAvg7dMin = avgMin
+            cachedAvg7dAtMs = nowMs
+        }
+        return avgMin
+    }
+
+    fun captureLiveTelemetry(
+        context: Context,
+        store: CoachStore = CoachStore(context),
+        prefs: PortalPreferences = PortalPreferences(context)
+    ): CoachLiveTelemetry {
+        val now = System.currentTimeMillis()
+        val usageMap = ScreenTimeHelper.computeTodayUsageSecByPackage(context)
+        val managed = store.getManagedDistractionPackages()
+
+        var totalSec = 0L
+        var distractionSec = 0L
+        var topDistPkg = ""
+        var topDistSec = 0L
+
+        for ((pkg, sec) in usageMap) {
+            if (ScreenTimeHelper.isProtectedSystemPackage(context, pkg)) continue
+            totalSec += sec
+            val cat = ScreenTimeHelper.getAppCategoryForPackage(context, pkg)
+            val isDistraction = pkg in managed || cat in setOf("social", "video", "games", "shopping")
+            if (isDistraction) {
+                distractionSec += sec
+                if (sec > topDistSec) {
+                    topDistSec = sec
+                    topDistPkg = pkg
+                }
+            }
+        }
+
+        val todayMin = (totalSec / 60L).toInt()
+        val distMin = (distractionSec / 60L).toInt()
+        val avg7d = computeRolling7DayAvgMinutes(context, now)
+
+        // Compare proportionally to current hour of day if avg7d > 0 so 10:00 AM doesn't look falsely low
+        // and 14:00 exceeding full-day average is caught immediately!
+        val cal = Calendar.getInstance().apply { timeInMillis = now }
+        val dayProgress = ((cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)).coerceAtLeast(60)) / 1440.0
+        val expectedByNow = (avg7d * dayProgress.coerceIn(0.18, 1.0)).roundToInt().coerceAtLeast(15)
+        val deltaPct = if (avg7d >= 15) {
+            (((todayMin - expectedByNow).toDouble() / expectedByNow.toDouble()) * 100.0).roundToInt().coerceIn(-90, 300)
+        } else {
+            0
+        }
+
+        val fgPkg = ScreenTimeHelper.detectCurrentForegroundPackage(context)
+        if (!fgPkg.isNullOrBlank()) {
+            notifyForegroundPackage(fgPkg, now)
+        }
+        val (curPkg, curSessionMin) = synchronized(lock) {
+            val p = fgPkg ?: trackedFgPkg
+            val min = if (p != null && p == trackedFgPkg && trackedFgStartMs > 0L) {
+                ((now - trackedFgStartMs) / 60_000L).toInt().coerceAtLeast(0)
+            } else 0
+            Pair(p, min)
+        }
+        val curFgName = if (!curPkg.isNullOrBlank()) {
+            ScreenTimeHelper.resolveAppName(context.packageManager, curPkg)
+        } else ""
+
+        // Battery & charging
+        val batIntent = try {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: Throwable) {
+            null
+        }
+        val level = batIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val status = batIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else 100
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+
+        // 7-day hourly weakness peak from SentinelStoreDb
+        val heatmap = try { SentinelStoreDb.get(context).queryHourlyWeaknessHeatmap(7) } catch (_: Throwable) { IntArray(24) }
+        var peakH: Int? = null
+        var peakCount = 0
+        for (h in 0..23) {
+            if (heatmap[h] > peakCount) {
+                peakCount = heatmap[h]
+                peakH = h
+            }
+        }
+
+        val topDistName = if (topDistPkg.isNotEmpty()) {
+            ScreenTimeHelper.resolveAppName(context.packageManager, topDistPkg)
+        } else ""
+
+        return CoachLiveTelemetry(
+            todayTotalMinutes = todayMin,
+            avg7DayMinutes = avg7d,
+            deltaVsAvgPct = deltaPct,
+            distractionMinutesToday = distMin,
+            pickupsToday = store.getPickupsToday(),
+            reelsSwipesToday = prefs.getReelsSwipesToday(),
+            currentFgPkg = curPkg,
+            currentFgName = curFgName,
+            currentSessionMinutes = curSessionMin,
+            batteryPct = batteryPct,
+            isCharging = charging,
+            topPeakWeaknessHour = if (peakCount >= 2) peakH else null,
+            topDistractionAppName = topDistName,
+            topDistractionAppMin = (topDistSec / 60L).toInt()
+        )
+    }
+
+    /** Essential apps that stay open by default even in Total Control mode. */
+    fun isEssentialSafePackage(pkg: String): Boolean {
+        val l = pkg.lowercase(java.util.Locale.US)
+        return l.contains("dialer") ||
+            l.contains("phone") ||
+            l.contains("contacts") ||
+            l.contains("messaging") ||
+            l.contains("mms") ||
+            l.contains("clock") ||
+            l.contains("deskclock") ||
+            l.contains("alarm") ||
+            l.contains("calculator") ||
+            l.contains("calendar") ||
+            l.contains("maps") ||
+            l.contains("waze") ||
+            l.contains("camera") ||
+            l.contains("gallery") ||
+            l.contains("photos") ||
+            l.contains("files") ||
+            l.contains("documentsui") ||
+            l.contains("settings") ||
+            l.contains("vending") ||
+            l.contains("banking") ||
+            l.contains("banque") ||
+            l.contains("bourso") ||
+            l.contains("revolut") ||
+            l.contains("paypal") ||
+            l.contains("lydia") ||
+            l.contains("sncf") ||
+            l.contains("ratp") ||
+            l.contains("uber") ||
+            l.contains("doctolib") ||
+            l.contains("ameli") ||
+            l.contains("impots") ||
+            l.contains("authenticator") ||
+            l.contains("bitwarden") ||
+            l.contains("1password")
+    }
+}

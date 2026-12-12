@@ -71,6 +71,20 @@ data class CoachMemoryItem(
     val weight: Int
 )
 
+data class CoachRuleItem(
+    val id: String,
+    val timestamp: Long,
+    val text: String,
+    val violations: Int = 0
+)
+
+data class CoachScheduledPing(
+    val id: String,
+    val triggerAt: Long,
+    val promptText: String,
+    val kind: String // "followup" | "checkin" | "audit"
+)
+
 /**
  * Dedicated SQLite WAL database for the Autonomous AI Coach:
  * stores SMS chat history, deterministic virtual wallet ledger, interactive pass quotes,
@@ -190,6 +204,30 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_coach_mem_ts ON coach_memory(ts DESC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_rules (
+                id TEXT PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                rule_text TEXT NOT NULL,
+                violations INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coach_scheduled_pings (
+                id TEXT PRIMARY KEY,
+                trigger_at INTEGER NOT NULL,
+                prompt_text TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'followup',
+                fired INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_coach_pings_at ON coach_scheduled_pings(trigger_at ASC)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -598,6 +636,102 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         return out
     }
 
+    /* ==================== CUSTOM HOUSE RULES & SCHEDULED CHECK-INS (v38) ==================== */
+
+    fun upsertRule(rule: CoachRuleItem) {
+        try {
+            val existing = queryRules(12)
+            if (existing.any { it.text.equals(rule.text, ignoreCase = true) }) return
+            val cv = ContentValues().apply {
+                put("id", rule.id)
+                put("ts", rule.timestamp)
+                put("rule_text", rule.text.trim().take(160))
+                put("violations", rule.violations)
+            }
+            writableDatabase.insertWithOnConflict("coach_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            writableDatabase.execSQL(
+                "DELETE FROM coach_rules WHERE id NOT IN (SELECT id FROM coach_rules ORDER BY ts DESC LIMIT 10)"
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun deleteRule(idOrQuery: String) {
+        try {
+            val clean = idOrQuery.trim()
+            if (clean.isEmpty()) return
+            writableDatabase.delete("coach_rules", "id = ? OR LOWER(rule_text) LIKE ?", arrayOf(clean, "%${clean.lowercase()}%"))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryRules(limit: Int = 10): List<CoachRuleItem> {
+        val out = ArrayList<CoachRuleItem>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT id, ts, rule_text, violations FROM coach_rules ORDER BY ts DESC LIMIT ?",
+                arrayOf(limit.coerceIn(1, 20).toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(CoachRuleItem(c.getString(0), c.getLong(1), c.getString(2), c.getInt(3)))
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun schedulePing(ping: CoachScheduledPing) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", ping.id)
+                put("trigger_at", ping.triggerAt)
+                put("prompt_text", ping.promptText.trim().take(240))
+                put("kind", ping.kind)
+                put("fired", 0)
+            }
+            writableDatabase.insertWithOnConflict("coach_scheduled_pings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            writableDatabase.delete("coach_scheduled_pings", "fired = 1 AND trigger_at < ?", arrayOf((System.currentTimeMillis() - 86_400_000L).toString()))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun popDueScheduledPings(nowMs: Long = System.currentTimeMillis()): List<CoachScheduledPing> {
+        val out = ArrayList<CoachScheduledPing>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT id, trigger_at, prompt_text, kind FROM coach_scheduled_pings WHERE fired = 0 AND trigger_at <= ? ORDER BY trigger_at ASC LIMIT 4",
+                arrayOf(nowMs.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(CoachScheduledPing(c.getString(0), c.getLong(1), c.getString(2), c.getString(3)))
+                }
+            }
+            for (p in out) {
+                val cv = ContentValues().apply { put("fired", 1) }
+                writableDatabase.update("coach_scheduled_pings", cv, "id = ?", arrayOf(p.id))
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun queryUpcomingPings(nowMs: Long = System.currentTimeMillis()): List<CoachScheduledPing> {
+        val out = ArrayList<CoachScheduledPing>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT id, trigger_at, prompt_text, kind FROM coach_scheduled_pings WHERE fired = 0 AND trigger_at > ? ORDER BY trigger_at ASC LIMIT 5",
+                arrayOf(nowMs.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(CoachScheduledPing(c.getString(0), c.getLong(1), c.getString(2), c.getString(3)))
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
     fun clearAll() {
         try {
             val db = writableDatabase
@@ -607,13 +741,15 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             db.delete("coach_challenges", null, null)
             db.delete("coach_passes", null, null)
             db.delete("coach_memory", null, null)
+            db.delete("coach_rules", null, null)
+            db.delete("coach_scheduled_pings", null, null)
         } catch (_: Throwable) {
         }
     }
 
     companion object {
         private const val DB_NAME = "coach_autonomous_v37.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         @Volatile
         private var instance: CoachDb? = null

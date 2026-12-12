@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.PowerManager
 import com.sentinelcam.app.coach.CoachEventEngine
 import com.sentinelcam.app.coach.CoachStore
+import com.sentinelcam.app.coach.CoachTelemetryAnalyzer
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.storage.PortalPreferences
 import java.text.SimpleDateFormat
@@ -65,6 +66,7 @@ class AppLockMonitor(
 
     private val a11yWindowListener = object : SentinelAccessibilityService.WindowEventListener {
         override fun onWindowChanged(packageName: String) {
+            CoachTelemetryAnalyzer.notifyForegroundPackage(packageName)
             if (!started || !screenInteractive) return
             handler.removeCallbacks(quotaDeadlineRunnable)
             if (packageName != lastObservedFgPkg || prefs.multiWindowGuardEnabled) {

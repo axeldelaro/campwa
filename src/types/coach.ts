@@ -84,6 +84,20 @@ export interface CoachScheduleItem {
   enabled: boolean;
 }
 
+export interface CoachRuleItem {
+  id: string;
+  timestamp: number;
+  text: string;
+  violations: number;
+}
+
+export interface CoachScheduledPingItem {
+  id: string;
+  triggerAt: number;
+  promptText: string;
+  kind: string;
+}
+
 export interface CoachState {
   coachEnabled: boolean;
   coachName: string;
@@ -96,6 +110,21 @@ export interface CoachState {
   moodState: CoachMoodState;
   moodLabel: string;
   moodReason: string;
+  trustScore: number;
+  trustLabel: string;
+  proactivityLevel: number;
+  manipulationCountToday: number;
+  todayTotalMinutes: number;
+  avg7DayMinutes: number;
+  deltaVsAvgPct: number;
+  pickupsToday: number;
+  dailyPickupLimit: number;
+  continuousSessionLimitMin: number;
+  reelsSwipesToday: number;
+  pendingCheckinQuestion: string;
+  pendingCheckinDeadlineMs: number;
+  rules: CoachRuleItem[];
+  upcomingPings: CoachScheduledPingItem[];
   commitmentDays: number;
   commitmentStartMs: number;
   commitmentEndMs: number;
@@ -172,6 +201,9 @@ export interface CoachSetupPayload {
   photoBankAutoEnabled?: boolean;
   photoBankMinSec?: number;
   photoBankMaxSec?: number;
+  proactivityLevel?: number;
+  enableDefaultNightCurfew?: boolean;
+  enableReelsGuard?: boolean;
 }
 
 export interface FolderBrowserEntry {

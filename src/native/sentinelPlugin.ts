@@ -129,6 +129,11 @@ export interface SentinelNativePluginContract {
     minSec?: number;
     maxSec?: number;
   }): Promise<CoachState>;
+  updateCoachProactivity(options: {
+    proactivityLevel?: number;
+    dailyPickupLimit?: number;
+    continuousSessionLimitMin?: number;
+  }): Promise<CoachState>;
   testCoachPhotoOrder(options?: { durationSec?: number }): Promise<CoachState>;
   deactivateCoachWithPin(options: { pin: string }): Promise<CoachState>;
   addListener(

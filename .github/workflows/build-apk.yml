@@ -122,19 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v37.0.${{ github.run_number }}
-          name: "AdminHub v37.0.${{ github.run_number }} (Coach IA Autonome · Salaire fixe · Moteur Hors-ligne)"
+          tag_name: v38.0.${{ github.run_number }}
+          name: "AdminHub v38.0.${{ github.run_number }} (IA Ultra-Proactive · Moyenne 7j · Quitte ou Double · Contrôle Total)"
           body: |
-            ### AdminHub v37.0 (`v37.0.${{ github.run_number }}`)
+            ### AdminHub v38.0 (`v38.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (~22 Mo · Android 8.0 à Android 15+).
+            Téléchargez et installez **`SentinelCam.apk`** (~21 Mo · Android 8.0 à Android 15+).
 
-            - **Coach IA Autonome 100 % intégré (sans site web)** : messagerie intégrée façon SMS avec prénom et **photo personnalisable** (affichée dans le chat, les notifications avec réponse directe et les écrans de blocage).
-            - **Tempérament humain & sautes d’humeur dynamiques** : 4 profils d’exigence (*Bienveillante* à *Inflexible*), humeur évolutive (*Calme → Vigilante → Sévère → Inflexible*) réagissant en temps réel aux tentatives bloquées, négociations et horaires nocturnes.
-            - **Banque virtuelle anti-triche & salaire mensuel fixe** : salaire fixe verrouillé au démarrage, horloge monotone anti-changement de date, tarification dynamique des pass, coffre d’épargne (+5 %/semaine), défis vérifiés et gel temporaire des achats.
-            - **80+ actions de contrôle réel** : verrouillages d’applis/catégories, pass temporaires avec ré-verrouillage automatique, quotas, plannings, mode Nuit, pare-feu DNS Web, anti-scroll, rappels plein écran et mémoire longue durée.
-            - **Banque de photos & Ordres IA (10 s à 3 min)** : sélection d’un dossier local (avec lecture récursive des sous-dossiers et dossiers masqués `.nom`) pour projeter une photo en superposition plein écran (`TYPE_ACCESSIBILITY_OVERLAY`) avec décompte en direct suivie d’un ordre/mission à valider dans le chat.
-            - **Clés API gratuites + Mode Hors-ligne autonome avancé** : Google Gemini 2.5 Flash → Flash-Lite → Groq Llama 3.3 70B (clés chiffrées dans Android Keystore) avec bascule transparente vers le moteur local hors-ligne en cas de perte de quota ou sans réseau.
+            - **Lecture temps réel & moyenne 7 jours** : suivi continu du temps d’écran vs moyenne glissante 7 jours (`+X% / -X%`), durée continue par session d’appli, nombre de déverrouillages quotidiens et swipes vidéos courtes — réactions proactives automatiques sans rien demander.
+            - **Comportement adaptatif, Confiance & Quitte ou Double** : double jauge *Confiance (0–100)* & *Rigueur/Humeur (0–100)*, détecteur de manipulation (flatterie, culpabilisation, fausses urgences, marchandage), récompenses surprises quand la discipline est tenue, et véritables paris **Quitte ou Double** (double mise en cas de réussite, prélèvement + blocage 2h en cas d’échec).
+            - **Vraie proactivité autonome** : pointages surprises avec délai de réponse (sanction automatique si ignoré), auto-rappels programmés (*« Je reviens vérifier dans 30 min »*), règles de conduite personnalisées et contrôle par défaut sur tout (hors applis essentielles).
+            - **100+ actions privées locales (zéro SMS externe)** : coupure volume média, luminosité système, motifs de vibration haptique, superposition Photo Bank (`10 s` à `3 min` avec sous-dossiers et dossiers masqués `.nom`) + ordre IA à valider, Mode Nuit, Anti-scroll Reels/TikTok, Pare-feu DNS Web.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

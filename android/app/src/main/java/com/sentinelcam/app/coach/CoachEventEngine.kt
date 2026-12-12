@@ -1,6 +1,9 @@
 package com.sentinelcam.app.coach
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -52,6 +55,48 @@ object CoachEventEngine {
 
     private val recentBlockedBurst = ConcurrentHashMap<String, MutableList<Long>>()
     private var lastLateNightAlertMs: Long = 0L
+    private var unlockReceiverRegistered = false
+
+    private val screenUnlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val ctx = context?.applicationContext ?: appCtxRef ?: return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    CoachTelemetryAnalyzer.notifyScreenOff()
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    scope.launch {
+                        try {
+                            val store = CoachStore(ctx)
+                            if (!store.coachEnabled) return@launch
+                            val count = store.incrementPickupsToday()
+                            val lim = store.dailyPickupLimit
+                            val now = System.currentTimeMillis()
+                            if (lim > 0 && (now - store.lastPickupAlertAtMs) > 2L * 3600_000L) {
+                                if (count >= lim) {
+                                    store.lastPickupAlertAtMs = now
+                                    store.adjustMood(+10, "$count déverrouillages aujourd’hui (plafond $lim)")
+                                    val msg = "Tu viens d’atteindre $count déverrouillages aujourd’hui (limite : $lim). Tu prends ton téléphone par pur réflexe — pose-le."
+                                    postProactiveCoachMessage(
+                                        ctx,
+                                        store,
+                                        msg,
+                                        notify = true,
+                                        actionsJson = JSONArray().put("📱 $count/$lim déverrouillages").toString()
+                                    )
+                                } else if (count == (lim * 80) / 100 && store.proactivityLevel >= 2) {
+                                    store.lastPickupAlertAtMs = now
+                                    val msg = "Déjà $count déverrouillages aujourd’hui sur ton plafond de $lim. Ralentis ce réflexe."
+                                    postProactiveCoachMessage(ctx, store, msg, notify = true)
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun addStateListener(listener: () -> Unit) {
         stateListeners.add(listener)
@@ -84,7 +129,19 @@ object CoachEventEngine {
     }
 
     fun start(context: Context) {
-        appCtxRef = context.applicationContext
+        val appCtx = context.applicationContext
+        appCtxRef = appCtx
+        if (!unlockReceiverRegistered) {
+            try {
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_USER_PRESENT)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                }
+                appCtx.registerReceiver(screenUnlockReceiver, filter)
+                unlockReceiverRegistered = true
+            } catch (_: Throwable) {
+            }
+        }
         if (started) return
         started = true
         mainHandler.removeCallbacks(heartbeatRunnable)
@@ -94,6 +151,13 @@ object CoachEventEngine {
     fun stop() {
         started = false
         mainHandler.removeCallbacks(heartbeatRunnable)
+        if (unlockReceiverRegistered) {
+            try {
+                appCtxRef?.unregisterReceiver(screenUnlockReceiver)
+            } catch (_: Throwable) {
+            }
+            unlockReceiverRegistered = false
+        }
     }
 
     /**
@@ -136,6 +200,9 @@ object CoachEventEngine {
 
         if (decision.moodDelta != 0 || !decision.moodReason.isNullOrBlank()) {
             store.adjustMood(decision.moodDelta, decision.moodReason)
+        }
+        if (decision.trustDelta != 0) {
+            store.adjustTrust(decision.trustDelta)
         }
         if (!decision.memoryNote.isNullOrBlank()) {
             store.db.insertMemory(decision.memoryNote, weight = 2)
@@ -215,9 +282,37 @@ object CoachEventEngine {
                     }
                     if (hitForbidden && burstCount >= 2) {
                         store.db.upsertChallenge(activeChal.copy(status = "failed"))
-                        store.adjustMood(+14, "Tentative répétée sur $appName pendant un défi")
-                        val txt = CoachOfflineBrain.generateProactiveEventMessage(store, "challenge_failed", appName)
-                        postProactiveCoachMessage(appCtx, store, txt, notify = true)
+                        val isWager = activeChal.category == "double_or_nothing"
+                        if (isWager) {
+                            val stake = store.activeWagerStake.coerceAtLeast(25)
+                            store.activeWagerChallengeId = ""
+                            store.activeWagerStake = 0
+                            store.debit(stake, "fine", "Quitte ou Double PERDU", "Tentative sur $appName pendant le pari.", allowZeroFloor = true)
+                            store.adjustMood(+20, "Quitte ou Double perdu sur $appName")
+                            store.adjustTrust(-10)
+                            val lockActions = JSONArray().put(JSONObject().apply {
+                                put("tool", "manage_app_access")
+                                put("op", "lock_all_distractions")
+                                put("duration_min", 120)
+                            })
+                            CoachControlExecutor.executeActionList(appCtx, lockActions, store)
+                            val txt = "Quitte ou Double perdu sur $appName. Je te prélève $stake ${store.currencyLabel} et je verrouille tes distractions 2 heures. Tu avais signé."
+                            postProactiveCoachMessage(
+                                appCtx,
+                                store,
+                                txt,
+                                notify = true,
+                                actionsJson = JSONArray()
+                                    .put("🎲 Pari perdu (-$stake ${store.currencyLabel})")
+                                    .put("🔒 Distractions verrouillées 2h")
+                                    .toString()
+                            )
+                        } else {
+                            store.adjustMood(+14, "Tentative répétée sur $appName pendant un défi")
+                            store.adjustTrust(-6)
+                            val txt = CoachOfflineBrain.generateProactiveEventMessage(store, "challenge_failed", appName)
+                            postProactiveCoachMessage(appCtx, store, txt, notify = true)
+                        }
                         return@launch
                     }
                 }
@@ -371,16 +466,153 @@ object CoachEventEngine {
         } catch (_: Throwable) {
             true
         }
+
+        // 4b. Fire Scheduled Self-Check-Ins ("Je reviens vérifier dans 30 min") EVEN IF screen just woke!
+        val duePings = store.db.popDueScheduledPings(now)
+        for (ping in duePings) {
+            store.pendingCheckinQuestion = ping.promptText
+            store.pendingCheckinDeadlineMs = now + 15 * 60_000L
+            CoachControlExecutor.vibratePattern(context, "strict_double")
+            postProactiveCoachMessage(
+                context = context,
+                store = store,
+                body = ping.promptText,
+                notify = true,
+                actionsJson = JSONArray().put("📋 Vérification prévue").toString()
+            )
+        }
+
+        // 4c. Ignored Mandatory Check-In Enforcement!
+        if (store.pendingCheckinQuestion.isNotEmpty() && store.pendingCheckinDeadlineMs > 0L && now > store.pendingCheckinDeadlineMs) {
+            store.clearPendingCheckin()
+            store.adjustMood(+14, "Pointage ignoré")
+            store.adjustTrust(-8)
+            val fine = 15
+            store.debit(fine, "fine", "Pointage ignoré", "Aucune réponse dans le délai imparti.", allowZeroFloor = true)
+            store.spendingFreezeUntilMs = maxOf(store.spendingFreezeUntilMs, now + 25 * 60_000L)
+            postProactiveCoachMessage(
+                context = context,
+                store = store,
+                body = "Tu m’ignores quand je te demande un point ? Très bien : -$fine ${store.currencyLabel} et tes achats sont gelés 25 minutes. Quand je t’écris, tu réponds.",
+                notify = true,
+                actionsJson = JSONArray()
+                    .put("⚡ -$fine ${store.currencyLabel} (pointage ignoré)")
+                    .put("❄ Achats gelés 25 min")
+                    .toString()
+            )
+        }
+
         if (!interactive) return
+
+        val telemetry = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
+
+        // 4d. Real-Time Continuous Foreground Session Patrol (catches doomscrolling on ANY distraction app!)
+        val sessLim = store.continuousSessionLimitMin
+        val fgPkg = telemetry.currentFgPkg
+        val isDistractingFg = !fgPkg.isNullOrEmpty() && (
+            fgPkg in store.getManagedDistractionPackages() ||
+                ScreenTimeHelper.getAppCategoryForPackage(context, fgPkg) in setOf("social", "video", "games", "shopping")
+            )
+        if (sessLim > 0 && isDistractingFg && telemetry.currentSessionMinutes >= sessLim &&
+            (now - store.lastSessionAlertAtMs) > 35 * 60_000L
+        ) {
+            store.lastSessionAlertAtMs = now
+            store.adjustMood(+8, "${telemetry.currentSessionMinutes} min d’affilée sur ${telemetry.currentFgName}")
+            val badges = JSONArray().put("⏱ ${telemetry.currentSessionMinutes} min d’affilée")
+            if (store.getMoodState() == CoachStore.MOOD_INFLEXIBLE || store.getMoodState() == CoachStore.MOOD_SEVERITE) {
+                val muteAct = JSONArray().put(JSONObject().put("tool", "manage_device_discipline").put("op", "mute_media"))
+                CoachControlExecutor.executeActionList(context, muteAct, store)
+                badges.put("🔇 Son média coupé")
+                if (store.photoBankAutoEnabled && store.photoBankFolderPath.isNotEmpty() &&
+                    (now - store.lastPhotoOrderAtMs) > 50 * 60_000L
+                ) {
+                    val order = CoachOfflineBrain.pickPhotoOrderDirective(store)
+                    val res = CoachControlExecutor.triggerPhotoBankOrderNow(
+                        context = context,
+                        orderText = order,
+                        durationSec = store.pickRandomOrderDurationSec(),
+                        rewardCredits = 35,
+                        requireAck = false,
+                        store = store,
+                        postFollowUpChat = false
+                    )
+                    if (res.badge.isNotEmpty()) badges.put(res.badge)
+                }
+            }
+            val msg = "Ça fait ${telemetry.currentSessionMinutes} minutes d’affilée que tu es scotché sur ${telemetry.currentFgName}. Décroche maintenant avant que je coupe l’accès."
+            postProactiveCoachMessage(context, store, msg, notify = true, actionsJson = badges.toString())
+        }
+
+        // 4e. Real-Time 7-Day Rolling Average Overshoot / Reciprocity Patrol!
+        if (telemetry.avg7DayMinutes >= 20 && telemetry.todayTotalMinutes >= 40 &&
+            (now - store.lastAvgAlertAtMs) > 3L * 3600_000L && hour in 10..22
+        ) {
+            if (telemetry.deltaVsAvgPct >= 25) {
+                store.lastAvgAlertAtMs = now
+                store.adjustMood(+11, "+${telemetry.deltaVsAvgPct}% au-dessus de ta moyenne 7j")
+                store.adjustTrust(-4)
+                val badges = JSONArray().put("📊 +${telemetry.deltaVsAvgPct}% vs moy. 7j")
+                val msg = "Je regarde ton rythme : ${CoachControlExecutor.formatMin(telemetry.todayTotalMinutes)} d’écran aujourd’hui, c’est +${telemetry.deltaVsAvgPct} % au-dessus de ta moyenne des 7 derniers jours. Je resserre la vis."
+                postProactiveCoachMessage(context, store, msg, notify = true, actionsJson = badges.toString())
+            } else if (hour in 19..21 && telemetry.deltaVsAvgPct <= -20 && store.trustScore >= 62 &&
+                (now - store.lastSpontaneousRewardAtMs) > 18L * 3600_000L
+            ) {
+                store.lastAvgAlertAtMs = now
+                store.adjustMood(-8, "Nettement sous ta moyenne 7j (${telemetry.deltaVsAvgPct}%)")
+                store.adjustTrust(+6)
+                val rewAct = JSONArray().put(JSONObject().put("tool", "manage_device_discipline").put("op", "grant_mystery_reward"))
+                val res = CoachControlExecutor.executeActionList(context, rewAct, store)
+                val b = JSONArray().apply {
+                    put("📊 ${telemetry.deltaVsAvgPct}% vs moy. 7j")
+                    res.firstOrNull()?.badge?.takeIf { it.isNotEmpty() }?.let { put(it) }
+                }
+                val msg = "Tu es à ${telemetry.deltaVsAvgPct} % sous ta moyenne de la semaine aujourd’hui. Quand tu es carré comme ça, je sais récompenser : je te glisse une surprise sur ton compte."
+                postProactiveCoachMessage(context, store, msg, notify = true, actionsJson = b.toString())
+            }
+        }
+
+        // 4f. Spontaneous Human Check-Ins (frequency scales with proactivityLevel 1..3!)
+        val minCheckinGapMs = when (store.proactivityLevel) {
+            3 -> 2L * 3600_000L
+            2 -> 4L * 3600_000L
+            else -> 7L * 3600_000L
+        }
+        if (hour in 9..21 && !store.hasPendingCheckin(now) &&
+            (now - store.lastSpontaneousCheckinAtMs) > minCheckinGapMs &&
+            (now - store.lastProactiveMsgAtMs) > 45 * 60_000L
+        ) {
+            val chance = when (store.proactivityLevel) {
+                3 -> 16
+                2 -> 9
+                else -> 4
+            }
+            if (Random.nextInt(100) < chance) {
+                store.lastSpontaneousCheckinAtMs = now
+                val prompts = listOf(
+                    "Point rapide : tu es en train de faire quoi de concret là ? Réponds-moi dans les 12 minutes.",
+                    "Contrôle surprise. Dis-moi honnêtement : tu avances sur ce qui compte ou tu traînes ?",
+                    "Je passe vérifier où tu en es. Quelle est ta seule priorité de l’heure qui vient ?",
+                    "Tu es à ${CoachControlExecutor.formatMin(telemetry.todayTotalMinutes)} d’écran et ${telemetry.pickupsToday} déverrouillages. Fais-moi un point franc en une phrase."
+                )
+                val q = prompts[Random.nextInt(prompts.size)]
+                store.pendingCheckinQuestion = q
+                store.pendingCheckinDeadlineMs = now + 12 * 60_000L
+                CoachControlExecutor.vibratePattern(context, "strict_double")
+                postProactiveCoachMessage(
+                    context = context,
+                    store = store,
+                    body = q,
+                    notify = true,
+                    actionsJson = JSONArray().put("📋 Pointage demandé (12 min)").toString()
+                )
+            }
+        }
 
         // 5. Late-night distraction patrol (after 23:15 if user sits on a distraction app)
         if ((hour >= 23 || hour < 5) && (now - lastLateNightAlertMs) > 40 * 60_000L) {
-            val fg = ScreenTimeHelper.detectCurrentForegroundPackage(context)
-            if (!fg.isNullOrEmpty() && (fg in store.getManagedDistractionPackages() ||
-                    ScreenTimeHelper.getAppCategoryForPackage(context, fg) in setOf("social", "video", "games"))
-            ) {
+            if (!fgPkg.isNullOrEmpty() && isDistractingFg) {
                 lastLateNightAlertMs = now
-                val label = ScreenTimeHelper.resolveAppName(context.packageManager, fg)
+                val label = ScreenTimeHelper.resolveAppName(context.packageManager, fgPkg)
                 store.adjustMood(+12, "Usage nocturne sur $label")
                 val txt = CoachOfflineBrain.generateProactiveEventMessage(store, "late_night_usage", label)
                 postProactiveCoachMessage(context, store, txt, notify = true)
@@ -605,6 +837,28 @@ object CoachEventEngine {
             memArr.put(mem.fact)
         }
 
+        val rulesArr = JSONArray()
+        for (r in store.db.queryRules(10)) {
+            rulesArr.put(JSONObject().apply {
+                put("id", r.id)
+                put("timestamp", r.timestamp)
+                put("text", r.text)
+                put("violations", r.violations)
+            })
+        }
+
+        val pingsArr = JSONArray()
+        for (p in store.db.queryUpcomingPings(now)) {
+            pingsArr.put(JSONObject().apply {
+                put("id", p.id)
+                put("triggerAt", p.triggerAt)
+                put("promptText", p.promptText)
+                put("kind", p.kind)
+            })
+        }
+
+        val liveTel = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
+
         return JSONObject().apply {
             put("coachEnabled", store.coachEnabled)
             put("coachName", store.coachName)
@@ -617,6 +871,21 @@ object CoachEventEngine {
             put("moodState", store.getMoodState())
             put("moodLabel", store.getMoodLabelFr())
             put("moodReason", store.moodReason)
+            put("trustScore", store.trustScore)
+            put("trustLabel", store.getTrustLabelFr())
+            put("proactivityLevel", store.proactivityLevel)
+            put("manipulationCountToday", store.getManipulationCountToday())
+            put("todayTotalMinutes", liveTel.todayTotalMinutes)
+            put("avg7DayMinutes", liveTel.avg7DayMinutes)
+            put("deltaVsAvgPct", liveTel.deltaVsAvgPct)
+            put("pickupsToday", liveTel.pickupsToday)
+            put("dailyPickupLimit", store.dailyPickupLimit)
+            put("continuousSessionLimitMin", store.continuousSessionLimitMin)
+            put("reelsSwipesToday", liveTel.reelsSwipesToday)
+            put("pendingCheckinQuestion", store.pendingCheckinQuestion.takeIf { store.hasPendingCheckin(now) } ?: "")
+            put("pendingCheckinDeadlineMs", if (store.hasPendingCheckin(now)) store.pendingCheckinDeadlineMs else 0L)
+            put("rules", rulesArr)
+            put("upcomingPings", pingsArr)
             put("commitmentDays", store.commitmentDays)
             put("commitmentStartMs", store.commitmentStartMs)
             put("commitmentEndMs", store.commitmentEndMs)

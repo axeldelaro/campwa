@@ -1484,6 +1484,9 @@ class SentinelNativePlugin : Plugin() {
                 val photoBankAuto = call.getBoolean("photoBankAutoEnabled", true) ?: true
                 val photoBankMinSec = (call.getInt("photoBankMinSec") ?: 15).coerceIn(10, 180)
                 val photoBankMaxSec = (call.getInt("photoBankMaxSec") ?: 90).coerceIn(photoBankMinSec, 180)
+                val proactivityLevel = (call.getInt("proactivityLevel") ?: 3).coerceIn(1, 3)
+                val enableDefaultNightCurfew = call.getBoolean("enableDefaultNightCurfew", true) ?: true
+                val enableReelsGuard = call.getBoolean("enableReelsGuard", true) ?: true
 
                 val managedPkgs = ArrayList<String>()
                 call.getArray("managedPackages")?.let { arr ->
@@ -1564,6 +1567,34 @@ class SentinelNativePlugin : Plugin() {
                         SentinelDnsVpnService.ensureRunningIfEnabled(context)
                     }
                 }
+
+                store.proactivityLevel = proactivityLevel
+                if (enableDefaultNightCurfew) {
+                    prefs.curfewEnabled = true
+                    prefs.curfewStartMin = 23 * 60 + 30
+                    prefs.curfewEndMin = 7 * 60
+                    prefs.curfewDaysMask = 127
+                }
+                if (enableReelsGuard) {
+                    prefs.reelsSwipeLimit = 10
+                    prefs.reelsCooldownMin = 20
+                }
+                store.db.upsertRule(
+                    com.sentinelcam.app.coach.CoachRuleItem(
+                        id = "rule-init-1",
+                        timestamp = now,
+                        text = "Répondre aux pointages dans le délai imparti",
+                        violations = 0
+                    )
+                )
+                store.db.upsertRule(
+                    com.sentinelcam.app.coach.CoachRuleItem(
+                        id = "rule-init-2",
+                        timestamp = now,
+                        text = "Rester sous sa moyenne 7 jours de temps d’écran",
+                        violations = 0
+                    )
+                )
 
                 // Start background service & real-time Coach engine
                 CameraForegroundService.startFromUi(context)
@@ -1790,6 +1821,22 @@ class SentinelNativePlugin : Plugin() {
                 resolveCoachState(call)
             } catch (t: Throwable) {
                 call.reject(t.message ?: "Impossible d’enregistrer la banque de photos.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateCoachProactivity(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                call.getInt("proactivityLevel")?.let { store.proactivityLevel = it.coerceIn(1, 3) }
+                call.getInt("dailyPickupLimit")?.let { store.dailyPickupLimit = it.coerceIn(0, 200) }
+                call.getInt("continuousSessionLimitMin")?.let { store.continuousSessionLimitMin = it.coerceIn(0, 120) }
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Mise à jour impossible.")
             }
         }.start()
     }

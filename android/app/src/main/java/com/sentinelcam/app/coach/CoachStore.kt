@@ -249,14 +249,135 @@ class CoachStore(context: Context) {
 
     fun getMoodPriceMultiplier(): Double {
         val base = when (getMoodState()) {
-            MOOD_SATISFAITE -> 0.90
+            MOOD_SATISFAITE -> 0.85
             MOOD_VIGILANTE -> 1.05
             MOOD_SEVERITE -> 1.38
             else -> 1.85
         }
+        // Reciprocity adjustment: high trust softens tariffs, manipulation heat spikes them!
+        val trustFactor = when {
+            trustScore >= 80 -> 0.88
+            trustScore >= 65 -> 0.95
+            trustScore <= 25 -> 1.25
+            trustScore <= 40 -> 1.12
+            else -> 1.0
+        }
+        val manipFactor = 1.0 + (getManipulationCountToday().coerceAtMost(5) * 0.12)
         val extraBoost = if (priceBoostUntilMs > System.currentTimeMillis()) priceBoostMultiplier else 1.0
-        return (base * extraBoost).coerceIn(0.75, 2.80)
+        return (base * trustFactor * manipFactor * extraBoost).coerceIn(0.70, 3.00)
     }
+
+    /* ==================== V38 ADAPTIVE TRUST, PROACTIVITY, MANIPULATION RADAR & CHECK-INS ==================== */
+
+    /** 0..100: Reciprocity / Trust score. Climbs with respect, punctuality & kept goals; drops with manipulation/excuses/slips. */
+    var trustScore: Int
+        get() = prefs.getInt(K_TRUST_SCORE, 58).coerceIn(0, 100)
+        set(value) { prefs.edit().putInt(K_TRUST_SCORE, value.coerceIn(0, 100)).commit() }
+
+    fun adjustTrust(delta: Int): Int {
+        synchronized(LOCK) {
+            val next = (trustScore + delta).coerceIn(0, 100)
+            trustScore = next
+            return next
+        }
+    }
+
+    fun getTrustLabelFr(score: Int = trustScore): String = when {
+        score >= 80 -> "Complice · Haute confiance"
+        score >= 60 -> "Équilibrée · Bonne tenue"
+        score >= 38 -> "Méfiante · Sous surveillance"
+        else -> "Rupture · Tolérance zéro"
+    }
+
+    /** 1 = Normale, 2 = Très proactive, 3 = Omniprésente (default 3) */
+    var proactivityLevel: Int
+        get() = prefs.getInt(K_PROACTIVITY, 3).coerceIn(1, 3)
+        set(value) { prefs.edit().putInt(K_PROACTIVITY, value.coerceIn(1, 3)).commit() }
+
+    /** Daily screen-unlock / phone pickup counter & proactive limit */
+    fun getPickupsToday(): Int {
+        val today = todayDateKey()
+        if (prefs.getString(K_PICKUPS_DAY, "") != today) return 0
+        return prefs.getInt(K_PICKUPS_TODAY, 0).coerceAtLeast(0)
+    }
+
+    fun incrementPickupsToday(): Int {
+        val today = todayDateKey()
+        val prev = if (prefs.getString(K_PICKUPS_DAY, "") == today) prefs.getInt(K_PICKUPS_TODAY, 0) else 0
+        val next = prev + 1
+        prefs.edit().putString(K_PICKUPS_DAY, today).putInt(K_PICKUPS_TODAY, next).commit()
+        return next
+    }
+
+    var dailyPickupLimit: Int
+        get() = prefs.getInt(K_PICKUP_LIMIT, 55).coerceIn(0, 200)
+        set(value) { prefs.edit().putInt(K_PICKUP_LIMIT, value.coerceIn(0, 200)).commit() }
+
+    /** Continuous uninterrupted session limit on a distracting app before live proactive intervention (minutes, 0 = off) */
+    var continuousSessionLimitMin: Int
+        get() = prefs.getInt(K_SESSION_LIMIT_MIN, 20).coerceIn(0, 120)
+        set(value) { prefs.edit().putInt(K_SESSION_LIMIT_MIN, value.coerceIn(0, 120)).commit() }
+
+    /** Daily manipulation / excuse / flattery detection counter */
+    fun getManipulationCountToday(): Int {
+        val today = todayDateKey()
+        if (prefs.getString(K_MANIP_DAY, "") != today) return 0
+        return prefs.getInt(K_MANIP_TODAY, 0).coerceAtLeast(0)
+    }
+
+    fun incrementManipulationToday(): Int {
+        val today = todayDateKey()
+        val prev = if (prefs.getString(K_MANIP_DAY, "") == today) prefs.getInt(K_MANIP_TODAY, 0) else 0
+        val next = prev + 1
+        prefs.edit().putString(K_MANIP_DAY, today).putInt(K_MANIP_TODAY, next).commit()
+        return next
+    }
+
+    /** Active mandatory check-in awaiting user reply */
+    var pendingCheckinQuestion: String
+        get() = prefs.getString(K_CHECKIN_Q, "") ?: ""
+        set(value) { prefs.edit().putString(K_CHECKIN_Q, value.trim().take(200)).commit() }
+
+    var pendingCheckinDeadlineMs: Long
+        get() = prefs.getLong(K_CHECKIN_DEADLINE, 0L)
+        set(value) { prefs.edit().putLong(K_CHECKIN_DEADLINE, value).commit() }
+
+    fun hasPendingCheckin(nowMs: Long = System.currentTimeMillis()): Boolean =
+        pendingCheckinQuestion.isNotEmpty() && pendingCheckinDeadlineMs > 0L && nowMs < pendingCheckinDeadlineMs + 3600_000L
+
+    fun clearPendingCheckin() {
+        prefs.edit().putString(K_CHECKIN_Q, "").putLong(K_CHECKIN_DEADLINE, 0L).commit()
+    }
+
+    /** Active Quitte ou Double wager state */
+    var activeWagerChallengeId: String
+        get() = prefs.getString(K_WAGER_ID, "") ?: ""
+        set(value) { prefs.edit().putString(K_WAGER_ID, value).commit() }
+
+    var activeWagerStake: Int
+        get() = prefs.getInt(K_WAGER_STAKE, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_WAGER_STAKE, value.coerceAtLeast(0)).commit() }
+
+    /** Proactive patrol timestamps (prevents spam while keeping her genuinely alive) */
+    var lastAvgAlertAtMs: Long
+        get() = prefs.getLong(K_LAST_AVG_ALERT, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_AVG_ALERT, value).commit() }
+
+    var lastSessionAlertAtMs: Long
+        get() = prefs.getLong(K_LAST_SESSION_ALERT, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_SESSION_ALERT, value).commit() }
+
+    var lastPickupAlertAtMs: Long
+        get() = prefs.getLong(K_LAST_PICKUP_ALERT, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_PICKUP_ALERT, value).commit() }
+
+    var lastSpontaneousCheckinAtMs: Long
+        get() = prefs.getLong(K_LAST_CHECKIN_SENT, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_CHECKIN_SENT, value).commit() }
+
+    var lastSpontaneousRewardAtMs: Long
+        get() = prefs.getLong(K_LAST_REWARD_SENT, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_REWARD_SENT, value).commit() }
 
     var priceBoostMultiplier: Double
         get() = prefs.getFloat(K_PRICE_BOOST_MULT, 1.0f).toDouble().coerceIn(1.0, 2.5)
@@ -776,6 +897,13 @@ class CoachStore(context: Context) {
         this.moodScore = defaultMoodForStrictness(baseStrictness)
         this.moodReason = "Début de ta période de ${commitmentDays} jours"
         this.moodUpdatedAtMs = now
+        this.trustScore = 58
+        this.proactivityLevel = 3
+        this.dailyPickupLimit = 55
+        this.continuousSessionLimitMin = 20
+        this.clearPendingCheckin()
+        this.activeWagerChallengeId = ""
+        this.activeWagerStake = 0
         this.consecutivePushbacks = 0
         setManagedDistractionPackages(managedPackages)
         if (!geminiKey.isNullOrBlank()) this.geminiApiKey = geminiKey
@@ -887,6 +1015,23 @@ class CoachStore(context: Context) {
         private const val K_PHOTO_BANK_MAX_SEC = "photo_bank_max_sec"
         private const val K_LAST_PHOTO_ORDER_MS = "last_photo_order_ms"
         private const val K_RECENT_PHOTO_PATHS = "recent_photo_bank_paths"
+        private const val K_TRUST_SCORE = "trust_score"
+        private const val K_PROACTIVITY = "proactivity_level"
+        private const val K_PICKUPS_DAY = "pickups_day"
+        private const val K_PICKUPS_TODAY = "pickups_today"
+        private const val K_PICKUP_LIMIT = "daily_pickup_limit"
+        private const val K_SESSION_LIMIT_MIN = "continuous_session_limit_min"
+        private const val K_MANIP_DAY = "manip_day"
+        private const val K_MANIP_TODAY = "manip_today"
+        private const val K_CHECKIN_Q = "pending_checkin_q"
+        private const val K_CHECKIN_DEADLINE = "pending_checkin_deadline"
+        private const val K_WAGER_ID = "active_wager_id"
+        private const val K_WAGER_STAKE = "active_wager_stake"
+        private const val K_LAST_AVG_ALERT = "last_avg_alert_ms"
+        private const val K_LAST_SESSION_ALERT = "last_session_alert_ms"
+        private const val K_LAST_PICKUP_ALERT = "last_pickup_alert_ms"
+        private const val K_LAST_CHECKIN_SENT = "last_checkin_sent_ms"
+        private const val K_LAST_REWARD_SENT = "last_reward_sent_ms"
 
         fun defaultMoodForStrictness(strictness: Int): Int = when (strictness) {
             1 -> 18

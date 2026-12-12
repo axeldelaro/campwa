@@ -29,10 +29,17 @@ interface CoachSetupWizardProps {
   onOpenLegacyWebMode: () => void;
 }
 
-const POPULAR_DISTRACTION_TOKENS = [
-  'tiktok', 'musically', 'instagram', 'youtube', 'snapchat', 'twitter',
-  'facebook', 'reddit', 'twitch', 'netflix', 'discord', 'roblox', 'brawl', 'clash',
+const ESSENTIAL_SAFE_TOKENS = [
+  'dialer', 'phone', 'contacts', 'messaging', 'mms', 'clock', 'alarm', 'calculator',
+  'calendar', 'maps', 'waze', 'camera', 'gallery', 'photos', 'files', 'documentsui',
+  'settings', 'vending', 'banking', 'banque', 'bourso', 'revolut', 'paypal', 'lydia',
+  'sncf', 'ratp', 'uber', 'doctolib', 'ameli', 'impots', 'authenticator', 'bitwarden',
 ];
+
+function isSafeEssentialApp(pkg: string, name: string): boolean {
+  const low = `${pkg} ${name}`.toLowerCase();
+  return ESSENTIAL_SAFE_TOKENS.some((t) => low.includes(t));
+}
 
 const STRICTNESS_LEVELS = [
   {
@@ -102,9 +109,12 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
   const [emergencyPin, setEmergencyPin] = useState('');
   const [installedApps, setInstalledApps] = useState<Array<{ packageName: string; appName: string }>>([]);
   const [selectedPackages, setSelectedPackages] = useState<string[]>([]);
-  const [selectedCategories, setSelectedCategories] = useState<string[]>(['social']);
-  const [selectedDns, setSelectedDns] = useState<string[]>(['social', 'adult']);
+  const [selectedCategories, setSelectedCategories] = useState<string[]>(['social', 'video', 'games', 'shopping']);
+  const [selectedDns, setSelectedDns] = useState<string[]>(['social', 'streaming', 'gaming', 'adult', 'gambling_crypto']);
   const [quarantineNewApps, setQuarantineNewApps] = useState(true);
+  const [proactivityLevel, setProactivityLevel] = useState(3);
+  const [enableDefaultNightCurfew, setEnableDefaultNightCurfew] = useState(true);
+  const [enableReelsGuard, setEnableReelsGuard] = useState(true);
   const [appSearch, setAppSearch] = useState('');
   const [photoBankPath, setPhotoBankPath] = useState('');
   const [photoBankAuto, setPhotoBankAuto] = useState(true);
@@ -130,15 +140,11 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
       .then((res) => {
         if (!active || !res?.apps) return;
         setInstalledApps(res.apps);
+        // Total Control by Default: select ALL non-essential user apps right away (user can uncheck any if needed)
         const autoSelected = res.apps
-          .filter((a) => {
-            const low = `${a.packageName} ${a.appName}`.toLowerCase();
-            return POPULAR_DISTRACTION_TOKENS.some((tok) => low.includes(tok));
-          })
+          .filter((a) => !isSafeEssentialApp(a.packageName, a.appName))
           .map((a) => a.packageName);
-        if (autoSelected.length > 0) {
-          setSelectedPackages(autoSelected);
-        }
+        setSelectedPackages(autoSelected);
       })
       .catch(() => {});
     return () => {
@@ -236,6 +242,9 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
         photoBankAutoEnabled: photoBankAuto,
         photoBankMinSec,
         photoBankMaxSec,
+        proactivityLevel,
+        enableDefaultNightCurfew,
+        enableReelsGuard,
       });
       onActivated(state);
     } catch (err) {
@@ -413,6 +422,37 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
               })}
             </div>
           </div>
+          <div className="sc-card p-4 space-y-2.5">
+            <span className="text-xs font-semibold text-slate-900 dark:text-white">
+              Proactivité en temps réel
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { level: 1, label: 'Normale', desc: 'Matin/soir + alertes' },
+                { level: 2, label: 'Très proactive', desc: 'Suivi moy. 7j + points' },
+                { level: 3, label: 'Omniprésente', desc: 'Pointages & audits live' },
+              ].map((p) => {
+                const active = proactivityLevel === p.level;
+                return (
+                  <button
+                    key={p.level}
+                    type="button"
+                    onClick={() => setProactivityLevel(p.level)}
+                    className={`rounded-xl border px-2 py-2 text-center transition ${
+                      active
+                        ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-200'
+                    }`}
+                  >
+                    <p className="text-xs font-bold">{p.label}</p>
+                    <p className={`mt-0.5 text-[10px] ${active ? 'opacity-85' : 'text-slate-500 dark:text-slate-400'}`}>
+                      {p.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
@@ -501,21 +541,65 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
           </div>
 
           <div className="sc-card p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Lock className="h-4 w-4 text-slate-700 dark:text-slate-200" />
                 <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Applis sous son contrôle ({selectedPackages.length})
+                  Contrôle par défaut ({selectedPackages.length}/{installedApps.length})
                 </span>
               </div>
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedPackages(
+                      installedApps
+                        .filter((a) => !isSafeEssentialApp(a.packageName, a.appName))
+                        .map((a) => a.packageName)
+                    )
+                  }
+                  className="font-bold text-blue-600 dark:text-blue-400"
+                >
+                  Tout sauf essentiels
+                </button>
+                <span className="text-slate-300">·</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPackages([])}
+                  className="font-semibold text-slate-500"
+                >
+                  Vider
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+              <label className="inline-flex items-center gap-1.5">
                 <input
                   type="checkbox"
                   checked={quarantineNewApps}
                   onChange={(e) => setQuarantineNewApps(e.target.checked)}
                   className="rounded"
                 />
-                Bloquer nouvelles applis
+                Quarantaine nouvelles applis
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={enableDefaultNightCurfew}
+                  onChange={(e) => setEnableDefaultNightCurfew(e.target.checked)}
+                  className="rounded"
+                />
+                Mode Nuit 23h30–07h
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={enableReelsGuard}
+                  onChange={(e) => setEnableReelsGuard(e.target.checked)}
+                  className="rounded"
+                />
+                Anti-scroll Reels/TikTok
               </label>
             </div>
 

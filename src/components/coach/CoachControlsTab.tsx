@@ -1,11 +1,15 @@
 import React from 'react';
 import {
+  Activity,
+  AlarmClock,
   Clock,
   Globe,
   Lock,
   MessageSquare,
   Moon,
+  ScrollText,
   Shield,
+  Smartphone,
   Timer,
   Unlock,
 } from 'lucide-react';
@@ -47,6 +51,103 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
           Contrôle de {state.coachName}
         </h1>
       </div>
+
+      {/* Live 7-Day Average & Proactive Telemetry KPIs */}
+      <div className="grid grid-cols-3 gap-2">
+        <div className="sc-card p-3">
+          <div className="flex items-center gap-1 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+            <Activity className="h-3 w-3 text-blue-600" />
+            <span>Aujourd’hui</span>
+          </div>
+          <p className="mt-1 text-base font-extrabold sc-tabular text-slate-900 dark:text-white">
+            {state.todayTotalMinutes >= 60
+              ? `${Math.floor(state.todayTotalMinutes / 60)}h${(state.todayTotalMinutes % 60).toString().padStart(2, '0')}`
+              : `${state.todayTotalMinutes}m`}
+          </p>
+          <p
+            className={`mt-0.5 text-[10px] font-bold sc-tabular ${
+              state.deltaVsAvgPct >= 20
+                ? 'text-rose-600 dark:text-rose-400'
+                : state.deltaVsAvgPct <= -10
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-400'
+            }`}
+          >
+            {state.avg7DayMinutes > 0
+              ? `${state.deltaVsAvgPct >= 0 ? '+' : ''}${state.deltaVsAvgPct}% vs 7j`
+              : 'Suivi actif'}
+          </p>
+        </div>
+
+        <div className="sc-card p-3">
+          <div className="flex items-center gap-1 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+            <Timer className="h-3 w-3 text-indigo-500" />
+            <span>Moy. 7 jours</span>
+          </div>
+          <p className="mt-1 text-base font-extrabold sc-tabular text-slate-900 dark:text-white">
+            {state.avg7DayMinutes >= 60
+              ? `${Math.floor(state.avg7DayMinutes / 60)}h${(state.avg7DayMinutes % 60).toString().padStart(2, '0')}`
+              : `${state.avg7DayMinutes}m`}
+          </p>
+          <p className="mt-0.5 text-[10px] text-slate-400">
+            Max {state.continuousSessionLimitMin}m / session
+          </p>
+        </div>
+
+        <div className="sc-card p-3">
+          <div className="flex items-center gap-1 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+            <Smartphone className="h-3 w-3 text-amber-500" />
+            <span>Ouvertures</span>
+          </div>
+          <p className="mt-1 text-base font-extrabold sc-tabular text-slate-900 dark:text-white">
+            {state.pickupsToday}
+            {state.dailyPickupLimit > 0 && (
+              <span className="text-xs font-medium text-slate-400">/{state.dailyPickupLimit}</span>
+            )}
+          </p>
+          <p className="mt-0.5 text-[10px] text-slate-400">
+            {state.reelsSwipesToday} vidéos courtes
+          </p>
+        </div>
+      </div>
+
+      {/* Imposed House Rules & Scheduled Check-ins */}
+      {((state.rules && state.rules.length > 0) || (state.upcomingPings && state.upcomingPings.length > 0)) && (
+        <div className="sc-card p-4 space-y-2.5">
+          {state.rules && state.rules.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                <ScrollText className="h-4 w-4 text-rose-500" />
+                <span>Règles imposées par {state.coachName}</span>
+              </div>
+              <ul className="space-y-1">
+                {state.rules.map((r) => (
+                  <li
+                    key={r.id}
+                    className="rounded-xl bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 dark:bg-white/[0.04] dark:text-slate-200"
+                  >
+                    • {r.text}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {state.upcomingPings && state.upcomingPings.length > 0 && (
+            <div className="border-t border-slate-100 pt-2.5 dark:border-white/[0.06]">
+              <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                <AlarmClock className="h-3.5 w-3.5" />
+                <span>Prochaine vérification programmée</span>
+              </div>
+              {state.upcomingPings.slice(0, 2).map((p) => (
+                <p key={p.id} className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Dans {Math.max(1, Math.ceil((p.triggerAt - now) / 60_000))} min — {p.promptText}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Active Paid Passes */}
       {state.activePasses.length > 0 && (
