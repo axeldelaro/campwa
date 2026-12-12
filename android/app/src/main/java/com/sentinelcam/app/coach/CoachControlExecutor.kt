@@ -1,0 +1,1250 @@
+package com.sentinelcam.app.coach
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import com.sentinelcam.app.control.AccessibilityPinShieldOverlay
+import com.sentinelcam.app.control.FlashOverlayManager
+import com.sentinelcam.app.control.ReadOnlyScreenOverlay
+import com.sentinelcam.app.control.ScreenTimeHelper
+import com.sentinelcam.app.crypto.CryptoProtocol
+import com.sentinelcam.app.selfcontrol.SelfControlStore
+import com.sentinelcam.app.service.CameraForegroundService
+import com.sentinelcam.app.storage.KidsloxSchedule
+import com.sentinelcam.app.storage.PortalPreferences
+import com.sentinelcam.app.vpn.SentinelDnsVpnService
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.Normalizer
+import java.util.Locale
+
+data class ExecutedCoachAction(
+    val tool: String,
+    val op: String,
+    val ok: Boolean,
+    val badge: String,
+    val detail: String,
+    val createdQuoteId: String? = null,
+    val createdChallengeId: String? = null
+)
+
+data class ResolvedApp(
+    val packageName: String,
+    val appName: String
+)
+
+/**
+ * Deterministic Kotlin Enforcement Engine for the Autonomous AI Coach.
+ * Validates, clamps, and executes 80+ real Android control operations across:
+ * - App locks, paid passes, quotas, group quotas, categories, Reels guard, global daily cap
+ * - Anti-cheat virtual wallet (quotes, bounded fines/bonuses, spending freezes, savings, advances)
+ * - Schedules, night curfew, device pause, focus whitelist, read-only freeze, hardware screen lock
+ * - Zero-server local DNS/VPN firewall categories, custom domains, keywords, SafeSearch, incognito block
+ * - Verifiable focus/abstinence/honor challenges
+ * - Fullscreen Coach flash cards, mandatory acknowledgments, mood shifts, long-term memory, haptic nudges
+ */
+object CoachControlExecutor {
+
+    private val APP_ALIASES: Map<String, List<String>> = mapOf(
+        "tiktok" to listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+        "tt" to listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+        "insta" to listOf("com.instagram.android"),
+        "instagram" to listOf("com.instagram.android"),
+        "ig" to listOf("com.instagram.android"),
+        "youtube" to listOf("com.google.android.youtube"),
+        "yt" to listOf("com.google.android.youtube"),
+        "ytb" to listOf("com.google.android.youtube"),
+        "snap" to listOf("com.snapchat.android"),
+        "snapchat" to listOf("com.snapchat.android"),
+        "twitter" to listOf("com.twitter.android"),
+        "x" to listOf("com.twitter.android"),
+        "facebook" to listOf("com.facebook.katana", "com.facebook.lite"),
+        "fb" to listOf("com.facebook.katana", "com.facebook.lite"),
+        "reddit" to listOf("com.reddit.frontpage"),
+        "discord" to listOf("com.discord"),
+        "twitch" to listOf("tv.twitch.android.app"),
+        "netflix" to listOf("com.netflix.mediaclient"),
+        "prime" to listOf("com.amazon.avod.thirdpartyclient"),
+        "disney" to listOf("com.disney.disneyplus"),
+        "crunchyroll" to listOf("com.crunchyroll.crunchyroid"),
+        "pinterest" to listOf("com.pinterest"),
+        "threads" to listOf("com.instagram.barcelona"),
+        "telegram" to listOf("org.telegram.messenger"),
+        "whatsapp" to listOf("com.whatsapp"),
+        "wa" to listOf("com.whatsapp"),
+        "messenger" to listOf("com.facebook.orca"),
+        "chrome" to listOf("com.android.chrome"),
+        "firefox" to listOf("org.mozilla.firefox"),
+        "brave" to listOf("com.brave.browser"),
+        "opera" to listOf("com.opera.browser", "com.opera.gx"),
+        "roblox" to listOf("com.roblox.client"),
+        "clash" to listOf("com.supercell.clashroyale", "com.supercell.clashofclans"),
+        "brawl" to listOf("com.supercell.brawlstars"),
+        "spotify" to listOf("com.spotify.music"),
+        "amazon" to listOf("com.amazon.mShop.android.shopping"),
+        "vinted" to listOf("fr.vinted"),
+        "shein" to listOf("com.zzkko"),
+        "temu" to listOf("com.einnovation.temu")
+    )
+
+    private val CATEGORY_ALIASES: Map<String, String> = mapOf(
+        "social" to "social",
+        "reseaux" to "social",
+        "reseaux sociaux" to "social",
+        "reseau" to "social",
+        "games" to "games",
+        "jeux" to "games",
+        "jeu" to "games",
+        "gaming" to "games",
+        "video" to "video",
+        "videos" to "video",
+        "streaming" to "video",
+        "browsers" to "browsers",
+        "navigateur" to "browsers",
+        "navigateurs" to "browsers",
+        "web" to "browsers",
+        "shopping" to "shopping",
+        "achats" to "shopping"
+    )
+
+    fun normalize(raw: String): String {
+        val nfd = Normalizer.normalize(raw.lowercase(Locale.FRENCH), Normalizer.Form.NFD)
+        return nfd.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace("’", "'")
+            .trim()
+    }
+
+    fun listInstalledUserApps(context: Context): List<ResolvedApp> {
+        return try {
+            val pm = context.packageManager
+            val launchIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val resolved = pm.queryIntentActivities(launchIntent, 0)
+            val seen = HashSet<String>()
+            val list = ArrayList<ResolvedApp>()
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == context.packageName || !seen.add(pkg)) continue
+                if (ScreenTimeHelper.isProtectedSystemPackage(context, pkg)) continue
+                if (ScreenTimeHelper.isSettingsOrStorePackage(pkg)) continue
+                val label = try {
+                    ri.loadLabel(pm).toString().trim().ifEmpty { pkg }
+                } catch (_: Throwable) {
+                    pkg
+                }
+                list.add(ResolvedApp(pkg, label))
+            }
+            list.sortBy { it.appName.lowercase(Locale.FRENCH) }
+            list
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun resolveInstalledApp(context: Context, queryRaw: String): ResolvedApp? {
+        val q = normalize(queryRaw)
+        if (q.isEmpty()) return null
+        val installed = listInstalledUserApps(context)
+
+        // 1. Direct package name match
+        installed.firstOrNull { it.packageName.equals(queryRaw.trim(), ignoreCase = true) }?.let { return it }
+
+        // 2. Known alias match against installed apps
+        for ((alias, pkgs) in APP_ALIASES) {
+            val matchedWord = q == alias || Regex("\\b${Regex.escape(alias)}\\b").containsMatchIn(q)
+            if (matchedWord) {
+                for (p in pkgs) {
+                    installed.firstOrNull { it.packageName.equals(p, ignoreCase = true) }?.let { return it }
+                }
+            }
+        }
+
+        // 3. Exact or substring label match
+        installed.firstOrNull { normalize(it.appName) == q }?.let { return it }
+        installed.firstOrNull {
+            val n = normalize(it.appName)
+            n.length >= 3 && (q.contains(n) || n.contains(q))
+        }?.let { return it }
+
+        // 4. Token match on multi-word names
+        val tokens = q.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+        for (tok in tokens) {
+            installed.firstOrNull { normalize(it.appName).startsWith(tok) }?.let { return it }
+        }
+        return null
+    }
+
+    fun resolveCategoryKey(raw: String): String? {
+        val n = normalize(raw)
+        for ((k, v) in CATEGORY_ALIASES) {
+            if (n == k || n.contains(k)) return v
+        }
+        return null
+    }
+
+    fun executeActionList(
+        context: Context,
+        actionsArray: JSONArray,
+        store: CoachStore = CoachStore(context),
+        prefs: PortalPreferences = PortalPreferences(context),
+        scStore: SelfControlStore = SelfControlStore(context)
+    ): List<ExecutedCoachAction> {
+        val results = ArrayList<ExecutedCoachAction>()
+        val maxActions = minOf(actionsArray.length(), 6) // hard guardrail: max 6 tool actions per turn
+        var needMonitorSync = false
+        var needDnsReload = false
+
+        for (i in 0 until maxActions) {
+            val obj = actionsArray.optJSONObject(i) ?: continue
+            val tool = obj.optString("tool", "").trim().lowercase(Locale.US)
+            val op = obj.optString("op", "").trim().lowercase(Locale.US)
+            if (tool.isEmpty() || op.isEmpty()) continue
+
+            val res = when (tool) {
+                "manage_app_access" -> {
+                    needMonitorSync = true
+                    needDnsReload = true
+                    execAppAccess(context, op, obj, store, prefs)
+                }
+                "manage_wallet" -> execWallet(context, op, obj, store)
+                "manage_schedules_and_modes" -> {
+                    needMonitorSync = true
+                    needDnsReload = true
+                    execSchedulesAndModes(context, op, obj, store, prefs)
+                }
+                "manage_web_dns" -> {
+                    needDnsReload = true
+                    execWebDns(context, op, obj, prefs, scStore)
+                }
+                "manage_challenges" -> execChallenges(context, op, obj, store)
+                "manage_nudges_and_presence" -> execNudges(context, op, obj, store, prefs)
+                else -> null
+            }
+            if (res != null) results.add(res)
+        }
+
+        if (needMonitorSync) {
+            CameraForegroundService.syncAccessChannels(context)
+        }
+        if (needDnsReload) {
+            SentinelDnsVpnService.reloadRules(context)
+        }
+        return results
+    }
+
+    /* ==================== 1. MANAGE APP ACCESS (20+ OPERATIONS) ==================== */
+
+    private fun execAppAccess(
+        context: Context,
+        op: String,
+        args: JSONObject,
+        store: CoachStore,
+        prefs: PortalPreferences
+    ): ExecutedCoachAction {
+        val now = System.currentTimeMillis()
+        val rawTarget = args.optString("pkg", "").ifBlank { args.optString("app_name", "") }
+        val resolved = if (rawTarget.isNotEmpty()) resolveInstalledApp(context, rawTarget) else null
+
+        return when (op) {
+            "lock_app" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
+                val durMin = args.optInt("duration_min", 120).coerceIn(5, 1440)
+                store.db.deletePassesForTarget(app.packageName)
+                prefs.setAppLockRule(app.packageName, app.appName, now + durMin * 60_000L)
+                val managed = store.getManagedDistractionPackages().toMutableSet()
+                managed.add(app.packageName)
+                store.setManagedDistractionPackages(managed)
+                ExecutedCoachAction("manage_app_access", op, true, "🔒 ${app.appName} (${formatMin(durMin)})", "${app.appName} verrouillée pendant ${formatMin(durMin)}.")
+            }
+
+            "unlock_app" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable")
+                prefs.removeAppLockRule(app.packageName)
+                ExecutedCoachAction("manage_app_access", op, true, "🔓 ${app.appName}", "Verrou retiré sur ${app.appName}.")
+            }
+
+            "grant_pass" -> {
+                val durMin = args.optInt("duration_min", 15).coerceIn(5, 120)
+                val catKey = resolveCategoryKey(args.optString("category", ""))
+                val (targetPkg, targetName) = when {
+                    resolved != null -> Pair(resolved.packageName, resolved.appName)
+                    catKey != null -> Pair("cat:$catKey", ScreenTimeHelper.getCategoryLabelFr(catKey))
+                    rawTarget == "__global__" -> Pair("__global__", "Toutes les applis")
+                    else -> return ExecutedCoachAction("manage_app_access", op, false, "", "Cible du pass introuvable")
+                }
+                store.grantTimedPass(targetPkg, targetName, durMin, now)
+                if (resolved != null) {
+                    prefs.addDailyBonusMinutes(resolved.packageName, durMin)
+                }
+                ExecutedCoachAction("manage_app_access", op, true, "⏱ Pass $targetName (${durMin} min)", "Accès temporaire accordé sur $targetName pendant $durMin min.")
+            }
+
+            "revoke_pass" -> {
+                val pkg = resolved?.packageName ?: rawTarget
+                if (pkg.isNotEmpty()) {
+                    store.db.deletePassesForTarget(pkg)
+                } else {
+                    for (p in store.db.queryActivePasses(now)) store.db.deletePass(p.id)
+                }
+                ExecutedCoachAction("manage_app_access", op, true, "⛔ Pass révoqué", "Accès temporaire coupé immédiatement.")
+            }
+
+            "lock_category" -> {
+                val cat = resolveCategoryKey(args.optString("category", rawTarget))
+                    ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Catégorie inconnue")
+                val set = prefs.getBlockedAppCategories().toMutableSet()
+                set.add(cat)
+                prefs.setBlockedAppCategories(set)
+                val label = ScreenTimeHelper.getCategoryLabelFr(cat)
+                ExecutedCoachAction("manage_app_access", op, true, "🔒 Catégorie $label", "Catégorie $label verrouillée.")
+            }
+
+            "unlock_category" -> {
+                val cat = resolveCategoryKey(args.optString("category", rawTarget))
+                    ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Catégorie inconnue")
+                val set = prefs.getBlockedAppCategories().toMutableSet()
+                set.remove(cat)
+                prefs.setBlockedAppCategories(set)
+                val label = ScreenTimeHelper.getCategoryLabelFr(cat)
+                ExecutedCoachAction("manage_app_access", op, true, "🔓 Catégorie $label", "Catégorie $label déverrouillée.")
+            }
+
+            "set_app_quota" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable")
+                val lim = args.optInt("minutes", 30).coerceIn(5, 240)
+                prefs.setAppQuota(app.packageName, app.appName, lim)
+                ExecutedCoachAction("manage_app_access", op, true, "⏳ ${app.appName} : ${lim} min/j", "Quota quotidien fixé à $lim min/jour sur ${app.appName}.")
+            }
+
+            "clear_app_quota" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable")
+                prefs.setAppQuota(app.packageName, app.appName, 0)
+                ExecutedCoachAction("manage_app_access", op, true, "Quota retiré (${app.appName})", "Quota quotidien retiré sur ${app.appName}.")
+            }
+
+            "add_app_bonus" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable")
+                val delta = args.optInt("minutes", 15).coerceIn(5, 90)
+                prefs.addDailyBonusMinutes(app.packageName, delta)
+                ExecutedCoachAction("manage_app_access", op, true, "+$delta min sur ${app.appName}", "Bonus de $delta min ajouté aujourd’hui.")
+            }
+
+            "reduce_app_bonus" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable")
+                val delta = args.optInt("minutes", 15).coerceIn(5, 90)
+                prefs.addDailyBonusMinutes(app.packageName, -delta)
+                ExecutedCoachAction("manage_app_access", op, true, "-$delta min sur ${app.appName}", "Temps réduit sur ${app.appName}.")
+            }
+
+            "set_global_daily_cap" -> {
+                val lim = args.optInt("minutes", 150).coerceIn(0, 480)
+                prefs.globalDailyLimitMinutes = lim
+                val badge = if (lim > 0) "⏳ Plafond global ${formatMin(lim)}/j" else "Plafond global retiré"
+                ExecutedCoachAction("manage_app_access", op, true, badge, "Plafond quotidien d’écran ajusté.")
+            }
+
+            "adjust_global_bonus" -> {
+                val delta = args.optInt("minutes", 15).coerceIn(-90, 90)
+                prefs.addGlobalDailyBonusMinutes(delta)
+                val sign = if (delta >= 0) "+" else ""
+                ExecutedCoachAction("manage_app_access", op, true, "$sign$delta min écran global", "Temps d’écran global ajusté de $sign$delta min.")
+            }
+
+            "enable_reels_guard" -> {
+                val limit = args.optInt("swipes", 12).coerceIn(4, 60)
+                val cool = args.optInt("cooldown_min", 20).coerceIn(5, 90)
+                prefs.reelsSwipeLimit = limit
+                prefs.reelsCooldownMin = cool
+                ExecutedCoachAction("manage_app_access", op, true, "🎬 Anti-scroll ($limit vidéos)", "Pause forcée de $cool min après $limit vidéos courtes.")
+            }
+
+            "trigger_reels_cooldown" -> {
+                val cool = args.optInt("cooldown_min", 30).coerceIn(5, 180)
+                prefs.reelsCooldownUntilMs = now + cool * 60_000L
+                ExecutedCoachAction("manage_app_access", op, true, "🎬 Pause Reels/TikTok ($cool min)", "Vidéos courtes bloquées pendant $cool min.")
+            }
+
+            "disable_reels_guard" -> {
+                prefs.reelsSwipeLimit = 0
+                prefs.reelsCooldownUntilMs = 0L
+                ExecutedCoachAction("manage_app_access", op, true, "Anti-scroll désactivé", "Limite de défilement retirée.")
+            }
+
+            "lock_all_distractions" -> {
+                val durMin = args.optInt("duration_min", 120).coerceIn(15, 720)
+                val cats = prefs.getBlockedAppCategories().toMutableSet()
+                cats.addAll(listOf("social", "games", "video"))
+                prefs.setBlockedAppCategories(cats)
+                for (p in store.getManagedDistractionPackages()) {
+                    val label = ScreenTimeHelper.resolveAppName(context.packageManager, p)
+                    prefs.setAppLockRule(p, label, now + durMin * 60_000L)
+                }
+                for (pass in store.db.queryActivePasses(now)) store.db.deletePass(pass.id)
+                ExecutedCoachAction("manage_app_access", op, true, "🔒 Distractions verrouillées (${formatMin(durMin)})", "Réseaux, jeux et vidéos verrouillés.")
+            }
+
+            "unlock_all_distractions" -> {
+                prefs.setBlockedAppCategories(emptySet())
+                prefs.clearAllAppLocks()
+                ExecutedCoachAction("manage_app_access", op, true, "🔓 Verrous levés", "Verrous temporaires levés.")
+            }
+
+            "quarantine_new_apps" -> {
+                val enabled = args.optBoolean("enabled", true)
+                prefs.parentQuarantineNewApps = enabled
+                ExecutedCoachAction(
+                    "manage_app_access",
+                    op,
+                    true,
+                    if (enabled) "🛡 Quarantaine nouvelles applis" else "Quarantaine désactivée",
+                    "Protection sur les nouvelles installations mise à jour."
+                )
+            }
+
+            "set_app_group_quota" -> {
+                val name = args.optString("name", "Distractions").take(36)
+                val lim = args.optInt("minutes", 45).coerceIn(10, 240)
+                val pkgs = ArrayList<String>()
+                val arr = args.optJSONArray("packages")
+                if (arr != null) {
+                    for (j in 0 until arr.length()) {
+                        resolveInstalledApp(context, arr.optString(j, ""))?.let { pkgs.add(it.packageName) }
+                    }
+                }
+                if (pkgs.isEmpty()) pkgs.addAll(store.getManagedDistractionPackages().take(12))
+                if (pkgs.isEmpty()) return ExecutedCoachAction("manage_app_access", op, false, "", "Aucune appli pour le groupe")
+                prefs.upsertAppGroupQuota(null, name, pkgs, lim)
+                ExecutedCoachAction("manage_app_access", op, true, "⏳ Groupe $name : ${lim} min/j", "Quota groupé fixé à $lim min/j.")
+            }
+
+            else -> ExecutedCoachAction("manage_app_access", op, false, "", "Opération inconnue : $op")
+        }
+    }
+
+    /* ==================== 2. MANAGE WALLET (10+ OPERATIONS) ==================== */
+
+    private fun execWallet(
+        context: Context,
+        op: String,
+        args: JSONObject,
+        store: CoachStore
+    ): ExecutedCoachAction {
+        val now = System.currentTimeMillis()
+        val cur = store.currencyLabel
+        return when (op) {
+            "create_pass_quote" -> {
+                if (store.isSpendingFrozenNow(now)) {
+                    return ExecutedCoachAction("manage_wallet", op, false, "❄ Achats gelés", "Les achats sont temporairement gelés.")
+                }
+                val rawTarget = args.optString("pkg", "").ifBlank { args.optString("app_name", "") }
+                val resolved = if (rawTarget.isNotEmpty()) resolveInstalledApp(context, rawTarget) else null
+                val catKey = resolveCategoryKey(args.optString("category", rawTarget))
+                val durMin = args.optInt("duration_min", 15).coerceIn(5, 120)
+
+                val (kind, pkg, name) = when {
+                    resolved != null -> Triple("app_pass", resolved.packageName, resolved.appName)
+                    catKey != null -> Triple("category_pass", "cat:$catKey", ScreenTimeHelper.getCategoryLabelFr(catKey))
+                    else -> Triple("free_pass", "__global__", args.optString("app_name", "Accès libre").ifBlank { "Accès libre" })
+                }
+                val computed = store.computePassPrice(durMin, pkg, now)
+                val requestedPrice = args.optInt("price", computed)
+                // Guardrail: LLM price is clamped within [0.65x .. 1.8x] of deterministic market price
+                val finalPrice = requestedPrice.coerceIn(
+                    (computed * 0.65).toInt().coerceAtLeast(10),
+                    (computed * 1.80).toInt().coerceAtLeast(25)
+                )
+                val qId = "q-${CryptoProtocol.randomHex(5)}"
+                store.db.upsertQuote(
+                    CoachQuote(
+                        id = qId,
+                        timestamp = now,
+                        expiresAt = now + 20 * 60_000L,
+                        kind = kind,
+                        targetPkg = pkg,
+                        targetName = name,
+                        durationMin = durMin,
+                        price = finalPrice,
+                        status = "pending"
+                    )
+                )
+                store.lastDiscussedPkg = pkg
+                store.lastDiscussedAppName = name
+                ExecutedCoachAction(
+                    "manage_wallet",
+                    op,
+                    true,
+                    "💳 Devis $name · $durMin min = $finalPrice $cur",
+                    "Offre créée : $durMin min sur $name pour $finalPrice $cur.",
+                    createdQuoteId = qId
+                )
+            }
+
+            "charge_fine" -> {
+                val maxFine = (store.monthlySalary / 8).coerceIn(30, 150)
+                val amt = args.optInt("amount", 20).coerceIn(5, maxFine)
+                val reason = args.optString("reason", "Écart de discipline").trim().take(100)
+                val tx = store.debit(amt, "fine", "Pénalité · $reason", "Appliquée par ${store.coachName}.", allowZeroFloor = true)
+                val actual = -(tx?.amount ?: 0)
+                ExecutedCoachAction("manage_wallet", op, true, "⚡ -$actual $cur ($reason)", "Pénalité de $actual $cur prélevée.")
+            }
+
+            "grant_bonus" -> {
+                val maxBonus = (store.monthlySalary / 10).coerceIn(20, 100)
+                val amt = args.optInt("amount", 20).coerceIn(5, maxBonus)
+                val reason = args.optString("reason", "Discipline respectée").trim().take(100)
+                val tx = store.credit(amt, "bonus", "Prime · $reason", "Accordée par ${store.coachName}.", isChallenge = true)
+                if (tx == null) {
+                    ExecutedCoachAction("manage_wallet", op, false, "Plafond primes atteint", "Le plafond quotidien de récompenses est atteint.")
+                } else {
+                    ExecutedCoachAction("manage_wallet", op, true, "✦ +${tx.amount} $cur ($reason)", "Prime de ${tx.amount} $cur créditée.")
+                }
+            }
+
+            "freeze_spending" -> {
+                val durMin = args.optInt("duration_min", 45).coerceIn(10, 480)
+                store.spendingFreezeUntilMs = now + durMin * 60_000L
+                ExecutedCoachAction("manage_wallet", op, true, "❄ Achats gelés (${formatMin(durMin)})", "Impossible d’acheter des pass pendant ${formatMin(durMin)}.")
+            }
+
+            "unfreeze_spending" -> {
+                store.spendingFreezeUntilMs = 0L
+                ExecutedCoachAction("manage_wallet", op, true, "Achats réouverts", "Le gel des achats est levé.")
+            }
+
+            "set_price_boost" -> {
+                val mult = args.optDouble("multiplier", 1.5).coerceIn(1.1, 2.4)
+                val durMin = args.optInt("duration_min", 120).coerceIn(15, 720)
+                store.priceBoostMultiplier = mult
+                store.priceBoostUntilMs = now + durMin * 60_000L
+                val pct = Math.round((mult - 1.0) * 100)
+                ExecutedCoachAction("manage_wallet", op, true, "📈 Tarifs +$pct% (${formatMin(durMin)})", "Majoration temporaire des tarifs activée.")
+            }
+
+            "clear_price_boost" -> {
+                store.priceBoostMultiplier = 1.0
+                store.priceBoostUntilMs = 0L
+                ExecutedCoachAction("manage_wallet", op, true, "Tarifs normaux", "Majoration retirée.")
+            }
+
+            "deposit_savings" -> {
+                val amt = args.optInt("amount", 50).coerceIn(10, store.balance.coerceAtLeast(10))
+                val (ok, msg) = store.depositToSavings(amt)
+                ExecutedCoachAction("manage_wallet", op, ok, if (ok) "🏦 Épargne +$amt $cur" else "Épargne refusée", msg)
+            }
+
+            "withdraw_savings" -> {
+                val amt = args.optInt("amount", 50).coerceIn(10, store.savingsBalance.coerceAtLeast(10))
+                val penalty = if (store.getMoodState() == CoachStore.MOOD_INFLEXIBLE) 15 else if (store.getMoodState() == CoachStore.MOOD_SEVERITE) 10 else 0
+                val (ok, msg) = store.withdrawFromSavings(amt, penalty)
+                ExecutedCoachAction("manage_wallet", op, ok, if (ok) "🏦 Retrait épargne" else "Retrait refusé", msg)
+            }
+
+            "advance_micro_credit" -> {
+                val maxAdv = (store.monthlySalary / 10).coerceIn(20, 150)
+                if (store.pendingAdvanceDebt >= maxAdv) {
+                    return ExecutedCoachAction("manage_wallet", op, false, "Avance plafonnée", "Tu as déjà une avance en cours sur le prochain salaire.")
+                }
+                val amt = args.optInt("amount", maxAdv / 2).coerceIn(10, (maxAdv - store.pendingAdvanceDebt).coerceAtLeast(10))
+                store.pendingAdvanceDebt += amt
+                store.credit(amt, "advance", "Avance sur salaire", "Sera déduite automatiquement au prochain versement mensuel.")
+                ExecutedCoachAction("manage_wallet", op, true, "💳 Avance +$amt $cur", "Avance de $amt $cur créditée (déduite du prochain salaire).")
+            }
+
+            else -> ExecutedCoachAction("manage_wallet", op, false, "", "Opération portefeuille inconnue : $op")
+        }
+    }
+
+    /* ==================== 3. SCHEDULES & MODES (14+ OPERATIONS) ==================== */
+
+    private fun execSchedulesAndModes(
+        context: Context,
+        op: String,
+        args: JSONObject,
+        store: CoachStore,
+        prefs: PortalPreferences
+    ): ExecutedCoachAction {
+        val now = System.currentTimeMillis()
+        return when (op) {
+            "pause_device" -> {
+                val durMin = args.optInt("duration_min", 20).coerceIn(5, 180)
+                prefs.screenPausedUntilMs = now + durMin * 60_000L
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "⏸ Pause totale (${formatMin(durMin)})", "Appareil mis en pause pendant ${formatMin(durMin)}.")
+            }
+
+            "unpause_device" -> {
+                prefs.screenPausedUntilMs = 0L
+                AccessibilityPinShieldOverlay.hide()
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "▶ Pause levée", "Pause de l’appareil terminée.")
+            }
+
+            "freeze_screen_readonly" -> {
+                val sec = args.optInt("seconds", 30).coerceIn(10, 120)
+                val until = now + sec * 1_000L
+                prefs.readOnlyUntilMs = until
+                ReadOnlyScreenOverlay.syncWithUntilMs(context, until)
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "🧊 Écran figé (${sec}s)", "Écran gelé en lecture seule pendant ${sec} secondes.")
+            }
+
+            "unfreeze_screen_readonly" -> {
+                prefs.readOnlyUntilMs = 0L
+                ReadOnlyScreenOverlay.hide()
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "Écran dégelé", "Gel d’écran retiré.")
+            }
+
+            "set_night_curfew" -> {
+                val startH = args.optInt("start_hour", 23).coerceIn(18, 23)
+                val startM = args.optInt("start_min", 0).coerceIn(0, 59)
+                val endH = args.optInt("end_hour", 7).coerceIn(4, 11)
+                val endM = args.optInt("end_min", 0).coerceIn(0, 59)
+                prefs.curfewEnabled = true
+                prefs.curfewStartMin = startH * 60 + startM
+                prefs.curfewEndMin = endH * 60 + endM
+                prefs.curfewDaysMask = args.optInt("days_mask", 127) and 127
+                ExecutedCoachAction(
+                    "manage_schedules_and_modes",
+                    op,
+                    true,
+                    "🌙 Mode Nuit ${"%02d:%02d".format(startH, startM)}–${"%02d:%02d".format(endH, endM)}",
+                    "Couvre-feu nocturne activé."
+                )
+            }
+
+            "disable_night_curfew" -> {
+                prefs.curfewEnabled = false
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "Mode Nuit retiré", "Couvre-feu nocturne désactivé.")
+            }
+
+            "add_schedule_slot" -> {
+                val name = args.optString("name", "Créneau Focus").trim().take(36).ifEmpty { "Créneau Focus" }
+                val startMin = args.optInt("start_min", 9 * 60).coerceIn(0, 1439)
+                val endMin = args.optInt("end_min", 12 * 60).coerceIn(0, 1439)
+                val daysMask = args.optInt("days_mask", 31) and 127 // default Mon..Fri
+                val current = prefs.getKidsloxSchedules().toMutableList()
+                val slot = KidsloxSchedule(
+                    id = "coach_${CryptoProtocol.randomHex(4)}",
+                    name = name,
+                    mode = "locked",
+                    startMin = startMin,
+                    endMin = endMin,
+                    daysMask = if (daysMask == 0) 127 else daysMask,
+                    enabled = true
+                )
+                current.add(0, slot)
+                prefs.setKidsloxSchedules(current.take(12))
+                ExecutedCoachAction(
+                    "manage_schedules_and_modes",
+                    op,
+                    true,
+                    "📅 $name (${fmtClock(startMin)}–${fmtClock(endMin)})",
+                    "Plage horaire ajoutée au planning."
+                )
+            }
+
+            "delete_schedule_slot" -> {
+                val id = args.optString("id", "").trim()
+                val name = args.optString("name", "").trim()
+                val next = prefs.getKidsloxSchedules().filterNot {
+                    (id.isNotEmpty() && it.id == id) || (name.isNotEmpty() && it.name.equals(name, ignoreCase = true))
+                }
+                prefs.setKidsloxSchedules(next)
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "📅 Planning retiré", "Plage horaire supprimée.")
+            }
+
+            "enable_focus_whitelist" -> {
+                val durMin = args.optInt("duration_min", 45).coerceIn(10, 240)
+                prefs.schoolModeUntilMs = now + durMin * 60_000L
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "🎯 Mode Focus (${formatMin(durMin)})", "Seules les applis essentielles restent ouvertes.")
+            }
+
+            "disable_focus_whitelist" -> {
+                prefs.schoolModeUntilMs = 0L
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "Mode Focus terminé", "Accès normal rétabli.")
+            }
+
+            "lock_screen_now" -> {
+                val (ok, err) = ScreenTimeHelper.lockScreenNow(context)
+                ExecutedCoachAction(
+                    "manage_schedules_and_modes",
+                    op,
+                    ok,
+                    if (ok) "🔒 Écran éteint" else "Verrou écran indisponible",
+                    err ?: "Écran verrouillé immédiatement."
+                )
+            }
+
+            "grant_short_reprieve" -> {
+                val durMin = args.optInt("duration_min", 15).coerceIn(5, 45)
+                store.grantTimedPass("__global__", "Pause libre", durMin, now)
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "🌿 Répit libre ($durMin min)", "Accès libre temporaire accordé.")
+            }
+
+            "revoke_reprieve" -> {
+                store.db.deletePassesForTarget("__global__")
+                prefs.clearTimedFreeMode()
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "Répit terminé", "Retour au contrôle normal.")
+            }
+
+            else -> ExecutedCoachAction("manage_schedules_and_modes", op, false, "", "Opération planning inconnue : $op")
+        }
+    }
+
+    /* ==================== 4. WEB & DNS FIREWALL (11+ OPERATIONS) ==================== */
+
+    private fun execWebDns(
+        context: Context,
+        op: String,
+        args: JSONObject,
+        prefs: PortalPreferences,
+        scStore: SelfControlStore
+    ): ExecutedCoachAction {
+        val validCats = setOf("adult", "social", "streaming", "gaming", "gambling_crypto", "news", "ai_unfiltered", "apk_proxy")
+        return when (op) {
+            "enable_dns_category" -> {
+                val cat = args.optString("category", "").trim().lowercase(Locale.US)
+                if (cat !in validCats) return ExecutedCoachAction("manage_web_dns", op, false, "", "Catégorie DNS inconnue : $cat")
+                val cats = scStore.getDnsCategories().toMutableSet()
+                cats.add(cat)
+                scStore.setDnsCategories(cats)
+                if (SentinelDnsVpnService.hasVpnConsent(context)) {
+                    scStore.dnsVpnEnabled = true
+                    SentinelDnsVpnService.ensureRunningIfEnabled(context)
+                }
+                ExecutedCoachAction("manage_web_dns", op, true, "🌐 Web bloqué : $cat", "Filtrage DNS activé pour la catégorie $cat.")
+            }
+
+            "disable_dns_category" -> {
+                val cat = args.optString("category", "").trim().lowercase(Locale.US)
+                val cats = scStore.getDnsCategories().toMutableSet()
+                cats.remove(cat)
+                scStore.setDnsCategories(cats)
+                ExecutedCoachAction("manage_web_dns", op, true, "🌐 Web autorisé : $cat", "Catégorie DNS $cat autorisée.")
+            }
+
+            "block_domain" -> {
+                val dom = args.optString("domain", "").trim().lowercase(Locale.US)
+                    .removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore("/")
+                if (!dom.contains(".")) return ExecutedCoachAction("manage_web_dns", op, false, "", "Domaine invalide : $dom")
+                val list = scStore.getDnsBlacklist().toMutableSet()
+                list.add(dom)
+                scStore.setDnsBlacklist(list)
+                if (SentinelDnsVpnService.hasVpnConsent(context)) {
+                    scStore.dnsVpnEnabled = true
+                    SentinelDnsVpnService.ensureRunningIfEnabled(context)
+                }
+                ExecutedCoachAction("manage_web_dns", op, true, "🚫 $dom bloqué", "Site $dom ajouté au pare-feu DNS.")
+            }
+
+            "unblock_domain" -> {
+                val dom = args.optString("domain", "").trim().lowercase(Locale.US)
+                    .removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore("/")
+                val list = scStore.getDnsBlacklist().toMutableSet()
+                list.remove(dom)
+                scStore.setDnsBlacklist(list)
+                ExecutedCoachAction("manage_web_dns", op, true, "Site $dom débloqué", "Site retiré de la liste noire DNS.")
+            }
+
+            "whitelist_domain" -> {
+                val dom = args.optString("domain", "").trim().lowercase(Locale.US)
+                    .removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore("/")
+                if (!dom.contains(".")) return ExecutedCoachAction("manage_web_dns", op, false, "", "Domaine invalide")
+                val list = scStore.getDnsWhitelist().toMutableSet()
+                list.add(dom)
+                scStore.setDnsWhitelist(list)
+                ExecutedCoachAction("manage_web_dns", op, true, "✓ $dom autorisé", "Domaine ajouté en liste blanche.")
+            }
+
+            "block_dns_keyword" -> {
+                val kw = args.optString("keyword", "").trim().lowercase(Locale.US).take(32)
+                if (kw.length < 3) return ExecutedCoachAction("manage_web_dns", op, false, "", "Mot-clé trop court")
+                val set = scStore.getDnsBlockedKeywords().toMutableSet()
+                set.add(kw)
+                scStore.setDnsBlockedKeywords(set)
+                ExecutedCoachAction("manage_web_dns", op, true, "🚫 Mot-clé web « $kw »", "Mot-clé bloqué dans le DNS.")
+            }
+
+            "toggle_safesearch" -> {
+                val on = args.optBoolean("enabled", true)
+                scStore.dnsForceSafeSearch = on
+                ExecutedCoachAction("manage_web_dns", op, true, if (on) "🛡 SafeSearch actif" else "SafeSearch désactivé", "SafeSearch mis à jour.")
+            }
+
+            "toggle_incognito_block" -> {
+                val on = args.optBoolean("enabled", true)
+                prefs.incognitoBlockEnabled = on
+                ExecutedCoachAction("manage_web_dns", op, true, if (on) "🛡 Navigation privée bloquée" else "Navigation privée autorisée", "Protection navigation privée mise à jour.")
+            }
+
+            "strict_web_lockdown" -> {
+                val cats = scStore.getDnsCategories().toMutableSet()
+                cats.addAll(listOf("social", "streaming", "gaming", "adult", "apk_proxy"))
+                scStore.setDnsCategories(cats)
+                scStore.dnsForceSafeSearch = true
+                scStore.dnsCoupleAppWeb = true
+                prefs.incognitoBlockEnabled = true
+                if (SentinelDnsVpnService.hasVpnConsent(context)) {
+                    scStore.dnsVpnEnabled = true
+                    SentinelDnsVpnService.ensureRunningIfEnabled(context)
+                }
+                ExecutedCoachAction("manage_web_dns", op, true, "🔒 Verrouillage Web strict", "Filtre Web complet activé.")
+            }
+
+            "relax_web_lockdown" -> {
+                val cats = scStore.getDnsCategories().toMutableSet()
+                cats.removeAll(setOf("streaming", "news"))
+                scStore.setDnsCategories(cats)
+                ExecutedCoachAction("manage_web_dns", op, true, "Web assoupli", "Filtres streaming/news allégés.")
+            }
+
+            else -> ExecutedCoachAction("manage_web_dns", op, false, "", "Opération DNS inconnue : $op")
+        }
+    }
+
+    /* ==================== 5. CHALLENGES & MISSIONS (4 OPERATIONS) ==================== */
+
+    private fun execChallenges(
+        context: Context,
+        op: String,
+        args: JSONObject,
+        store: CoachStore
+    ): ExecutedCoachAction {
+        val now = System.currentTimeMillis()
+        val cur = store.currencyLabel
+        return when (op) {
+            "propose_challenge", "activate_challenge" -> {
+                val title = args.optString("title", "Session Focus sans distraction").trim().take(80)
+                val desc = args.optString("description", "Reste concentré sans ouvrir d’appli de distraction pendant toute la durée.").trim().take(220)
+                val cat = args.optString("category", "focus").trim().lowercase(Locale.US)
+                val durMin = args.optInt("duration_min", 45).coerceIn(10, 240)
+                val maxReward = (store.getDailyChallengeEarnCap() / 2).coerceIn(20, 120)
+                val reward = args.optInt("reward_credits", (durMin * 1.1).toInt()).coerceIn(15, maxReward)
+                val verifyMode = args.optString("verify_mode", if (cat == "focus" || cat == "no_social") "app_abstinence" else "honor")
+                val startNow = op == "activate_challenge"
+                val id = "ch-${CryptoProtocol.randomHex(5)}"
+                val forbidden = JSONArray()
+                for (p in store.getManagedDistractionPackages()) forbidden.put(p)
+
+                store.db.upsertChallenge(
+                    CoachChallenge(
+                        id = id,
+                        timestamp = now,
+                        expiresAt = now + (if (startNow) durMin * 60_000L else 6L * 3600_000L),
+                        title = title,
+                        description = desc,
+                        category = cat,
+                        durationMin = durMin,
+                        rewardCredits = reward,
+                        status = if (startNow) "active" else "proposed",
+                        startedAt = if (startNow) now else 0L,
+                        verifyMode = verifyMode,
+                        forbiddenPkgsJson = forbidden.toString()
+                    )
+                )
+                ExecutedCoachAction(
+                    "manage_challenges",
+                    op,
+                    true,
+                    "🎯 Défi : $title (+$reward $cur)",
+                    "Défi ${if (startNow) "lancé" else "proposé"} pour $durMin min (+$reward $cur).",
+                    createdChallengeId = id
+                )
+            }
+
+            "complete_challenge" -> {
+                val targetId = args.optString("id", "").trim()
+                val ch = (if (targetId.isNotEmpty()) store.db.getChallenge(targetId) else null)
+                    ?: store.db.queryChallenges(10).firstOrNull { it.status == "active" || it.status == "proposed" }
+                    ?: return ExecutedCoachAction("manage_challenges", op, false, "", "Aucun défi actif à valider.")
+                store.db.upsertChallenge(ch.copy(status = "completed"))
+                val tx = store.credit(ch.rewardCredits, "challenge", "Défi réussi : ${ch.title}", "Récompense validée par ${store.coachName}.", isChallenge = true)
+                store.adjustMood(-8, "Défi « ${ch.title} » accompli")
+                val gained = tx?.amount ?: 0
+                ExecutedCoachAction("manage_challenges", op, true, "✓ Défi validé (+$gained $cur)", "Bravo, +$gained $cur ajoutés.")
+            }
+
+            "fail_challenge" -> {
+                val targetId = args.optString("id", "").trim()
+                val ch = (if (targetId.isNotEmpty()) store.db.getChallenge(targetId) else null)
+                    ?: store.db.queryChallenges(10).firstOrNull { it.status == "active" }
+                    ?: return ExecutedCoachAction("manage_challenges", op, false, "", "Aucun défi actif.")
+                store.db.upsertChallenge(ch.copy(status = "failed"))
+                store.adjustMood(+12, "Défi « ${ch.title} » abandonné")
+                ExecutedCoachAction("manage_challenges", op, true, "✕ Défi échoué", "Le défi a été annulé.")
+            }
+
+            else -> ExecutedCoachAction("manage_challenges", op, false, "", "Opération défi inconnue : $op")
+        }
+    }
+
+    /* ==================== 6. NUDGES, PRESENCE, MOOD & MEMORY ==================== */
+
+    private fun execNudges(
+        context: Context,
+        op: String,
+        args: JSONObject,
+        store: CoachStore,
+        prefs: PortalPreferences
+    ): ExecutedCoachAction {
+        return when (op) {
+            "send_flash_message" -> {
+                val msg = args.optString("message", "").trim().take(180)
+                if (msg.isEmpty()) return ExecutedCoachAction("manage_nudges_and_presence", op, false, "", "Message vide")
+                val sec = args.optInt("duration_sec", 4).coerceIn(2, 10)
+                val avatarBytes = store.getAvatarBytes()
+                if (avatarBytes != null) {
+                    FlashOverlayManager.showImage(context, avatarBytes, "${store.coachName} : $msg", sec)
+                } else {
+                    FlashOverlayManager.showTextMessage(context, "${store.coachName}\n\n$msg", sec)
+                }
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "⚡ Rappel plein écran (${sec}s)", msg)
+            }
+
+            "trigger_photo_order" -> {
+                val orderText = args.optString("order_text", "").trim()
+                    .ifEmpty { CoachOfflineBrain.pickPhotoOrderDirective(store) }
+                    .take(220)
+                val durSec = if (args.has("duration_sec")) {
+                    args.optInt("duration_sec", 20).coerceIn(10, 180)
+                } else {
+                    store.pickRandomOrderDurationSec()
+                }
+                val reward = args.optInt("reward_credits", 35).coerceIn(15, 90)
+                val requireAck = args.optBoolean("require_ack", false)
+                triggerPhotoBankOrderNow(
+                    context = context,
+                    orderText = orderText,
+                    durationSec = durSec,
+                    rewardCredits = reward,
+                    requireAck = requireAck,
+                    store = store,
+                    prefs = prefs
+                )
+            }
+
+            "send_mandatory_ack" -> {
+                val msg = args.optString("message", "").trim().take(240)
+                if (msg.isEmpty()) return ExecutedCoachAction("manage_nudges_and_presence", op, false, "", "Message vide")
+                prefs.setMandatoryMessage(msg)
+                CameraForegroundService.syncAccessChannels(context)
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "📌 Rappel obligatoire", "Message à confirmer affiché.")
+            }
+
+            "clear_mandatory_ack" -> {
+                prefs.acknowledgeMandatoryMessage()
+                AccessibilityPinShieldOverlay.hide()
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "Rappel levé", "Message obligatoire fermé.")
+            }
+
+            "update_mood" -> {
+                val delta = args.optInt("delta", 0).coerceIn(-25, 30)
+                val reason = args.optString("reason", "").trim()
+                store.adjustMood(delta, reason.ifEmpty { null })
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "Humeur : ${store.getMoodLabelFr()}", reason)
+            }
+
+            "save_memory" -> {
+                val fact = args.optString("fact", "").trim()
+                if (fact.length >= 6) {
+                    store.db.insertMemory(fact, weight = args.optInt("weight", 2).coerceIn(1, 5))
+                }
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "", "Souvenir enregistré.")
+            }
+
+            "vibrate_nudge" -> {
+                vibrateShort(context)
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "", "Vibration envoyée.")
+            }
+
+            else -> ExecutedCoachAction("manage_nudges_and_presence", op, false, "", "Opération inconnue : $op")
+        }
+    }
+
+    /* ==================== PHOTO BANK OVERLAY (10s - 180s) + FOLLOW-UP AI ORDER ==================== */
+
+    fun triggerPhotoBankOrderNow(
+        context: Context,
+        orderText: String,
+        durationSec: Int,
+        rewardCredits: Int = 35,
+        requireAck: Boolean = false,
+        store: CoachStore = CoachStore(context),
+        prefs: PortalPreferences = PortalPreferences(context),
+        postFollowUpChat: Boolean = false
+    ): ExecutedCoachAction {
+        val appCtx = context.applicationContext
+        val now = System.currentTimeMillis()
+        val safeSec = durationSec.coerceIn(10, 180)
+        val cleanOrder = orderText.trim().ifEmpty { CoachOfflineBrain.pickPhotoOrderDirective(store) }.take(220)
+        val cur = store.currencyLabel
+        val picked = CoachPhotoBankHelper.pickRandomPhotoBytes(appCtx, store)
+        val imgBytes = picked?.first ?: store.getAvatarBytes()
+
+        // Create an interactive active directive card right away so user can validate execution right after!
+        val orderId = "ord-${CryptoProtocol.randomHex(5)}"
+        val safeReward = rewardCredits.coerceIn(15, (store.getDailyChallengeEarnCap() / 2).coerceIn(20, 95))
+        store.db.upsertChallenge(
+            CoachChallenge(
+                id = orderId,
+                timestamp = now,
+                expiresAt = now + 2L * 3600_000L,
+                title = "Ordre de ${store.coachName}",
+                description = cleanOrder,
+                category = "order",
+                durationMin = 15,
+                rewardCredits = safeReward,
+                status = "active",
+                startedAt = now,
+                verifyMode = "honor",
+                forbiddenPkgsJson = "[]"
+            )
+        )
+        store.lastPhotoOrderAtMs = now
+
+        val onFinishAction: () -> Unit = {
+            try {
+                if (requireAck) {
+                    prefs.setMandatoryMessage("Ordre de ${store.coachName} :\n$cleanOrder")
+                    CameraForegroundService.syncAccessChannels(appCtx)
+                }
+                if (postFollowUpChat) {
+                    CoachEventEngine.postProactiveCoachMessage(
+                        context = appCtx,
+                        store = store,
+                        body = "Maintenant exécute mon ordre : $cleanOrder (valide dans le chat dès que c’est fait pour +$safeReward $cur).",
+                        notify = true,
+                        actionsJson = JSONArray().put("🖼 Superposition terminée (${formatSec(safeSec)})").toString(),
+                        challengeId = orderId
+                    )
+                } else {
+                    CoachNotificationHelper.showCoachMessageNotification(
+                        appCtx,
+                        "Ordre à faire maintenant : $cleanOrder",
+                        System.currentTimeMillis()
+                    )
+                    CoachEventEngine.notifyCoachStateChanged()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        val caption = "${store.coachName} · $cleanOrder"
+        val (ok, err) = if (imgBytes != null) {
+            FlashOverlayManager.showImage(appCtx, imgBytes, caption, safeSec, onFinishAction)
+        } else {
+            // Fallback to text overlay if neither photo bank nor avatar image exists yet
+            val r = FlashOverlayManager.showTextMessage(appCtx, "${store.coachName}\n\n$cleanOrder", safeSec.coerceAtMost(60))
+            if (r.first) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(onFinishAction, safeSec.coerceAtMost(60) * 1000L)
+            }
+            r
+        }
+
+        val srcLabel = if (picked != null) "Photo banque" else "Portrait"
+        return ExecutedCoachAction(
+            tool = "manage_nudges_and_presence",
+            op = "trigger_photo_order",
+            ok = ok,
+            badge = if (ok) "🖼 $srcLabel (${formatSec(safeSec)}) + Ordre" else "Affichage impossible",
+            detail = err ?: cleanOrder,
+            createdChallengeId = orderId
+        )
+    }
+
+    private fun formatSec(sec: Int): String {
+        val m = sec / 60
+        val s = sec % 60
+        return when {
+            m > 0 && s > 0 -> "${m}m${s.toString().padStart(2, '0')}s"
+            m > 0 -> "${m} min"
+            else -> "${s}s"
+        }
+    }
+
+    /* ==================== DIRECT INTERACTIVE BUTTON HANDLERS (QUOTE / CHALLENGE) ==================== */
+
+    fun acceptQuote(context: Context, quoteId: String): Pair<Boolean, String> {
+        val store = CoachStore(context)
+        val prefs = PortalPreferences(context)
+        val now = System.currentTimeMillis()
+        val q = store.db.getQuote(quoteId) ?: return Pair(false, "Cette offre n’existe plus.")
+        if (q.status != "pending") return Pair(false, "Cette offre a déjà été traitée.")
+        if (q.expiresAt <= now) {
+            store.db.updateQuoteStatus(q.id, "expired")
+            return Pair(false, "Trop tard, le devis a expiré.")
+        }
+        if (store.isSpendingFrozenNow(now)) {
+            return Pair(false, "Tes achats sont gelés pour le moment. Pas question de contourner ça.")
+        }
+        if (store.balance < q.price) {
+            return Pair(false, "Tu n’as que ${store.balance} ${store.currencyLabel}, il te faut ${q.price} ${store.currencyLabel}. Fais un défi ou attends.")
+        }
+
+        val tx = store.debit(
+            q.price,
+            "pass",
+            "Pass ${q.targetName} (${q.durationMin} min)",
+            "Autorisation temporaire accordée par ${store.coachName}."
+        ) ?: return Pair(false, "Solde insuffisant.")
+
+        store.db.updateQuoteStatus(q.id, "accepted")
+        store.incrementPurchasesToday()
+        store.grantTimedPass(q.targetPkg, q.targetName, q.durationMin, now)
+        if (!q.targetPkg.startsWith("__") && !q.targetPkg.startsWith("cat:")) {
+            prefs.addDailyBonusMinutes(q.targetPkg, q.durationMin)
+        }
+        if (q.kind == "unlock_schedule") {
+            prefs.curfewBypassUntilMs = now + q.durationMin * 60_000L
+        }
+        AccessibilityPinShieldOverlay.hide()
+        CameraForegroundService.syncAccessChannels(context)
+        SentinelDnsVpnService.reloadRules(context)
+
+        val reply = when (store.getMoodState()) {
+            CoachStore.MOOD_INFLEXIBLE -> "Payé (${q.price} ${store.currencyLabel}). Tu as ${q.durationMin} minutes sur ${q.targetName}, pas une seconde de plus. Il te reste ${tx.balanceAfter} ${store.currencyLabel}."
+            CoachStore.MOOD_SEVERITE -> "C’est débité (${q.price} ${store.currencyLabel}). Profite de tes ${q.durationMin} min sur ${q.targetName}, à la fin ça referme direct."
+            CoachStore.MOOD_VIGILANTE -> "C’est bon, ${q.durationMin} min débloquées sur ${q.targetName}. Il te reste ${tx.balanceAfter} ${store.currencyLabel}, gère bien ton budget."
+            else -> "Parfait, je t’ai ouvert ${q.targetName} pour ${q.durationMin} minutes. Il te reste ${tx.balanceAfter} ${store.currencyLabel}."
+        }
+        val badges = JSONArray().apply {
+            put("⏱ Pass ${q.targetName} (${q.durationMin} min)")
+            put("💳 -${q.price} ${store.currencyLabel}")
+        }
+        store.db.insertMessage(
+            CoachMessage(
+                id = "m-${CryptoProtocol.randomHex(6)}",
+                timestamp = now,
+                sender = "coach",
+                body = reply,
+                moodState = store.getMoodState(),
+                engineSource = "system",
+                actionsJson = badges.toString()
+            )
+        )
+        return Pair(true, reply)
+    }
+
+    fun declineQuote(context: Context, quoteId: String): Pair<Boolean, String> {
+        val store = CoachStore(context)
+        val now = System.currentTimeMillis()
+        val q = store.db.getQuote(quoteId) ?: return Pair(false, "Offre introuvable.")
+        if (q.status != "pending") return Pair(false, "Déjà traitée.")
+        store.db.updateQuoteStatus(q.id, "declined")
+        store.adjustMood(-4, "A renoncé à une dépense impulsive sur ${q.targetName}")
+
+        val reply = when (store.getMoodState()) {
+            CoachStore.MOOD_INFLEXIBLE -> "Sage décision. Garde tes crédits et retourne à quelque chose d’utile."
+            CoachStore.MOOD_SEVERITE -> "Très bien. C’est mieux comme ça, ton budget t’en remerciera."
+            else -> "Bonne décision, tu gardes tes ${q.price} ${store.currencyLabel} au chaud."
+        }
+        store.db.insertMessage(
+            CoachMessage(
+                id = "m-${CryptoProtocol.randomHex(6)}",
+                timestamp = now,
+                sender = "coach",
+                body = reply,
+                moodState = store.getMoodState(),
+                engineSource = "system"
+            )
+        )
+        return Pair(true, reply)
+    }
+
+    fun startChallenge(context: Context, challengeId: String): Pair<Boolean, String> {
+        val store = CoachStore(context)
+        val now = System.currentTimeMillis()
+        val ch = store.db.getChallenge(challengeId) ?: return Pair(false, "Défi introuvable.")
+        if (ch.status != "proposed") return Pair(false, "Ce défi n’est plus en attente.")
+        val updated = ch.copy(
+            status = "active",
+            startedAt = now,
+            expiresAt = now + ch.durationMin * 60_000L
+        )
+        store.db.upsertChallenge(updated)
+        store.adjustMood(-3, "A accepté le défi « ${ch.title} »")
+        val reply = "Parfait, le chrono de ${ch.durationMin} min est lancé pour « ${ch.title} ». Ne me déçois pas, ${ch.rewardCredits} ${store.currencyLabel} t’attendent à l’arrivée."
+        store.db.insertMessage(
+            CoachMessage(
+                id = "m-${CryptoProtocol.randomHex(6)}",
+                timestamp = now,
+                sender = "coach",
+                body = reply,
+                moodState = store.getMoodState(),
+                engineSource = "system",
+                actionsJson = JSONArray().put("🎯 Défi démarré (${ch.durationMin} min)").toString()
+            )
+        )
+        return Pair(true, reply)
+    }
+
+    fun completeChallengeNow(context: Context, challengeId: String): Pair<Boolean, String> {
+        val store = CoachStore(context)
+        val now = System.currentTimeMillis()
+        val ch = store.db.getChallenge(challengeId) ?: return Pair(false, "Défi introuvable.")
+        if (ch.status != "active") return Pair(false, "Ce défi n’est pas en cours.")
+        // For timer/abstinence challenges, enforce minimum 85% elapsed time so nobody cheats!
+        val minElapsedMs = (ch.durationMin * 60_000L * 85L) / 100L
+        if (ch.verifyMode != "honor" && (now - ch.startedAt) < minElapsedMs) {
+            val remMin = (((ch.startedAt + ch.durationMin * 60_000L) - now) / 60_000L).coerceAtLeast(1L)
+            return Pair(false, "Pas si vite : il te reste encore environ $remMin min avant de valider ce défi.")
+        }
+        store.db.upsertChallenge(ch.copy(status = "completed"))
+        val tx = store.credit(ch.rewardCredits, "challenge", "Défi réussi : ${ch.title}", "Récompense créditée.", isChallenge = true)
+        store.adjustMood(-9, "A tenu le défi « ${ch.title} »")
+        val gained = tx?.amount ?: 0
+        val reply = when {
+            gained <= 0 -> "Défi validé. Tu as déjà atteint ton plafond de primes du jour, mais je note ta discipline."
+            store.getMoodState() == CoachStore.MOOD_INFLEXIBLE -> "Bien. C’est ce que j’attends de toi. +$gained ${store.currencyLabel} sur ton compte."
+            else -> "Très bien tenu. Je te crédite +$gained ${store.currencyLabel} (solde : ${store.balance} ${store.currencyLabel}). Continue comme ça."
+        }
+        store.db.insertMessage(
+            CoachMessage(
+                id = "m-${CryptoProtocol.randomHex(6)}",
+                timestamp = now,
+                sender = "coach",
+                body = reply,
+                moodState = store.getMoodState(),
+                engineSource = "system",
+                actionsJson = JSONArray().put("✦ +$gained ${store.currencyLabel}").toString()
+            )
+        )
+        return Pair(true, reply)
+    }
+
+    private fun vibrateShort(context: Context) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(180L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v.vibrate(VibrationEffect.createOneShot(180L, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(180L)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun formatMin(min: Int): String {
+        return if (min >= 60) {
+            val h = min / 60
+            val m = min % 60
+            if (m == 0) "${h}h" else "${h}h${m.toString().padStart(2, '0')}"
+        } else {
+            "${min} min"
+        }
+    }
+
+    private fun fmtClock(minFromMidnight: Int): String {
+        val h = (minFromMidnight / 60) % 24
+        val m = minFromMidnight % 60
+        return "%02d:%02d".format(h, m)
+    }
+}

@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import com.sentinelcam.app.coach.CoachEventEngine
+import com.sentinelcam.app.coach.CoachStore
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.storage.PortalPreferences
 import java.text.SimpleDateFormat
@@ -34,6 +36,7 @@ class AppLockMonitor(
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val handler = Handler(Looper.getMainLooper())
     private val scStore = SelfControlStore(appContext)
+    private val coachStore = CoachStore(appContext)
 
     @Volatile
     private var started = false
@@ -225,6 +228,9 @@ class AppLockMonitor(
             // Surgical Accessibility guards ONLY AdminHub settings & the Device Admin ("Administrateur") tab!
             if (ScreenTimeHelper.isProtectedSystemPackage(appContext, fgPkg)) continue
             if (ScreenTimeHelper.isSettingsOrStorePackage(fgPkg)) continue
+
+            // v37: Honor active paid/rewarded Coach Passes at 0 ms!
+            if (coachStore.hasActivePassFor(fgPkg, now)) continue
 
             // === v28 SELF-CONTROL GEO-VAULT ENFORCEMENT ===
             if (scOn) {
@@ -633,6 +639,10 @@ class AppLockMonitor(
         val now = System.currentTimeMillis()
         if (now - lastShieldLaunchMs < 1_000L) return
         lastShieldLaunchMs = now
+
+        if (coachStore.coachEnabled && mode != AppBlockActivity.MODE_BYPASS && mode != AppBlockActivity.MODE_MANDATORY_MSG) {
+            CoachEventEngine.onBlockedAppAttempt(appContext, pkg, appName, mode)
+        }
 
         // v35: On Xiaomi MIUI / HyperOS and strict OEMs, background startActivity() is silently
         // blocked unless a hidden OEM permission is granted. When Accessibility is active, use our

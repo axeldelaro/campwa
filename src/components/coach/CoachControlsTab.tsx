@@ -1,0 +1,278 @@
+import React from 'react';
+import {
+  Clock,
+  Globe,
+  Lock,
+  MessageSquare,
+  Moon,
+  Shield,
+  Timer,
+  Unlock,
+} from 'lucide-react';
+import type { CoachState } from '../../types/coach';
+
+interface CoachControlsTabProps {
+  state: CoachState;
+  onNegotiateApp: (appName: string) => void;
+}
+
+const CAT_LABELS: Record<string, string> = {
+  social: 'Réseaux sociaux',
+  video: 'Vidéo & Streaming',
+  games: 'Jeux',
+  browsers: 'Navigateurs',
+  shopping: 'Shopping',
+};
+
+function fmtClock(min: number): string {
+  const h = Math.floor(min / 60) % 24;
+  const m = min % 60;
+  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
+}
+
+export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
+  state,
+  onNegotiateApp,
+}) => {
+  const now = Date.now();
+  const maxUsage = Math.max(15, ...(state.topUsageToday || []).map((u) => u.usedMinutes));
+
+  return (
+    <div className="mx-auto max-w-md space-y-4 px-4 pb-24 pt-[max(1rem,env(safe-area-inset-top))]">
+      <div>
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          Règles appliquées en direct
+        </p>
+        <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+          Contrôle de {state.coachName}
+        </h1>
+      </div>
+
+      {/* Active Paid Passes */}
+      {state.activePasses.length > 0 && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2.5 dark:border-emerald-500/25 dark:bg-emerald-500/10">
+          <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+            <Unlock className="h-4 w-4" />
+            <span>Pass actifs en cours</span>
+          </div>
+          {state.activePasses.map((p) => {
+            const remMin = Math.max(1, Math.ceil((p.expiresAt - now) / 60_000));
+            return (
+              <div
+                key={p.id}
+                className="flex items-center justify-between rounded-xl bg-white/90 px-3 py-2 text-xs dark:bg-black/25"
+              >
+                <span className="font-semibold text-slate-900 dark:text-white">{p.targetName}</span>
+                <span className="font-bold sc-tabular text-emerald-700 dark:text-emerald-300">
+                  {remMin} min restantes
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Active Locks & Categories */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Lock className="h-4 w-4 text-rose-500" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Applis & catégories verrouillées
+            </span>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-400">
+            {state.blockedAttemptsToday} essai(s) bloqué(s)
+          </span>
+        </div>
+
+        {state.blockedCategories.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {state.blockedCategories.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => onNegotiateApp(CAT_LABELS[c] || c)}
+                className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300"
+              >
+                <Lock className="h-3 w-3" />
+                {CAT_LABELS[c] || c}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {state.activeLocks.length === 0 && state.blockedCategories.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Aucun verrouillage d’application actif actuellement.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-white/[0.06]">
+            {state.activeLocks.map((lock) => (
+              <div key={lock.packageName} className="flex items-center justify-between gap-2 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                    {lock.appName}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Verrouillée par {state.coachName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNegotiateApp(lock.appName)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white sc-solid-white dark:bg-blue-600"
+                >
+                  <MessageSquare className="h-3 w-3" />
+                  Négocier
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Quotas, Schedules & Night Curfew */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Clock className="h-4 w-4 text-indigo-500" />
+          <span className="text-xs font-bold text-slate-900 dark:text-white">
+            Quotas & plannings actifs
+          </span>
+        </div>
+
+        <div className="space-y-2 text-xs">
+          {state.globalDailyLimitMinutes > 0 && (
+            <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-white/[0.04]">
+              <span className="text-slate-600 dark:text-slate-300">Plafond écran quotidien</span>
+              <span className="font-bold sc-tabular text-slate-900 dark:text-white">
+                {state.globalDailyLimitMinutes} min/j
+              </span>
+            </div>
+          )}
+
+          {state.curfewEnabled && (
+            <div className="flex items-center justify-between rounded-xl bg-indigo-50/80 px-3 py-2 text-indigo-800 dark:bg-indigo-500/15 dark:text-indigo-200">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <Moon className="h-3.5 w-3.5" /> Mode Nuit
+              </span>
+              <span className="font-bold sc-tabular">
+                {fmtClock(state.curfewStartMin)} – {fmtClock(state.curfewEndMin)}
+              </span>
+            </div>
+          )}
+
+          {state.appQuotas.map((q) => (
+            <div
+              key={q.packageName}
+              className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-white/[0.04]"
+            >
+              <span className="truncate font-medium text-slate-800 dark:text-slate-200">{q.appName}</span>
+              <span className="shrink-0 font-bold sc-tabular text-slate-900 dark:text-white">
+                {q.usedMinutes} / {q.dailyLimitMinutes} min
+              </span>
+            </div>
+          ))}
+
+          {state.schedules.map((s) => (
+            <div
+              key={s.id}
+              className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-white/[0.04]"
+            >
+              <span className="truncate font-medium text-slate-800 dark:text-slate-200">{s.name}</span>
+              <span className="shrink-0 font-bold sc-tabular text-slate-600 dark:text-slate-300">
+                {fmtClock(s.startMin)} – {fmtClock(s.endMin)}
+              </span>
+            </div>
+          ))}
+
+          {state.globalDailyLimitMinutes === 0 &&
+            !state.curfewEnabled &&
+            state.appQuotas.length === 0 &&
+            state.schedules.length === 0 && (
+              <p className="text-slate-500 dark:text-slate-400">
+                Aucun planning horaire figé — {state.coachName} adapte les règles en temps réel dans le chat.
+              </p>
+            )}
+        </div>
+      </div>
+
+      {/* DNS Web Firewall */}
+      <div className="sc-card p-4 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-blue-600" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">Pare-feu Web DNS</span>
+          </div>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
+              state.dnsVpnEnabled
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+            }`}
+          >
+            {state.dnsVpnEnabled ? 'Actif' : 'Inactif'}
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {state.dnsCategories.map((c) => (
+            <span
+              key={c}
+              className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 dark:bg-blue-500/15 dark:text-blue-300"
+            >
+              {c}
+            </span>
+          ))}
+          {state.dnsBlacklist.map((d) => (
+            <span
+              key={d}
+              className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+            >
+              {d}
+            </span>
+          ))}
+          {state.dnsCategories.length === 0 && state.dnsBlacklist.length === 0 && (
+            <span className="text-xs text-slate-400">Aucun site ou catégorie DNS bloqué.</span>
+          )}
+        </div>
+      </div>
+
+      {/* Today's Screen Time */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Timer className="h-4 w-4 text-slate-700 dark:text-slate-200" />
+          <span className="text-xs font-bold text-slate-900 dark:text-white">
+            Temps d’écran aujourd’hui
+          </span>
+        </div>
+        {state.topUsageToday.length === 0 ? (
+          <p className="text-xs text-slate-400">Aucune donnée d’utilisation relevée pour le moment.</p>
+        ) : (
+          <div className="space-y-2.5">
+            {state.topUsageToday.slice(0, 8).map((u) => (
+              <div key={u.packageName} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="truncate font-medium text-slate-800 dark:text-slate-200">{u.appName}</span>
+                  <span className="shrink-0 font-bold sc-tabular text-slate-600 dark:text-slate-300">
+                    {u.usedMinutes} min
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/[0.06]">
+                  <div
+                    className="h-full rounded-full bg-slate-900 dark:bg-blue-500"
+                    style={{ width: `${Math.min(100, Math.round((u.usedMinutes / maxUsage) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <p className="flex items-center justify-center gap-1.5 text-center text-[11px] text-slate-400">
+        <Shield className="h-3.5 w-3.5" />
+        Les règles ne se désactivent pas ici : négocie avec {state.coachName} dans Messages.
+      </p>
+    </div>
+  );
+};

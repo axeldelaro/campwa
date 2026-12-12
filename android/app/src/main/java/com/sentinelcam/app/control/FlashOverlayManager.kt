@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -43,6 +44,8 @@ object FlashOverlayManager {
     private var activeBitmap: Bitmap? = null
     private var primaryDismissRunnable: Runnable? = null
     private var hardWatchdogRunnable: Runnable? = null
+    private var countdownTickRunnable: Runnable? = null
+    private var pendingOnFinished: (() -> Unit)? = null
 
     fun canShowOverlay(context: Context): Boolean {
         val hasA11yOverlay = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
@@ -152,12 +155,13 @@ object FlashOverlayManager {
         context: Context,
         imageBytes: ByteArray,
         caption: String = "",
-        durationSeconds: Int = 5
+        durationSeconds: Int = 5,
+        onFinished: (() -> Unit)? = null
     ): Pair<Boolean, String?> {
         if (imageBytes.isEmpty()) return Pair(false, "Image vide.")
-        val safeSec = durationSeconds.coerceIn(1, 60)
+        val safeSec = durationSeconds.coerceIn(1, 180)
         val appCtx = context.applicationContext
-        val cleanCaption = caption.trim().take(160)
+        val cleanCaption = caption.trim().take(240)
 
         wakeScreenBriefly(appCtx)
 
@@ -168,7 +172,8 @@ object FlashOverlayManager {
                     mode = "image",
                     imageBytes = imageBytes,
                     caption = cleanCaption,
-                    durationSec = safeSec
+                    durationSec = safeSec,
+                    onFinished = onFinished
                 )
             )
             return if (launched) {
@@ -193,7 +198,7 @@ object FlashOverlayManager {
 
         val overlayErr = runOnMainBlocking {
             try {
-                dismissImmediateLocked()
+                dismissImmediateLocked(fireCallback = false)
                 val (uiCtx, wm, useA11y) = resolveOverlayHost(appCtx)
                 val density = uiCtx.resources.displayMetrics.density
                 fun dp(v: Int): Int = (v * density).toInt()
@@ -216,16 +221,43 @@ object FlashOverlayManager {
                     )
                 )
 
+                var timerPill: TextView? = null
+                if (safeSec >= 10) {
+                    timerPill = TextView(uiCtx).apply {
+                        text = formatTimer(safeSec)
+                        setTextColor(Color.WHITE)
+                        textSize = 14f
+                        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        setPadding(dp(12), dp(6), dp(12), dp(6))
+                        background = GradientDrawable().apply {
+                            setColor(Color.argb(185, 15, 23, 42))
+                            cornerRadius = dp(99).toFloat()
+                            setStroke(dp(1), Color.argb(90, 255, 255, 255))
+                        }
+                    }
+                    root.addView(
+                        timerPill,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            Gravity.TOP or Gravity.END
+                        ).apply {
+                            topMargin = dp(46)
+                            rightMargin = dp(18)
+                        }
+                    )
+                }
+
                 if (cleanCaption.isNotEmpty()) {
                     val captionBox = LinearLayout(uiCtx).apply {
-                        setBackgroundColor(Color.argb(190, 0, 0, 0))
-                        setPadding(dp(20), dp(14), dp(20), dp(28))
+                        setBackgroundColor(Color.argb(205, 0, 0, 0))
+                        setPadding(dp(20), dp(16), dp(20), dp(34))
                         gravity = Gravity.CENTER
                     }
                     val tv = TextView(uiCtx).apply {
                         text = cleanCaption
                         setTextColor(Color.WHITE)
-                        textSize = 18f
+                        textSize = if (cleanCaption.length > 110) 15.5f else 17.5f
                         setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                         gravity = Gravity.CENTER
                     }
@@ -240,14 +272,14 @@ object FlashOverlayManager {
                     )
                 }
 
-                attachWithTripleFailsafe(wm, root, decoded, safeSec * 1000L, useA11y)
+                attachWithTripleFailsafe(wm, root, decoded, safeSec * 1000L, useA11y, timerPill, onFinished)
                 null
             } catch (t: Throwable) {
                 try {
                     if (!decoded.isRecycled) decoded.recycle()
                 } catch (_: Throwable) {
                 }
-                dismissImmediateLocked()
+                dismissImmediateLocked(fireCallback = false)
                 t.message ?: "overlay_error"
             }
         }
@@ -260,7 +292,8 @@ object FlashOverlayManager {
                 mode = "image",
                 imageBytes = imageBytes,
                 caption = cleanCaption,
-                durationSec = safeSec
+                durationSec = safeSec,
+                onFinished = onFinished
             )
         )
         return if (fallbackOk) {
@@ -317,7 +350,9 @@ object FlashOverlayManager {
         view: View,
         bitmap: Bitmap?,
         durationMs: Long,
-        useA11y: Boolean = false
+        useA11y: Boolean = false,
+        timerPill: TextView? = null,
+        onFinished: (() -> Unit)? = null
     ) {
         val type = when {
             useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
@@ -346,11 +381,28 @@ object FlashOverlayManager {
         activeView = view
         activeWindowManager = wm
         activeBitmap = bitmap
+        pendingOnFinished = onFinished
+
+        if (timerPill != null) {
+            val endsAt = System.currentTimeMillis() + durationMs
+            val tick = object : Runnable {
+                override fun run() {
+                    if (activeView !== view) return
+                    val remSec = (((endsAt - System.currentTimeMillis()) + 500L) / 1000L).toInt().coerceAtLeast(0)
+                    timerPill.text = formatTimer(remSec)
+                    if (remSec > 0) {
+                        mainHandler.postDelayed(this, 1_000L)
+                    }
+                }
+            }
+            countdownTickRunnable = tick
+            mainHandler.postDelayed(tick, 1_000L)
+        }
 
         // 1. Primary deterministic dismiss timer (no stuck fade animation!)
         val primary = Runnable {
             if (activeView === view) {
-                dismissImmediateLocked()
+                dismissImmediateLocked(fireCallback = true)
             }
         }
         primaryDismissRunnable = primary
@@ -359,23 +411,33 @@ object FlashOverlayManager {
         // 2. Hard watchdog fail-safe (+1.5s) guarantees overlay can NEVER stay stuck
         val watchdog = Runnable {
             if (activeView === view) {
-                dismissImmediateLocked()
+                dismissImmediateLocked(fireCallback = true)
             }
         }
         hardWatchdogRunnable = watchdog
         mainHandler.postDelayed(watchdog, durationMs + 1500L)
     }
 
-    private fun dismissImmediateLocked() {
+    private fun formatTimer(totalSec: Int): String {
+        val m = totalSec / 60
+        val s = totalSec % 60
+        return "%02d:%02d".format(m, s)
+    }
+
+    private fun dismissImmediateLocked(fireCallback: Boolean = false) {
         primaryDismissRunnable?.let { mainHandler.removeCallbacks(it) }
         hardWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        countdownTickRunnable?.let { mainHandler.removeCallbacks(it) }
         primaryDismissRunnable = null
         hardWatchdogRunnable = null
+        countdownTickRunnable = null
 
         val v = activeView
         val wm = activeWindowManager
+        val cb = pendingOnFinished
         activeView = null
         activeWindowManager = null
+        pendingOnFinished = null
         if (v != null && wm != null) {
             try {
                 wm.removeViewImmediate(v)
@@ -392,6 +454,13 @@ object FlashOverlayManager {
         if (bmp != null) {
             try {
                 if (!bmp.isRecycled) bmp.recycle()
+            } catch (_: Throwable) {
+            }
+        }
+
+        if (fireCallback && cb != null) {
+            try {
+                cb.invoke()
             } catch (_: Throwable) {
             }
         }

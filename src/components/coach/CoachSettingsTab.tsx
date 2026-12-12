@@ -1,0 +1,459 @@
+import React, { useRef, useState } from 'react';
+import {
+  BatteryCharging,
+  Bell,
+  Brain,
+  Camera,
+  CheckCircle2,
+  Cpu,
+  Globe,
+  KeyRound,
+  LogOut,
+  Moon,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+} from 'lucide-react';
+import { SentinelNative } from '../../native/sentinelPlugin';
+import type { CoachState } from '../../types/coach';
+import type { NativePortalState } from '../../types/sentinel';
+import { CoachAvatar, compressAvatarFile, getMoodAccent } from './CoachAvatar';
+import { PhotoBankPickerCard } from './PhotoBankPickerCard';
+
+interface CoachSettingsTabProps {
+  state: CoachState;
+  portal: NativePortalState | null;
+  onStateUpdated: (next: CoachState) => void;
+  onRefreshPortal: () => void;
+  onDeactivated: (next: CoachState) => void;
+}
+
+const THEME_KEY = 'sentinelcam_ui_theme_v27';
+
+export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
+  state,
+  portal,
+  onStateUpdated,
+  onRefreshPortal,
+  onDeactivated,
+}) => {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [darkMode, setDarkMode] = useState(() => document.documentElement.classList.contains('dark'));
+
+  const [geminiInput, setGeminiInput] = useState('');
+  const [groqInput, setGroqInput] = useState('');
+  const [provider, setProvider] = useState<'auto' | 'gemini' | 'groq' | 'offline'>(state.preferredProvider);
+  const [savingKeys, setSavingKeys] = useState(false);
+  const [testingKey, setTestingKey] = useState<'gemini' | 'groq' | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [exitPin, setExitPin] = useState('');
+  const [exitBusy, setExitBusy] = useState(false);
+  const [testingPhotoOrder, setTestingPhotoOrder] = useState(false);
+
+  const now = Date.now();
+  const periodExpired = state.commitmentEndMs > 0 && now >= state.commitmentEndMs;
+  const daysLeft = Math.max(0, Math.ceil((state.commitmentEndMs - now) / (24 * 3600_000)));
+  const moodAccent = getMoodAccent(state.moodState);
+
+  const toggleTheme = () => {
+    const next = !darkMode;
+    setDarkMode(next);
+    if (next) document.documentElement.classList.add('dark');
+    else document.documentElement.classList.remove('dark');
+    try {
+      localStorage.setItem(THEME_KEY, next ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFeedback(null);
+    try {
+      const dataUrl = await compressAvatarFile(file);
+      const next = await SentinelNative.updateCoachAvatar({ dataUrl });
+      onStateUpdated(next);
+      setFeedback({ ok: true, text: `Photo de ${state.coachName} mise à jour ✓` });
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur photo.' });
+    }
+  };
+
+  const handleSaveApiConfig = async () => {
+    setSavingKeys(true);
+    setFeedback(null);
+    try {
+      const next = await SentinelNative.updateCoachApiKeys({
+        geminiApiKey: geminiInput.trim() ? geminiInput.trim() : '__KEEP__',
+        groqApiKey: groqInput.trim() ? groqInput.trim() : '__KEEP__',
+        preferredProvider: provider,
+      });
+      setGeminiInput('');
+      setGroqInput('');
+      onStateUpdated(next);
+      setFeedback({ ok: true, text: 'Configuration IA enregistrée (chiffrée localement) ✓' });
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur sauvegarde.' });
+    } finally {
+      setSavingKeys(false);
+    }
+  };
+
+  const handleTestKey = async (prov: 'gemini' | 'groq') => {
+    const k = prov === 'gemini' ? geminiInput.trim() : groqInput.trim();
+    if (!k) {
+      setFeedback({ ok: false, text: 'Saisis une clé dans le champ pour la tester.' });
+      return;
+    }
+    setTestingKey(prov);
+    setFeedback(null);
+    try {
+      const res = await SentinelNative.testCoachApiKey({ provider: prov, apiKey: k });
+      setFeedback({ ok: res.ok, text: res.message });
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Test impossible.' });
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const handleDeactivate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setExitBusy(true);
+    setFeedback(null);
+    try {
+      const next = await SentinelNative.deactivateCoachWithPin({ pin: exitPin.trim() });
+      onDeactivated(next);
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Code PIN incorrect.' });
+    } finally {
+      setExitBusy(false);
+    }
+  };
+
+  const perms = portal?.permissions;
+  const isXiaomi = (portal?.deviceManufacturer || '').toLowerCase().match(/xiaomi|redmi|poco/) != null;
+  const missingPerms = [
+    !perms?.accessibilityService && {
+      title: 'Accessibilité',
+      icon: ShieldCheck,
+      onClick: () => SentinelNative.requestAccessibilityPermission().finally(onRefreshPortal),
+    },
+    !perms?.usageAccess && {
+      title: 'Temps d’écran',
+      icon: ShieldCheck,
+      onClick: () => SentinelNative.requestUsageAccessPermission().finally(onRefreshPortal),
+    },
+    !perms?.notifications && {
+      title: 'Notifications',
+      icon: Bell,
+      onClick: () => SentinelNative.requestAllPermissions().finally(onRefreshPortal),
+    },
+    !(perms?.batteryOptimizationIgnored && (!isXiaomi || portal?.oemBatterySetupDone)) && {
+      title: isXiaomi ? 'Batterie Xiaomi' : 'Batterie',
+      icon: BatteryCharging,
+      onClick: () => SentinelNative.openManufacturerBatterySettings().finally(onRefreshPortal),
+    },
+    !perms?.vpnConsent && {
+      title: 'Pare-feu Web DNS',
+      icon: Globe,
+      onClick: () => SentinelNative.requestVpnPermission().finally(onRefreshPortal),
+    },
+  ].filter(Boolean) as Array<{ title: string; icon: React.ComponentType<{ className?: string }>; onClick: () => void }>;
+
+  return (
+    <div className="mx-auto max-w-md space-y-4 px-4 pb-24 pt-[max(1rem,env(safe-area-inset-top))]">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Profil & Moteur IA
+          </p>
+          <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+            {state.coachName}
+          </h1>
+        </div>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-200"
+          title="Changer le thème"
+        >
+          {darkMode ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
+        </button>
+      </div>
+
+      {feedback && (
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+            feedback.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+              : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-200'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Portrait & Live Mood Card */}
+      <div className="sc-card p-4">
+        <div className="flex items-center gap-4">
+          <button type="button" onClick={() => fileRef.current?.click()} className="relative shrink-0">
+            <CoachAvatar
+              name={state.coachName}
+              avatarDataUrl={state.avatarDataUrl}
+              moodState={state.moodState}
+              size="lg"
+            />
+            <span className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-white sc-solid-white ring-2 ring-white dark:bg-blue-600 dark:ring-[#131720]">
+              <Camera className="h-3 w-3" />
+            </span>
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            onChange={handleAvatarUpload}
+            className="hidden"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <p className="truncate text-sm font-bold text-slate-900 dark:text-white">{state.coachName}</p>
+              <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${moodAccent.badge}`}>
+                {moodAccent.short} ({state.moodScore}/100)
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {state.moodReason}
+            </p>
+            <p className="mt-1 text-[11px] font-medium text-slate-400">
+              {periodExpired
+                ? 'Période d’engagement terminée'
+                : `Engagement actif · ${daysLeft} j restant(s)`}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Missing Permissions Alert (only shown if something needs fixing!) */}
+      {missingPerms.length > 0 && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-2.5 dark:border-amber-500/25 dark:bg-amber-500/10">
+          <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+            Autorisations à compléter ({missingPerms.length})
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {missingPerms.map((p) => {
+              const Icon = p.icon;
+              return (
+                <button
+                  key={p.title}
+                  type="button"
+                  onClick={p.onClick}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white sc-solid-white"
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {p.title}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {missingPerms.length === 0 && (
+        <div className="flex items-center gap-2 rounded-2xl border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2.5 text-xs font-semibold text-emerald-700 dark:border-emerald-500/20 dark:bg-emerald-500/10 dark:text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>Toutes les protections Android sont actives.</span>
+        </div>
+      )}
+
+      {/* AI Engine & Free API Keys */}
+      <PhotoBankPickerCard
+        folderPath={state.photoBankFolderPath || ''}
+        autoEnabled={Boolean(state.photoBankAutoEnabled)}
+        minSec={state.photoBankMinSec || 15}
+        maxSec={state.photoBankMaxSec || 90}
+        photoCount={state.photoBankCount}
+        hasStorageAccess={Boolean(perms?.storageManage || perms?.gallery)}
+        onRequestStorageAccess={() => {
+          void SentinelNative.requestStorageManagePermission().finally(onRefreshPortal);
+        }}
+        onChange={(next) => {
+          void SentinelNative.updateCoachPhotoBank({
+            folderPath: next.folderPath,
+            autoEnabled: next.autoEnabled,
+            minSec: next.minSec,
+            maxSec: next.maxSec,
+          })
+            .then((updated) => {
+              onStateUpdated(updated);
+              setFeedback({ ok: true, text: 'Banque de photos enregistrée ✓' });
+            })
+            .catch((err) => {
+              setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur banque de photos.' });
+            });
+        }}
+        testing={testingPhotoOrder}
+        onTestNow={() => {
+          setTestingPhotoOrder(true);
+          setFeedback(null);
+          void SentinelNative.testCoachPhotoOrder({ durationSec: 10 })
+            .then((updated) => {
+              onStateUpdated(updated);
+              setFeedback({ ok: true, text: 'Superposition photo (10s) + ordre lancés ✓' });
+            })
+            .catch((err) => {
+              setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Impossible de lancer le test.' });
+            })
+            .finally(() => setTestingPhotoOrder(false));
+        }}
+      />
+
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-blue-600" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Moteur IA & Clés API gratuites
+            </span>
+          </div>
+          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300">
+            {state.apiCallsToday} req/j · {state.lastEngineUsed}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1.5">
+          {(['auto', 'gemini', 'groq', 'offline'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setProvider(m)}
+              className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
+                provider === m
+                  ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-white dark:bg-white dark:text-slate-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+              }`}
+            >
+              {m === 'auto' ? 'Auto' : m === 'offline' ? 'Local' : m === 'gemini' ? 'Gemini' : 'Groq'}
+            </button>
+          ))}
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-slate-600 dark:text-slate-300">Google Gemini</span>
+            <span className={state.hasGeminiKey ? 'text-emerald-600 font-semibold' : 'text-slate-400'}>
+              {state.hasGeminiKey ? 'Clé enregistrée ✓' : 'Non configurée'}
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={geminiInput}
+              onChange={(e) => setGeminiInput(e.target.value)}
+              placeholder={state.hasGeminiKey ? '•••••••• (laisser vide pour garder)' : 'AIzaSy...'}
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-900 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+            />
+            <button
+              type="button"
+              disabled={testingKey !== null}
+              onClick={() => void handleTestKey('gemini')}
+              className="shrink-0 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 dark:border-white/15 dark:text-white"
+            >
+              {testingKey === 'gemini' ? '...' : 'Tester'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between pt-1 text-[11px]">
+            <span className="font-semibold text-slate-600 dark:text-slate-300">Groq (secours)</span>
+            <span className={state.hasGroqKey ? 'text-emerald-600 font-semibold' : 'text-slate-400'}>
+              {state.hasGroqKey ? 'Clé enregistrée ✓' : 'Optionnelle'}
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={groqInput}
+              onChange={(e) => setGroqInput(e.target.value)}
+              placeholder={state.hasGroqKey ? '•••••••• (laisser vide pour garder)' : 'gsk_...'}
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-900 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+            />
+            <button
+              type="button"
+              disabled={testingKey !== null}
+              onClick={() => void handleTestKey('groq')}
+              className="shrink-0 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 dark:border-white/15 dark:text-white"
+            >
+              {testingKey === 'groq' ? '...' : 'Tester'}
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={savingKeys}
+          onClick={() => void handleSaveApiConfig()}
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2.5 text-xs font-bold text-white sc-solid-white disabled:opacity-50 dark:bg-blue-600"
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          {savingKeys ? 'Enregistrement...' : 'Enregistrer la configuration IA'}
+        </button>
+      </div>
+
+      {/* Memories She Keeps */}
+      {state.memories.length > 0 && (
+        <div className="sc-card p-4 space-y-2">
+          <div className="flex items-center gap-2">
+            <Brain className="h-4 w-4 text-indigo-500" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Ce que {state.coachName} retient de toi
+            </span>
+          </div>
+          <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+            {state.memories.slice(0, 6).map((m, idx) => (
+              <li key={idx} className="rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-white/[0.04]">
+                {m}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Safe Revocable Emergency Exit */}
+      <div className="sc-card p-4 space-y-3">
+        <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
+          <ShieldAlert className="h-4 w-4" />
+          <span className="text-xs font-bold">Sortie d’urgence & fin de contrat</span>
+        </div>
+        <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+          {periodExpired
+            ? 'Ta période d’engagement est terminée. Tu peux désactiver le contrôle librement.'
+            : 'Saisis ton code PIN de secours pour lever tous les verrous et réinitialiser le mode autonome.'}
+        </p>
+        <form onSubmit={handleDeactivate} className="flex gap-2">
+          {!periodExpired && (
+            <input
+              type="password"
+              inputMode="numeric"
+              value={exitPin}
+              onChange={(e) => setExitPin(e.target.value)}
+              placeholder="Code PIN de secours"
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-900 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+            />
+          )}
+          <button
+            type="submit"
+            disabled={exitBusy || (!periodExpired && exitPin.trim().length < 4)}
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white sc-solid-white disabled:opacity-40"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>{exitBusy ? '...' : 'Arrêter le contrôle'}</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};

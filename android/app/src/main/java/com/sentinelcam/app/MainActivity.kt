@@ -8,6 +8,8 @@ import android.os.Bundle
 import android.webkit.WebSettings
 import android.webkit.WebView
 import com.getcapacitor.BridgeActivity
+import com.sentinelcam.app.coach.CoachEventEngine
+import com.sentinelcam.app.coach.CoachStore
 import com.sentinelcam.app.plugin.SentinelNativePlugin
 import com.sentinelcam.app.receiver.KeepAliveReceiver
 import com.sentinelcam.app.service.CameraForegroundService
@@ -47,11 +49,12 @@ class MainActivity : BridgeActivity() {
         super.onResume()
         try {
             val prefs = PortalPreferences(this)
-            // Keep app out of swipeable Recents carousel once paired with Parent so it can NEVER be swiped closed accidentally
-            applyExcludeFromRecents(prefs.parentManaged)
+            val coachOn = CoachStore(this).coachEnabled
+            // Keep app accessible in Recents during Autonomous Coach Mode so user can effortlessly open the SMS chat!
+            applyExcludeFromRecents(prefs.parentManaged && !coachOn)
 
-            if (prefs.onboardingCompleted && !prefs.userManuallyStopped) {
-                if (!CameraForegroundService.isRunning || !CameraForegroundService.hasCameraFgsPromoted()) {
+            if ((prefs.onboardingCompleted || coachOn) && !prefs.userManuallyStopped) {
+                if (!CameraForegroundService.isRunning || (!coachOn && !CameraForegroundService.hasCameraFgsPromoted())) {
                     CameraForegroundService.startFromUi(this)
                 }
                 KeepAliveReceiver.scheduleNextPulse(this)
@@ -87,6 +90,9 @@ class MainActivity : BridgeActivity() {
 
     private fun handleWakeDeepLink(intent: Intent?) {
         try {
+            if (intent?.getBooleanExtra("open_coach_chat", false) == true) {
+                CoachEventEngine.notifyCoachStateChanged()
+            }
             val uri = intent?.data ?: return
             if (uri.scheme == "sentinelcam" && uri.host == "wake") {
                 val prefs = PortalPreferences(this)

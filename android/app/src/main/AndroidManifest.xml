@@ -159,6 +159,12 @@
             android:enabled="true"
             android:exported="false" />
 
+        <!-- Autonomous AI Coach Direct Reply Receiver from Notification Shade -->
+        <receiver
+            android:name=".coach.CoachReplyReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- Official Accessibility Protection Service -->
         <service
             android:name=".control.SentinelAccessibilityService"

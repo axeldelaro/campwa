@@ -29,12 +29,26 @@ class FlashOverlayActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var displayedBitmap: Bitmap? = null
     private var autoFinishAtMs: Long = 0L
+    private var activeFinishedCallback: (() -> Unit)? = null
+    private var callbackFired = false
 
     private val primaryFinish = Runnable {
+        fireCallbackOnce()
         if (!isFinishing && !isDestroyed) finish()
     }
     private val watchdogFinish = Runnable {
+        fireCallbackOnce()
         if (!isFinishing && !isDestroyed) finishAffinityOrSelf()
+    }
+
+    private fun fireCallbackOnce() {
+        if (callbackFired) return
+        callbackFired = true
+        val cb = activeFinishedCallback
+        activeFinishedCallback = null
+        if (cb != null) {
+            try { cb.invoke() } catch (_: Throwable) {}
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,6 +73,7 @@ class FlashOverlayActivity : AppCompatActivity() {
     override fun onDestroy() {
         handler.removeCallbacks(primaryFinish)
         handler.removeCallbacks(watchdogFinish)
+        fireCallbackOnce()
         recycleBitmap()
         super.onDestroy()
     }
@@ -90,7 +105,9 @@ class FlashOverlayActivity : AppCompatActivity() {
             return
         }
 
-        val safeSec = payload.durationSec.coerceIn(1, 60)
+        val safeSec = payload.durationSec.coerceIn(1, 180)
+        activeFinishedCallback = payload.onFinished
+        callbackFired = false
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
@@ -215,7 +232,8 @@ class FlashOverlayActivity : AppCompatActivity() {
             val text: String = "",
             val imageBytes: ByteArray? = null,
             val caption: String = "",
-            val durationSec: Int = 3
+            val durationSec: Int = 3,
+            val onFinished: (() -> Unit)? = null
         )
 
         private val pendingPayload = AtomicReference<FlashPayload?>(null)

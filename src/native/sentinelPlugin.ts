@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import type { CoachSetupPayload, CoachState, FolderBrowseResult } from '../types/coach';
 import type {
   AccessProfileInput,
   DataScreenTimeMsg,
@@ -104,6 +105,32 @@ export interface SentinelNativePluginContract {
   requestVpnPermission(): Promise<SelfControlState>;
   requestActivityRecognitionPermission(): Promise<NativePortalState>;
   getInstalledUserApps(): Promise<{ apps: Array<{ packageName: string; appName: string }> }>;
+  getCoachState(): Promise<CoachState>;
+  setupCoachContract(options: CoachSetupPayload): Promise<CoachState>;
+  sendCoachMessage(options: { text: string }): Promise<CoachState>;
+  acceptCoachQuote(options: { quoteId: string }): Promise<CoachState>;
+  declineCoachQuote(options: { quoteId: string }): Promise<CoachState>;
+  startCoachChallenge(options: { challengeId: string }): Promise<CoachState>;
+  completeCoachChallenge(options: { challengeId: string }): Promise<CoachState>;
+  coachDepositSavings(options: { amount: number }): Promise<CoachState>;
+  coachWithdrawSavings(options: { amount: number }): Promise<CoachState>;
+  updateCoachAvatar(options: { dataUrl: string }): Promise<CoachState>;
+  updateCoachApiKeys(options: {
+    geminiApiKey?: string;
+    groqApiKey?: string;
+    preferredProvider?: 'auto' | 'gemini' | 'groq' | 'offline';
+  }): Promise<CoachState>;
+  testCoachApiKey(options: { provider: 'gemini' | 'groq'; apiKey: string }): Promise<{ ok: boolean; message: string }>;
+  clearPendingNegotiation(): Promise<{ ok: boolean }>;
+  browseDeviceFolders(options?: { path?: string }): Promise<FolderBrowseResult>;
+  updateCoachPhotoBank(options: {
+    folderPath?: string;
+    autoEnabled?: boolean;
+    minSec?: number;
+    maxSec?: number;
+  }): Promise<CoachState>;
+  testCoachPhotoOrder(options?: { durationSec?: number }): Promise<CoachState>;
+  deactivateCoachWithPin(options: { pin: string }): Promise<CoachState>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void
@@ -111,6 +138,10 @@ export interface SentinelNativePluginContract {
   addListener(
     eventName: 'selfControlStateChanged',
     listenerFunc: (state: SelfControlState) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'coachStateChanged',
+    listenerFunc: (state: CoachState) => void
   ): Promise<PluginListenerHandle>;
 }
 

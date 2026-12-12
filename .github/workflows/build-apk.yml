@@ -122,18 +122,19 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v36.1.${{ github.run_number }}
-          name: "AdminHub v36.1.${{ github.run_number }} (Contacts retirés + Audit complet Xiaomi/Overlay)"
+          tag_name: v37.0.${{ github.run_number }}
+          name: "AdminHub v37.0.${{ github.run_number }} (Coach IA Autonome · Salaire fixe · Moteur Hors-ligne)"
           body: |
-            ### AdminHub v36.1 (`v36.1.${{ github.run_number }}`)
+            ### AdminHub v37.0 (`v37.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (~22 Mo · Android 8.0 à Android 15+).
 
-            - **Suppression complète des Contacts** : onglet Contacts retiré de la console Web (`Plus` : Position · Médias · Sécurité), permission `READ_CONTACTS` retirée du Manifeste Android et de l’application.
-            - **Audit complet & correctifs** :
-              - **Image / Message imposé & Message obligatoire** passent désormais directement par le bouclier natif `TYPE_ACCESSIBILITY_OVERLAY` (100 % fiable sur Xiaomi MIUI/HyperOS).
-              - **Plannings horaires & Quarantaine nouvelles applis** : réveil immédiat d’`AppLockMonitor` et synchronisation instantanée du pare-feu DNS lors des changements de mode (`Verrouillé` / `Enfant` / `Parent`).
-              - Finitions UI : contraste icône Sonnerie, spinner Photos et raccourci limite quotidienne sur l’accueil.
+            - **Coach IA Autonome 100 % intégré (sans site web)** : messagerie intégrée façon SMS avec prénom et **photo personnalisable** (affichée dans le chat, les notifications avec réponse directe et les écrans de blocage).
+            - **Tempérament humain & sautes d’humeur dynamiques** : 4 profils d’exigence (*Bienveillante* à *Inflexible*), humeur évolutive (*Calme → Vigilante → Sévère → Inflexible*) réagissant en temps réel aux tentatives bloquées, négociations et horaires nocturnes.
+            - **Banque virtuelle anti-triche & salaire mensuel fixe** : salaire fixe verrouillé au démarrage, horloge monotone anti-changement de date, tarification dynamique des pass, coffre d’épargne (+5 %/semaine), défis vérifiés et gel temporaire des achats.
+            - **80+ actions de contrôle réel** : verrouillages d’applis/catégories, pass temporaires avec ré-verrouillage automatique, quotas, plannings, mode Nuit, pare-feu DNS Web, anti-scroll, rappels plein écran et mémoire longue durée.
+            - **Banque de photos & Ordres IA (10 s à 3 min)** : sélection d’un dossier local (avec lecture récursive des sous-dossiers et dossiers masqués `.nom`) pour projeter une photo en superposition plein écran (`TYPE_ACCESSIBILITY_OVERLAY`) avec décompte en direct suivie d’un ordre/mission à valider dans le chat.
+            - **Clés API gratuites + Mode Hors-ligne autonome avancé** : Google Gemini 2.5 Flash → Flash-Lite → Groq Llama 3.3 70B (clés chiffrées dans Android Keystore) avec bascule transparente vers le moteur local hors-ligne en cas de perte de quota ou sans réseau.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BellRing, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import { AndroidEmitterView } from './components/AndroidEmitterView';
+import { CoachHomeView } from './components/coach/CoachHomeView';
 import { ControlStationView } from './components/ControlStationView';
 import { HeaderBar } from './components/HeaderBar';
 import { normalizePairingCode } from './crypto/cryptoEngine';
-import { isAndroidNativeApp } from './native/sentinelPlugin';
+import { isAndroidNativeApp, SentinelNative } from './native/sentinelPlugin';
 import { warmUpSignalingPool, type BrokerHealth } from './services/signalingService';
 
 const APK_RELEASE_URL = 'https://github.com/axeldelaro/campwa/releases/latest';
@@ -75,29 +76,56 @@ export const App: React.FC = () => {
   const nativeAndroid = isAndroidNativeApp();
   const [brokerConnected, setBrokerConnected] = useState(false);
   const [inChildSession, setInChildSession] = useState(false);
+  const [legacyWebMode, setLegacyWebMode] = useState(false);
+  const [modeResolved, setModeResolved] = useState(!nativeAndroid);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [sharedAccessCode, setSharedAccessCode] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!nativeAndroid) {
-      warmUpSignalingPool();
+    try {
+      const savedTheme = localStorage.getItem('sentinelcam_ui_theme_v27');
+      if (savedTheme === 'dark') document.documentElement.classList.add('dark');
+      else document.documentElement.classList.remove('dark');
+    } catch {
+      // ignore
+    }
+  }, []);
 
-      const params = new URLSearchParams(window.location.search);
-      const rawInvite = params.get('invite');
-      if (rawInvite) {
-        const clean = normalizePairingCode(rawInvite);
-        if (clean.length === 6) {
-          setInviteCode(clean);
-          window.location.href = `sentinelcam://wake?code=${clean}`;
-        }
+  useEffect(() => {
+    if (nativeAndroid) {
+      Promise.all([
+        SentinelNative.getCoachState().catch(() => null),
+        SentinelNative.getPortalState().catch(() => null),
+      ])
+        .then(([coach, portal]) => {
+          // Only fall back to legacy Web Console emitter view if already paired with a parent web console AND Coach mode is off!
+          if (portal?.parentManaged && !coach?.coachEnabled) {
+            setLegacyWebMode(true);
+          } else {
+            setLegacyWebMode(false);
+          }
+        })
+        .finally(() => setModeResolved(true));
+      return;
+    }
+
+    warmUpSignalingPool();
+
+    const params = new URLSearchParams(window.location.search);
+    const rawInvite = params.get('invite');
+    if (rawInvite) {
+      const clean = normalizePairingCode(rawInvite);
+      if (clean.length === 6) {
+        setInviteCode(clean);
+        window.location.href = `sentinelcam://wake?code=${clean}`;
       }
+    }
 
-      const rawCode = params.get('code');
-      if (rawCode) {
-        const clean = normalizePairingCode(rawCode);
-        if (clean.length === 6) {
-          setSharedAccessCode(clean);
-        }
+    const rawCode = params.get('code');
+    if (rawCode) {
+      const clean = normalizePairingCode(rawCode);
+      if (clean.length === 6) {
+        setSharedAccessCode(clean);
       }
     }
   }, [nativeAndroid]);
@@ -110,10 +138,12 @@ export const App: React.FC = () => {
     ? `intent://wake?code=${inviteCode}#Intent;scheme=sentinelcam;package=com.sentinelcam.app;end`
     : '#';
 
+  const showCoachMode = nativeAndroid && !legacyWebMode;
+
   return (
     <AppErrorBoundary>
       <div className="min-h-screen overflow-x-hidden bg-[#f5f6f8] text-gray-900 dark:bg-[#0b0e14] dark:text-gray-100">
-        {!inChildSession && (
+        {!inChildSession && !showCoachMode && (
           <HeaderBar
             isNativeAndroid={nativeAndroid}
             brokerConnected={brokerConnected}
@@ -151,7 +181,15 @@ export const App: React.FC = () => {
 
         <main>
           {nativeAndroid ? (
-            <AndroidEmitterView isNativeAndroid={true} />
+            !modeResolved ? (
+              <div className="flex min-h-screen items-center justify-center">
+                <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-white/20 dark:border-t-white" />
+              </div>
+            ) : legacyWebMode ? (
+              <AndroidEmitterView isNativeAndroid={true} />
+            ) : (
+              <CoachHomeView onOpenLegacyWebMode={() => setLegacyWebMode(true)} />
+            )
           ) : (
             <ControlStationView
               onBrokerHealthChange={handleBrokerHealth}

@@ -1,0 +1,898 @@
+package com.sentinelcam.app.coach
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.SystemClock
+import android.util.Base64
+import com.sentinelcam.app.control.ScreenTimeHelper
+import com.sentinelcam.app.crypto.CryptoProtocol
+import com.sentinelcam.app.crypto.KeystoreVault
+import org.json.JSONArray
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Persistent state, deterministic anti-cheat virtual bank, dynamic mood engine,
+ * custom avatar photo storage, and hardware-encrypted API keys for the Autonomous AI Coach.
+ */
+class CoachStore(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val safeContext: Context = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        appContext.createDeviceProtectedStorageContext()
+    } else {
+        appContext
+    }
+
+    private val prefs: SharedPreferences =
+        safeContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    val db: CoachDb = CoachDb.get(safeContext)
+
+    /* ==================== CORE PROFILE & COMMITMENT ==================== */
+
+    var coachEnabled: Boolean
+        get() = prefs.getBoolean(K_ENABLED, false)
+        set(value) { prefs.edit().putBoolean(K_ENABLED, value).commit() }
+
+    var coachName: String
+        get() = prefs.getString(K_COACH_NAME, "Claire")?.trim().orEmpty().ifEmpty { "Claire" }
+        set(value) { prefs.edit().putString(K_COACH_NAME, value.trim().take(28).ifEmpty { "Claire" }).commit() }
+
+    var userName: String
+        get() = prefs.getString(K_USER_NAME, "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString(K_USER_NAME, value.trim().take(28)).commit() }
+
+    /** 1 = Bienveillante, 2 = Structurée, 3 = Autoritaire, 4 = Inflexible */
+    var baseStrictness: Int
+        get() = prefs.getInt(K_BASE_STRICTNESS, 3).coerceIn(1, 4)
+        set(value) { prefs.edit().putInt(K_BASE_STRICTNESS, value.coerceIn(1, 4)).commit() }
+
+    /** 1 = Stable, 2 = Réactive, 3 = Imprévisible (sautes d'humeur naturelles) */
+    var moodVolatility: Int
+        get() = prefs.getInt(K_MOOD_VOLATILITY, 3).coerceIn(1, 3)
+        set(value) { prefs.edit().putInt(K_MOOD_VOLATILITY, value.coerceIn(1, 3)).commit() }
+
+    var commitmentDays: Int
+        get() = prefs.getInt(K_COMMIT_DAYS, 14).coerceIn(1, 90)
+        set(value) { prefs.edit().putInt(K_COMMIT_DAYS, value.coerceIn(1, 90)).commit() }
+
+    var commitmentStartMs: Long
+        get() = prefs.getLong(K_COMMIT_START, 0L)
+        set(value) { prefs.edit().putLong(K_COMMIT_START, value).commit() }
+
+    var commitmentEndMs: Long
+        get() = prefs.getLong(K_COMMIT_END, 0L)
+        set(value) { prefs.edit().putLong(K_COMMIT_END, value).commit() }
+
+    fun isCommitmentActiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!coachEnabled) return false
+        val end = commitmentEndMs
+        return end <= 0L || end > nowMs
+    }
+
+    /** Packages initially placed under Coach control (distractions list). */
+    fun getManagedDistractionPackages(): Set<String> {
+        synchronized(LOCK) {
+            val raw = prefs.getString(K_MANAGED_PKGS, null) ?: return emptySet()
+            return try {
+                val arr = JSONArray(raw)
+                val out = LinkedHashSet<String>()
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i, "").trim()
+                    if (p.isNotEmpty()) out.add(p)
+                }
+                out
+            } catch (_: Throwable) {
+                emptySet()
+            }
+        }
+    }
+
+    fun setManagedDistractionPackages(pkgs: Collection<String>) {
+        synchronized(LOCK) {
+            val arr = JSONArray()
+            for (p in pkgs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+                arr.put(p)
+            }
+            prefs.edit().putString(K_MANAGED_PKGS, arr.toString()).commit()
+        }
+    }
+
+    /* ==================== CUSTOM AVATAR PHOTO (LOCAL ONLY) ==================== */
+
+    private fun avatarFile(): File = File(safeContext.filesDir, "coach_avatar_v37.jpg")
+
+    fun hasAvatar(): Boolean = avatarFile().exists() && avatarFile().length() > 100L
+
+    fun saveAvatarFromDataUrl(dataUrlOrBase64: String): Boolean {
+        return try {
+            val cleanB64 = dataUrlOrBase64.substringAfter("base64,", dataUrlOrBase64).trim()
+            if (cleanB64.isEmpty()) return false
+            val rawBytes = Base64.decode(cleanB64, Base64.DEFAULT)
+            if (rawBytes.isEmpty()) return false
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (maxDim / sample > 640) sample *= 2
+            val bmp = BitmapFactory.decodeByteArray(
+                rawBytes,
+                0,
+                rawBytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: return false
+
+            // Center square crop -> 512x512 crisp JPEG
+            val side = minOf(bmp.width, bmp.height).coerceAtLeast(1)
+            val x = ((bmp.width - side) / 2).coerceAtLeast(0)
+            val y = ((bmp.height - side) / 2).coerceAtLeast(0)
+            val square = Bitmap.createBitmap(bmp, x, y, side, side)
+            val scaled = if (side > 512) Bitmap.createScaledBitmap(square, 512, 512, true) else square
+
+            val f = avatarFile()
+            FileOutputStream(f).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 84, fos)
+            }
+            if (scaled !== square) scaled.recycle()
+            if (square !== bmp) square.recycle()
+            bmp.recycle()
+            prefs.edit().putLong(K_AVATAR_VERSION, System.currentTimeMillis()).commit()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun clearAvatar() {
+        try {
+            avatarFile().delete()
+            prefs.edit().putLong(K_AVATAR_VERSION, System.currentTimeMillis()).commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun loadAvatarBitmap(maxPx: Int = 256): Bitmap? {
+        val f = avatarFile()
+        if (!f.exists() || f.length() < 100L) return null
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, opts)
+            val dim = maxOf(opts.outWidth, opts.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (dim / sample > maxPx) sample *= 2
+            BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun getAvatarDataUrl(): String? {
+        val f = avatarFile()
+        if (!f.exists() || f.length() < 100L) return null
+        return try {
+            val bytes = f.readBytes()
+            "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun getAvatarBytes(): ByteArray? {
+        val f = avatarFile()
+        if (!f.exists() || f.length() < 100L) return null
+        return try {
+            val bmp = loadAvatarBitmap(512) ?: return f.readBytes()
+            val bos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 86, bos)
+            bmp.recycle()
+            bos.toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /* ==================== DYNAMIC MOOD / SAUTE D'HUMEUR ENGINE ==================== */
+
+    /** 0..100: 0-22 SATISFAITE, 23-48 VIGILANTE, 49-74 SEVERITE, 75-100 INFLEXIBLE */
+    var moodScore: Int
+        get() = prefs.getInt(K_MOOD_SCORE, defaultMoodForStrictness(baseStrictness)).coerceIn(0, 100)
+        set(value) { prefs.edit().putInt(K_MOOD_SCORE, value.coerceIn(0, 100)).commit() }
+
+    var moodReason: String
+        get() = prefs.getString(K_MOOD_REASON, "Prise en main du contrôle") ?: ""
+        set(value) { prefs.edit().putString(K_MOOD_REASON, value.trim().take(120)).commit() }
+
+    var moodUpdatedAtMs: Long
+        get() = prefs.getLong(K_MOOD_UPDATED_AT, 0L)
+        set(value) { prefs.edit().putLong(K_MOOD_UPDATED_AT, value).commit() }
+
+    fun getMoodState(score: Int = moodScore): String = when {
+        score <= 22 -> MOOD_SATISFAITE
+        score <= 48 -> MOOD_VIGILANTE
+        score <= 74 -> MOOD_SEVERITE
+        else -> MOOD_INFLEXIBLE
+    }
+
+    fun getMoodLabelFr(score: Int = moodScore): String = when (getMoodState(score)) {
+        MOOD_SATISFAITE -> "Calme · Satisfaite"
+        MOOD_VIGILANTE -> "Vigilante · Ferme"
+        MOOD_SEVERITE -> "Sévère · Exigeante"
+        else -> "Inflexible · Contrôle dur"
+    }
+
+    fun adjustMood(delta: Int, reason: String? = null): Int {
+        synchronized(LOCK) {
+            val floor = when (baseStrictness) {
+                4 -> 42
+                3 -> 24
+                2 -> 12
+                else -> 0
+            }
+            val next = (moodScore + delta).coerceIn(floor, 100)
+            moodScore = next
+            if (!reason.isNullOrBlank()) {
+                moodReason = reason.trim().take(120)
+            }
+            moodUpdatedAtMs = System.currentTimeMillis()
+            return next
+        }
+    }
+
+    fun getMoodPriceMultiplier(): Double {
+        val base = when (getMoodState()) {
+            MOOD_SATISFAITE -> 0.90
+            MOOD_VIGILANTE -> 1.05
+            MOOD_SEVERITE -> 1.38
+            else -> 1.85
+        }
+        val extraBoost = if (priceBoostUntilMs > System.currentTimeMillis()) priceBoostMultiplier else 1.0
+        return (base * extraBoost).coerceIn(0.75, 2.80)
+    }
+
+    var priceBoostMultiplier: Double
+        get() = prefs.getFloat(K_PRICE_BOOST_MULT, 1.0f).toDouble().coerceIn(1.0, 2.5)
+        set(value) { prefs.edit().putFloat(K_PRICE_BOOST_MULT, value.toFloat().coerceIn(1.0f, 2.5f)).commit() }
+
+    var priceBoostUntilMs: Long
+        get() = prefs.getLong(K_PRICE_BOOST_UNTIL, 0L)
+        set(value) { prefs.edit().putLong(K_PRICE_BOOST_UNTIL, value).commit() }
+
+    /* ==================== DETERMINISTIC ANTI-CHEAT VIRTUAL BANK ==================== */
+
+    var monthlySalary: Int
+        get() = prefs.getInt(K_MONTHLY_SALARY, 1000).coerceIn(100, 100_000)
+        set(value) { prefs.edit().putInt(K_MONTHLY_SALARY, value.coerceIn(100, 100_000)).commit() }
+
+    var currencyLabel: String
+        get() = prefs.getString(K_CURRENCY_LABEL, "cr")?.trim().orEmpty().ifEmpty { "cr" }
+        set(value) { prefs.edit().putString(K_CURRENCY_LABEL, value.trim().take(6).ifEmpty { "cr" }).commit() }
+
+    var balance: Int
+        get() = prefs.getInt(K_BALANCE, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_BALANCE, value.coerceAtLeast(0)).commit() }
+
+    var savingsBalance: Int
+        get() = prefs.getInt(K_SAVINGS_BALANCE, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_SAVINGS_BALANCE, value.coerceAtLeast(0)).commit() }
+
+    var pendingAdvanceDebt: Int
+        get() = prefs.getInt(K_ADVANCE_DEBT, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_ADVANCE_DEBT, value.coerceAtLeast(0)).commit() }
+
+    var lastPaydayMs: Long
+        get() = prefs.getLong(K_LAST_PAYDAY_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_PAYDAY_MS, value).commit() }
+
+    var nextPaydayMs: Long
+        get() = prefs.getLong(K_NEXT_PAYDAY_MS, 0L)
+        set(value) { prefs.edit().putLong(K_NEXT_PAYDAY_MS, value).commit() }
+
+    var paydayElapsedAnchorMs: Long
+        get() = prefs.getLong(K_PAYDAY_ELAPSED, 0L)
+        set(value) { prefs.edit().putLong(K_PAYDAY_ELAPSED, value).commit() }
+
+    var lastSavingsBonusMs: Long
+        get() = prefs.getLong(K_LAST_SAVINGS_BONUS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_SAVINGS_BONUS, value).commit() }
+
+    var spendingFreezeUntilMs: Long
+        get() = prefs.getLong(K_SPENDING_FREEZE_UNTIL, 0L)
+        set(value) { prefs.edit().putLong(K_SPENDING_FREEZE_UNTIL, value).commit() }
+
+    var streakDays: Int
+        get() = prefs.getInt(K_STREAK_DAYS, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_STREAK_DAYS, value.coerceAtLeast(0)).commit() }
+
+    var lastStreakDayKey: String
+        get() = prefs.getString(K_LAST_STREAK_DAY, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_STREAK_DAY, value).commit() }
+
+    fun isSpendingFrozenNow(nowMs: Long = System.currentTimeMillis()): Boolean =
+        spendingFreezeUntilMs > nowMs
+
+    fun getDailyChallengeEarnCap(): Int = (monthlySalary * 15 / 100).coerceIn(30, 500)
+
+    fun getDailyChallengeEarnedToday(): Int {
+        val today = todayDateKey()
+        if (prefs.getString(K_CHAL_EARN_DAY, "") != today) return 0
+        return prefs.getInt(K_CHAL_EARN_TODAY, 0).coerceAtLeast(0)
+    }
+
+    private fun addDailyChallengeEarned(amount: Int) {
+        val today = todayDateKey()
+        val prev = if (prefs.getString(K_CHAL_EARN_DAY, "") == today) prefs.getInt(K_CHAL_EARN_TODAY, 0) else 0
+        prefs.edit()
+            .putString(K_CHAL_EARN_DAY, today)
+            .putInt(K_CHAL_EARN_TODAY, prev + amount)
+            .commit()
+    }
+
+    fun getPurchasesTodayCount(): Int {
+        val today = todayDateKey()
+        if (prefs.getString(K_PURCHASES_DAY, "") != today) return 0
+        return prefs.getInt(K_PURCHASES_TODAY, 0).coerceAtLeast(0)
+    }
+
+    fun incrementPurchasesToday(): Int {
+        val today = todayDateKey()
+        val prev = if (prefs.getString(K_PURCHASES_DAY, "") == today) prefs.getInt(K_PURCHASES_TODAY, 0) else 0
+        val next = prev + 1
+        prefs.edit().putString(K_PURCHASES_DAY, today).putInt(K_PURCHASES_TODAY, next).commit()
+        return next
+    }
+
+    fun getBlockedAttemptsToday(): Int {
+        val today = todayDateKey()
+        if (prefs.getString(K_BLOCKED_ATTEMPTS_DAY, "") != today) return 0
+        return prefs.getInt(K_BLOCKED_ATTEMPTS_TODAY, 0).coerceAtLeast(0)
+    }
+
+    fun incrementBlockedAttemptsToday(): Int {
+        val today = todayDateKey()
+        val prev = if (prefs.getString(K_BLOCKED_ATTEMPTS_DAY, "") == today) prefs.getInt(K_BLOCKED_ATTEMPTS_TODAY, 0) else 0
+        val next = prev + 1
+        prefs.edit().putString(K_BLOCKED_ATTEMPTS_DAY, today).putInt(K_BLOCKED_ATTEMPTS_TODAY, next).commit()
+        return next
+    }
+
+    /** Compute fair yet tough dynamic price for a pass of `durationMin` minutes. */
+    fun computePassPrice(durationMin: Int, pkg: String = "", nowMs: Long = System.currentTimeMillis()): Int {
+        val base15 = (monthlySalary / 38.0).coerceAtLeast(15.0)
+        val durationFactor = (durationMin.coerceIn(5, 120) / 15.0)
+        val moodMult = getMoodPriceMultiplier()
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        // Late night or peak work hours cost more!
+        val hourMult = when {
+            hour >= 23 || hour < 6 -> 1.55
+            hour in 9..11 || hour in 14..17 -> 1.25
+            else -> 1.0
+        }
+        val repeatMult = 1.0 + (getPurchasesTodayCount().coerceAtMost(6) * 0.16)
+        val cat = if (pkg.isNotEmpty() && !pkg.startsWith("__") && !pkg.startsWith("cat:")) {
+            ScreenTimeHelper.getAppCategoryForPackage(appContext, pkg)
+        } else null
+        val catMult = when (cat) {
+            "social", "games" -> 1.20
+            "video" -> 1.12
+            else -> 1.0
+        }
+        val raw = base15 * durationFactor * moodMult * hourMult * repeatMult * catMult
+        return (Math.round(raw / 5.0) * 5).toInt().coerceIn(10, (monthlySalary / 2).coerceAtLeast(60))
+    }
+
+    /** Deterministic bank debit (returns null on insufficient funds). */
+    fun debit(amount: Int, kind: String, title: String, detail: String, allowZeroFloor: Boolean = false): CoachTransaction? {
+        val cleanAmt = amount.coerceAtLeast(1)
+        synchronized(LOCK) {
+            val cur = balance
+            val actualDebit = if (allowZeroFloor) {
+                minOf(cur, cleanAmt)
+            } else {
+                if (cur < cleanAmt) return null
+                cleanAmt
+            }
+            val next = (cur - actualDebit).coerceAtLeast(0)
+            balance = next
+            val tx = CoachTransaction(
+                id = "tx-${CryptoProtocol.randomHex(6)}",
+                timestamp = System.currentTimeMillis(),
+                kind = kind,
+                amount = -actualDebit,
+                balanceAfter = next,
+                title = title,
+                detail = detail
+            )
+            db.insertTransaction(tx)
+            return tx
+        }
+    }
+
+    /** Deterministic bank credit (enforces daily challenge cap when `isChallenge = true`). */
+    fun credit(amount: Int, kind: String, title: String, detail: String, isChallenge: Boolean = false): CoachTransaction? {
+        var cleanAmt = amount.coerceAtLeast(1)
+        synchronized(LOCK) {
+            if (isChallenge) {
+                val cap = getDailyChallengeEarnCap()
+                val already = getDailyChallengeEarnedToday()
+                val rem = (cap - already).coerceAtLeast(0)
+                if (rem <= 0) return null
+                cleanAmt = minOf(cleanAmt, rem)
+                addDailyChallengeEarned(cleanAmt)
+            }
+            val next = (balance + cleanAmt).coerceAtMost(monthlySalary * 12)
+            balance = next
+            val tx = CoachTransaction(
+                id = "tx-${CryptoProtocol.randomHex(6)}",
+                timestamp = System.currentTimeMillis(),
+                kind = kind,
+                amount = cleanAmt,
+                balanceAfter = next,
+                title = title,
+                detail = detail
+            )
+            db.insertTransaction(tx)
+            return tx
+        }
+    }
+
+    fun depositToSavings(amount: Int): Pair<Boolean, String> {
+        val cleanAmt = amount.coerceAtLeast(10)
+        synchronized(LOCK) {
+            if (balance < cleanAmt) return Pair(false, "Solde insuffisant ($balance $currencyLabel disponibles).")
+            val tx = debit(cleanAmt, "savings_in", "Virement coffre d’épargne", "Mis de côté dans le coffre sécurisé.")
+                ?: return Pair(false, "Solde insuffisant.")
+            savingsBalance += cleanAmt
+            return Pair(true, "Virement de $cleanAmt $currencyLabel effectué (solde : ${tx.balanceAfter} $currencyLabel).")
+        }
+    }
+
+    fun withdrawFromSavings(amount: Int, penaltyPct: Int = 0): Pair<Boolean, String> {
+        val cleanAmt = amount.coerceAtLeast(10)
+        synchronized(LOCK) {
+            if (savingsBalance < cleanAmt) return Pair(false, "Épargne insuffisante ($savingsBalance $currencyLabel dans le coffre).")
+            val penalty = (cleanAmt * penaltyPct.coerceIn(0, 30)) / 100
+            val net = (cleanAmt - penalty).coerceAtLeast(1)
+            savingsBalance = (savingsBalance - cleanAmt).coerceAtLeast(0)
+            credit(
+                net,
+                "savings_out",
+                "Retrait coffre d’épargne",
+                if (penalty > 0) "Retrait anticipé (-$penalty $currencyLabel de frais)." else "Transfert vers le compte courant."
+            )
+            return Pair(true, "Retrait de $net $currencyLabel effectué${if (penalty > 0) " (frais -$penalty $currencyLabel)" else ""}.")
+        }
+    }
+
+    /**
+     * Checks if monthly salary payday is genuinely due (protected by monotonic elapsedRealtime()
+     * so rolling the phone clock forward cannot mint fake salaries!).
+     */
+    fun checkAndProcessPaydayIfDue(nowMs: Long = System.currentTimeMillis()): CoachTransaction? {
+        synchronized(LOCK) {
+            if (!coachEnabled) return null
+            val dueAt = nextPaydayMs
+            if (dueAt <= 0L || nowMs < dueAt) return null
+
+            // Anti-date-cheat monotonic check if same boot session
+            val anchorElapsed = paydayElapsedAnchorMs
+            val curElapsed = SystemClock.elapsedRealtime()
+            val lastPay = lastPaydayMs
+            if (anchorElapsed > 0L && lastPay > 0L && curElapsed >= anchorElapsed) {
+                val wallDelta = nowMs - lastPay
+                val monoDelta = curElapsed - anchorElapsed
+                // If wall clock jumped > 2 days ahead of monotonic uptime inside one boot, refuse fake payday!
+                if (wallDelta - monoDelta > 2L * 24L * 3600_000L) {
+                    return null
+                }
+            }
+
+            val debt = pendingAdvanceDebt
+            val netPay = (monthlySalary - debt).coerceAtLeast(monthlySalary / 2)
+            val paidDebt = (monthlySalary - netPay).coerceAtMost(debt)
+            pendingAdvanceDebt = (debt - paidDebt).coerceAtLeast(0)
+
+            val tx = credit(
+                netPay,
+                "salary",
+                "Salaire mensuel fixe",
+                if (paidDebt > 0) "Versement mensuel (avance déduite : -$paidDebt $currencyLabel)." else "Versement automatique du salaire mensuel."
+            )
+            lastPaydayMs = nowMs
+            nextPaydayMs = nowMs + PAYDAY_INTERVAL_MS
+            paydayElapsedAnchorMs = curElapsed
+            return tx
+        }
+    }
+
+    /** Weekly +5% savings interest if savings >= 50 and untouched for 7 days. */
+    fun checkAndProcessSavingsBonusIfDue(nowMs: Long = System.currentTimeMillis()): CoachTransaction? {
+        synchronized(LOCK) {
+            if (!coachEnabled || savingsBalance < 50) return null
+            val last = lastSavingsBonusMs
+            if (last > 0L && (nowMs - last) < 7L * 24L * 3600_000L) return null
+            if (last == 0L) {
+                lastSavingsBonusMs = nowMs
+                return null
+            }
+            val bonus = (savingsBalance * 5 / 100).coerceIn(5, monthlySalary / 5)
+            savingsBalance += bonus
+            lastSavingsBonusMs = nowMs
+            val tx = CoachTransaction(
+                id = "tx-${CryptoProtocol.randomHex(6)}",
+                timestamp = nowMs,
+                kind = "bonus",
+                amount = bonus,
+                balanceAfter = balance,
+                title = "Prime d’épargne (+5 %)",
+                detail = "Intérêts ajoutés directement dans le coffre ($savingsBalance $currencyLabel)."
+            )
+            db.insertTransaction(tx)
+            return tx
+        }
+    }
+
+    /* ==================== ACTIVE PASS LOOKUP (USED BY APPLOCKMONITOR AT 0ms) ==================== */
+
+    fun hasActivePassFor(pkg: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!coachEnabled || pkg.isEmpty()) return false
+        val passes = db.queryActivePasses(nowMs)
+        if (passes.isEmpty()) return false
+        val cat = ScreenTimeHelper.getAppCategoryForPackage(appContext, pkg)
+        return passes.any { p ->
+            p.targetPkg == "__global__" ||
+                p.targetPkg == pkg ||
+                (cat != null && p.targetPkg == "cat:$cat")
+        }
+    }
+
+    fun grantTimedPass(targetPkg: String, targetName: String, durationMin: Int, nowMs: Long = System.currentTimeMillis()): CoachPass {
+        val dur = durationMin.coerceIn(5, 180)
+        db.deletePassesForTarget(targetPkg)
+        val pass = CoachPass(
+            id = "pass-${CryptoProtocol.randomHex(5)}",
+            targetPkg = targetPkg,
+            targetName = targetName.ifBlank { targetPkg },
+            grantedAt = nowMs,
+            expiresAt = nowMs + dur * 60_000L,
+            warned5m = dur <= 5
+        )
+        db.upsertPass(pass)
+        return pass
+    }
+
+    /* ==================== ENCRYPTED API KEYS & QUOTA ACCOUNTING ==================== */
+
+    var geminiApiKey: String
+        get() = KeystoreVault.decrypt(prefs.getString(K_GEMINI_KEY, null))?.trim().orEmpty()
+        set(value) {
+            val clean = value.trim()
+            if (clean.isEmpty()) prefs.edit().remove(K_GEMINI_KEY).commit()
+            else prefs.edit().putString(K_GEMINI_KEY, KeystoreVault.encrypt(clean)).commit()
+        }
+
+    var groqApiKey: String
+        get() = KeystoreVault.decrypt(prefs.getString(K_GROQ_KEY, null))?.trim().orEmpty()
+        set(value) {
+            val clean = value.trim()
+            if (clean.isEmpty()) prefs.edit().remove(K_GROQ_KEY).commit()
+            else prefs.edit().putString(K_GROQ_KEY, KeystoreVault.encrypt(clean)).commit()
+        }
+
+    /** "auto" | "gemini" | "groq" | "offline" */
+    var preferredProvider: String
+        get() = prefs.getString(K_PROVIDER, "auto") ?: "auto"
+        set(value) { prefs.edit().putString(K_PROVIDER, value).commit() }
+
+    var lastEngineUsed: String
+        get() = prefs.getString(K_LAST_ENGINE, "offline") ?: "offline"
+        set(value) { prefs.edit().putString(K_LAST_ENGINE, value).commit() }
+
+    var geminiCooldownUntilMs: Long
+        get() = prefs.getLong(K_GEMINI_COOL, 0L)
+        set(value) { prefs.edit().putLong(K_GEMINI_COOL, value).commit() }
+
+    var geminiLiteCooldownUntilMs: Long
+        get() = prefs.getLong(K_GEMINI_LITE_COOL, 0L)
+        set(value) { prefs.edit().putLong(K_GEMINI_LITE_COOL, value).commit() }
+
+    var groqCooldownUntilMs: Long
+        get() = prefs.getLong(K_GROQ_COOL, 0L)
+        set(value) { prefs.edit().putLong(K_GROQ_COOL, value).commit() }
+
+    fun getApiCallsToday(): Int {
+        val today = todayDateKey()
+        if (prefs.getString(K_API_CALLS_DAY, "") != today) return 0
+        return prefs.getInt(K_API_CALLS_TODAY, 0).coerceAtLeast(0)
+    }
+
+    fun incrementApiCallsToday(): Int {
+        val today = todayDateKey()
+        val prev = if (prefs.getString(K_API_CALLS_DAY, "") == today) prefs.getInt(K_API_CALLS_TODAY, 0) else 0
+        val next = prev + 1
+        prefs.edit().putString(K_API_CALLS_DAY, today).putInt(K_API_CALLS_TODAY, next).commit()
+        return next
+    }
+
+    /* ==================== PROACTIVE TIMERS & OFFLINE MULTI-TURN CONTEXT ==================== */
+
+    var lastProactiveMsgAtMs: Long
+        get() = prefs.getLong(K_LAST_PROACTIVE_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_PROACTIVE_MS, value).commit() }
+
+    var lastProactiveApiAtMs: Long
+        get() = prefs.getLong(K_LAST_PROACTIVE_API_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_PROACTIVE_API_MS, value).commit() }
+
+    var lastMorningBriefDay: String
+        get() = prefs.getString(K_LAST_MORNING_DAY, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_MORNING_DAY, value).commit() }
+
+    var lastEveningBriefDay: String
+        get() = prefs.getString(K_LAST_EVENING_DAY, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_EVENING_DAY, value).commit() }
+
+    var lastRandomMoodSwingAtMs: Long
+        get() = prefs.getLong(K_LAST_SWING_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_SWING_MS, value).commit() }
+
+    var lastDiscussedPkg: String
+        get() = prefs.getString(K_LAST_PKG, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_PKG, value).commit() }
+
+    var lastDiscussedAppName: String
+        get() = prefs.getString(K_LAST_APP_NAME, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_APP_NAME, value).commit() }
+
+    var consecutivePushbacks: Int
+        get() = prefs.getInt(K_PUSHBACKS, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_PUSHBACKS, value.coerceAtLeast(0)).commit() }
+
+    var pendingNegotiatePkg: String
+        get() = prefs.getString(K_PENDING_NEG_PKG, "") ?: ""
+        set(value) { prefs.edit().putString(K_PENDING_NEG_PKG, value).commit() }
+
+    var pendingNegotiateAppName: String
+        get() = prefs.getString(K_PENDING_NEG_APP, "") ?: ""
+        set(value) { prefs.edit().putString(K_PENDING_NEG_APP, value).commit() }
+
+    fun getRecentTemplateIds(): List<String> {
+        val raw = prefs.getString(K_RECENT_TPL, "") ?: ""
+        return raw.split(",").filter { it.isNotEmpty() }
+    }
+
+    fun recordTemplateId(id: String) {
+        val list = getRecentTemplateIds().filter { it != id }.toMutableList()
+        list.add(0, id)
+        prefs.edit().putString(K_RECENT_TPL, list.take(18).joinToString(",")).commit()
+    }
+
+    /* ==================== LOCAL PHOTO BANK OVERLAY (10s - 180s) ==================== */
+
+    var photoBankFolderPath: String
+        get() = prefs.getString(K_PHOTO_BANK_PATH, "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString(K_PHOTO_BANK_PATH, value.trim().take(400)).commit() }
+
+    var photoBankAutoEnabled: Boolean
+        get() = prefs.getBoolean(K_PHOTO_BANK_AUTO, true)
+        set(value) { prefs.edit().putBoolean(K_PHOTO_BANK_AUTO, value).commit() }
+
+    var photoBankMinSec: Int
+        get() = prefs.getInt(K_PHOTO_BANK_MIN_SEC, 15).coerceIn(10, 180)
+        set(value) { prefs.edit().putInt(K_PHOTO_BANK_MIN_SEC, value.coerceIn(10, 180)).commit() }
+
+    var photoBankMaxSec: Int
+        get() = prefs.getInt(K_PHOTO_BANK_MAX_SEC, 90).coerceIn(photoBankMinSec, 180)
+        set(value) { prefs.edit().putInt(K_PHOTO_BANK_MAX_SEC, value.coerceIn(10, 180)).commit() }
+
+    var lastPhotoOrderAtMs: Long
+        get() = prefs.getLong(K_LAST_PHOTO_ORDER_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_PHOTO_ORDER_MS, value).commit() }
+
+    fun getRecentPhotoBankPaths(): List<String> {
+        val raw = prefs.getString(K_RECENT_PHOTO_PATHS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) out.add(s)
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun recordPhotoBankPath(path: String) {
+        val list = getRecentPhotoBankPaths().filter { it != path }.toMutableList()
+        list.add(0, path)
+        val arr = JSONArray()
+        for (p in list.take(16)) arr.put(p)
+        prefs.edit().putString(K_RECENT_PHOTO_PATHS, arr.toString()).commit()
+    }
+
+    /** Mood-weighted duration inside [photoBankMinSec .. photoBankMaxSec] (always 10s..180s). */
+    fun pickRandomOrderDurationSec(): Int {
+        val lo = photoBankMinSec.coerceIn(10, 180)
+        val hi = photoBankMaxSec.coerceIn(lo, 180)
+        if (lo == hi) return lo
+        val span = hi - lo
+        val range = when (getMoodState()) {
+            MOOD_INFLEXIBLE -> (lo + (span * 0.55).toInt())..hi
+            MOOD_SEVERITE -> (lo + (span * 0.30).toInt())..hi
+            MOOD_VIGILANTE -> lo..(lo + (span * 0.70).toInt()).coerceAtLeast(lo)
+            else -> lo..(lo + (span * 0.45).toInt()).coerceAtLeast(lo)
+        }
+        return kotlin.random.Random.nextInt(range.first, range.last + 1).coerceIn(10, 180)
+    }
+
+    /* ==================== INITIALIZE & RESET CONTRACT ==================== */
+
+    fun activateContract(
+        coachName: String,
+        userName: String,
+        baseStrictness: Int,
+        moodVolatility: Int,
+        monthlySalary: Int,
+        currencyLabel: String,
+        commitmentDays: Int,
+        managedPackages: Collection<String>,
+        geminiKey: String?,
+        groqKey: String?
+    ) {
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        this.coachName = coachName
+        this.userName = userName
+        this.baseStrictness = baseStrictness
+        this.moodVolatility = moodVolatility
+        this.monthlySalary = monthlySalary
+        this.currencyLabel = currencyLabel.ifBlank { "cr" }
+        this.commitmentDays = commitmentDays
+        this.commitmentStartMs = now
+        this.commitmentEndMs = now + commitmentDays.coerceIn(1, 90) * 24L * 3600_000L
+        this.balance = monthlySalary
+        this.savingsBalance = 0
+        this.pendingAdvanceDebt = 0
+        this.lastPaydayMs = now
+        this.nextPaydayMs = now + PAYDAY_INTERVAL_MS
+        this.paydayElapsedAnchorMs = elapsed
+        this.lastSavingsBonusMs = now
+        this.spendingFreezeUntilMs = 0L
+        this.priceBoostMultiplier = 1.0
+        this.priceBoostUntilMs = 0L
+        this.streakDays = 1
+        this.lastStreakDayKey = todayDateKey()
+        this.moodScore = defaultMoodForStrictness(baseStrictness)
+        this.moodReason = "Début de ta période de ${commitmentDays} jours"
+        this.moodUpdatedAtMs = now
+        this.consecutivePushbacks = 0
+        setManagedDistractionPackages(managedPackages)
+        if (!geminiKey.isNullOrBlank()) this.geminiApiKey = geminiKey
+        if (!groqKey.isNullOrBlank()) this.groqApiKey = groqKey
+        this.coachEnabled = true
+
+        db.clearAll()
+        db.insertTransaction(
+            CoachTransaction(
+                id = "tx-init-${CryptoProtocol.randomHex(5)}",
+                timestamp = now,
+                kind = "salary",
+                amount = monthlySalary,
+                balanceAfter = monthlySalary,
+                title = "Premier salaire mensuel fixe",
+                detail = "Budget initial alloué pour le mois ($monthlySalary ${this.currencyLabel})."
+            )
+        )
+        db.insertMemory("Salaire mensuel fixé à $monthlySalary ${this.currencyLabel} pour une période de $commitmentDays jours.", weight = 4)
+        if (managedPackages.isNotEmpty()) {
+            db.insertMemory("A placé ${managedPackages.size} applications sous contrôle dès le départ.", weight = 3)
+        }
+    }
+
+    fun deactivateAndResetAll() {
+        coachEnabled = false
+        commitmentStartMs = 0L
+        commitmentEndMs = 0L
+        spendingFreezeUntilMs = 0L
+        priceBoostUntilMs = 0L
+        consecutivePushbacks = 0
+        pendingNegotiatePkg = ""
+        pendingNegotiateAppName = ""
+        db.clearAll()
+    }
+
+    fun todayDateKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    companion object {
+        private val LOCK = Any()
+        private const val PREFS_NAME = "coach_autonomous_prefs_v37"
+        private const val PAYDAY_INTERVAL_MS = 30L * 24L * 3600_000L
+
+        const val MOOD_SATISFAITE = "SATISFAITE"
+        const val MOOD_VIGILANTE = "VIGILANTE"
+        const val MOOD_SEVERITE = "SEVERITE"
+        const val MOOD_INFLEXIBLE = "INFLEXIBLE"
+
+        private const val K_ENABLED = "coach_enabled"
+        private const val K_COACH_NAME = "coach_name"
+        private const val K_USER_NAME = "user_name"
+        private const val K_BASE_STRICTNESS = "base_strictness"
+        private const val K_MOOD_VOLATILITY = "mood_volatility"
+        private const val K_COMMIT_DAYS = "commit_days"
+        private const val K_COMMIT_START = "commit_start"
+        private const val K_COMMIT_END = "commit_end"
+        private const val K_MANAGED_PKGS = "managed_pkgs"
+        private const val K_AVATAR_VERSION = "avatar_ver"
+
+        private const val K_MOOD_SCORE = "mood_score"
+        private const val K_MOOD_REASON = "mood_reason"
+        private const val K_MOOD_UPDATED_AT = "mood_updated_at"
+        private const val K_PRICE_BOOST_MULT = "price_boost_mult"
+        private const val K_PRICE_BOOST_UNTIL = "price_boost_until"
+
+        private const val K_MONTHLY_SALARY = "monthly_salary"
+        private const val K_CURRENCY_LABEL = "currency_label"
+        private const val K_BALANCE = "balance"
+        private const val K_SAVINGS_BALANCE = "savings_balance"
+        private const val K_ADVANCE_DEBT = "advance_debt"
+        private const val K_LAST_PAYDAY_MS = "last_payday_ms"
+        private const val K_NEXT_PAYDAY_MS = "next_payday_ms"
+        private const val K_PAYDAY_ELAPSED = "payday_elapsed"
+        private const val K_LAST_SAVINGS_BONUS = "last_savings_bonus"
+        private const val K_SPENDING_FREEZE_UNTIL = "spending_freeze_until"
+        private const val K_STREAK_DAYS = "streak_days"
+        private const val K_LAST_STREAK_DAY = "last_streak_day"
+        private const val K_CHAL_EARN_DAY = "chal_earn_day"
+        private const val K_CHAL_EARN_TODAY = "chal_earn_today"
+        private const val K_PURCHASES_DAY = "purchases_day"
+        private const val K_PURCHASES_TODAY = "purchases_today"
+        private const val K_BLOCKED_ATTEMPTS_DAY = "blocked_att_day"
+        private const val K_BLOCKED_ATTEMPTS_TODAY = "blocked_att_today"
+
+        private const val K_GEMINI_KEY = "gemini_api_key_enc"
+        private const val K_GROQ_KEY = "groq_api_key_enc"
+        private const val K_PROVIDER = "preferred_provider"
+        private const val K_LAST_ENGINE = "last_engine_used"
+        private const val K_GEMINI_COOL = "gemini_cool_until"
+        private const val K_GEMINI_LITE_COOL = "gemini_lite_cool_until"
+        private const val K_GROQ_COOL = "groq_cool_until"
+        private const val K_API_CALLS_DAY = "api_calls_day"
+        private const val K_API_CALLS_TODAY = "api_calls_today"
+
+        private const val K_LAST_PROACTIVE_MS = "last_proactive_ms"
+        private const val K_LAST_PROACTIVE_API_MS = "last_proactive_api_ms"
+        private const val K_LAST_MORNING_DAY = "last_morning_day"
+        private const val K_LAST_EVENING_DAY = "last_evening_day"
+        private const val K_LAST_SWING_MS = "last_swing_ms"
+        private const val K_LAST_PKG = "last_discussed_pkg"
+        private const val K_LAST_APP_NAME = "last_discussed_app"
+        private const val K_PUSHBACKS = "consecutive_pushbacks"
+        private const val K_PENDING_NEG_PKG = "pending_neg_pkg"
+        private const val K_PENDING_NEG_APP = "pending_neg_app"
+        private const val K_RECENT_TPL = "recent_tpl_ids"
+        private const val K_PHOTO_BANK_PATH = "photo_bank_folder_path"
+        private const val K_PHOTO_BANK_AUTO = "photo_bank_auto_enabled"
+        private const val K_PHOTO_BANK_MIN_SEC = "photo_bank_min_sec"
+        private const val K_PHOTO_BANK_MAX_SEC = "photo_bank_max_sec"
+        private const val K_LAST_PHOTO_ORDER_MS = "last_photo_order_ms"
+        private const val K_RECENT_PHOTO_PATHS = "recent_photo_bank_paths"
+
+        fun defaultMoodForStrictness(strictness: Int): Int = when (strictness) {
+            1 -> 18
+            2 -> 34
+            3 -> 54
+            else -> 72
+        }
+    }
+}

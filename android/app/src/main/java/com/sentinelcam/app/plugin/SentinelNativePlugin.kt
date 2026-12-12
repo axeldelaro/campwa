@@ -28,6 +28,13 @@ import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import com.sentinelcam.app.coach.CoachControlExecutor
+import com.sentinelcam.app.coach.CoachEventEngine
+import com.sentinelcam.app.coach.CoachLlmClient
+import com.sentinelcam.app.coach.CoachNotificationHelper
+import com.sentinelcam.app.coach.CoachOfflineBrain
+import com.sentinelcam.app.coach.CoachPhotoBankHelper
+import com.sentinelcam.app.coach.CoachStore
 import com.sentinelcam.app.control.ParentAlertPushHelper
 import com.sentinelcam.app.control.ScreenTimeHelper
 import com.sentinelcam.app.control.SentinelAccessibilityService
@@ -100,15 +107,27 @@ class SentinelNativePlugin : Plugin() {
         }
     }
 
+    private val coachStateListener: () -> Unit = {
+        activity?.runOnUiThread {
+            try {
+                val json = CoachEventEngine.buildCoachStateJson(context)
+                notifyListeners("coachStateChanged", JSObject(json.toString()))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     override fun load() {
         super.load()
         prefs = PortalPreferences(context)
         scStore = SelfControlStore(context)
         CameraForegroundService.addStateListener(serviceStateListener)
+        CoachEventEngine.addStateListener(coachStateListener)
     }
 
     override fun handleOnDestroy() {
         CameraForegroundService.removeStateListener(serviceStateListener)
+        CoachEventEngine.removeStateListener(coachStateListener)
         super.handleOnDestroy()
     }
 
@@ -1424,6 +1443,408 @@ class SentinelNativePlugin : Plugin() {
                 call.resolve(JSObject().apply { put("apps", arr) })
             } catch (t: Throwable) {
                 call.reject(t.message ?: "Impossible de lister les applications.")
+            }
+        }.start()
+    }
+
+    /* ==================== V37 AUTONOMOUS AI COACH BRIDGE ==================== */
+
+    private fun resolveCoachState(call: PluginCall) {
+        try {
+            val json = CoachEventEngine.buildCoachStateJson(context)
+            call.resolve(JSObject(json.toString()))
+        } catch (t: Throwable) {
+            call.reject(t.message ?: "Impossible de charger l’état du Coach.")
+        }
+    }
+
+    @PluginMethod
+    fun getCoachState(call: PluginCall) {
+        Thread { resolveCoachState(call) }.start()
+    }
+
+    @PluginMethod
+    fun setupCoachContract(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val coachName = call.getString("coachName", "Claire")?.trim().orEmpty().ifEmpty { "Claire" }
+                val userName = call.getString("userName", "")?.trim().orEmpty()
+                val baseStrictness = (call.getInt("baseStrictness") ?: 3).coerceIn(1, 4)
+                val moodVolatility = (call.getInt("moodVolatility") ?: 3).coerceIn(1, 3)
+                val monthlySalary = (call.getInt("monthlySalary") ?: 1000).coerceIn(100, 100_000)
+                val currencyLabel = call.getString("currencyLabel", "cr")?.trim().orEmpty().ifEmpty { "cr" }
+                val commitmentDays = (call.getInt("commitmentDays") ?: 14).coerceIn(1, 90)
+                val emergencyPin = call.getString("emergencyPin", "")?.trim().orEmpty()
+                val geminiKey = call.getString("geminiApiKey", "")?.trim().orEmpty()
+                val groqKey = call.getString("groqApiKey", "")?.trim().orEmpty()
+                val avatarDataUrl = call.getString("avatarDataUrl", "")?.trim().orEmpty()
+                val blockNewApps = call.getBoolean("quarantineNewApps", false) ?: false
+                val photoBankPath = call.getString("photoBankFolderPath", "")?.trim().orEmpty()
+                val photoBankAuto = call.getBoolean("photoBankAutoEnabled", true) ?: true
+                val photoBankMinSec = (call.getInt("photoBankMinSec") ?: 15).coerceIn(10, 180)
+                val photoBankMaxSec = (call.getInt("photoBankMaxSec") ?: 90).coerceIn(photoBankMinSec, 180)
+
+                val managedPkgs = ArrayList<String>()
+                call.getArray("managedPackages")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optString(i, "").trim()
+                        if (p.isNotEmpty()) managedPkgs.add(p)
+                    }
+                }
+                val blockedCats = LinkedHashSet<String>()
+                call.getArray("blockedCategories")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val c = arr.optString(i, "").trim()
+                        if (c.isNotEmpty()) blockedCats.add(c)
+                    }
+                }
+                val dnsCats = LinkedHashSet<String>()
+                call.getArray("dnsCategories")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val c = arr.optString(i, "").trim()
+                        if (c.isNotEmpty()) dnsCats.add(c)
+                    }
+                }
+
+                if (emergencyPin.length in 4..12) {
+                    prefs.setAdminPin(emergencyPin)
+                    prefs.adminProtectionEnabled = true
+                }
+                if (avatarDataUrl.isNotEmpty()) {
+                    store.saveAvatarFromDataUrl(avatarDataUrl)
+                }
+                if (photoBankPath.isNotEmpty()) {
+                    store.photoBankFolderPath = photoBankPath
+                    store.photoBankAutoEnabled = photoBankAuto
+                    store.photoBankMinSec = photoBankMinSec
+                    store.photoBankMaxSec = photoBankMaxSec
+                }
+
+                store.activateContract(
+                    coachName = coachName,
+                    userName = userName,
+                    baseStrictness = baseStrictness,
+                    moodVolatility = moodVolatility,
+                    monthlySalary = monthlySalary,
+                    currencyLabel = currencyLabel,
+                    commitmentDays = commitmentDays,
+                    managedPackages = managedPkgs,
+                    geminiKey = geminiKey.ifEmpty { null },
+                    groqKey = groqKey.ifEmpty { null }
+                )
+
+                // Activate autonomous local enforcement engine (no website needed!)
+                prefs.parentManaged = true
+                prefs.onboardingCompleted = true
+                prefs.userManuallyStopped = false
+                prefs.autoStartOnBoot = true
+                prefs.surgicalSettingsPinEnabled = true
+                prefs.backdoorGuardEnabled = true
+                prefs.multiWindowGuardEnabled = true
+                prefs.incognitoBlockEnabled = true
+                prefs.parentQuarantineNewApps = blockNewApps
+                prefs.settingsUnlockUntilMs = 0L
+
+                val now = System.currentTimeMillis()
+                val lockUntil = now + commitmentDays * 24L * 3600_000L
+                prefs.clearAllAppLocks()
+                for (p in managedPkgs) {
+                    val label = ScreenTimeHelper.resolveAppName(context.packageManager, p)
+                    prefs.setAppLockRule(p, label, lockUntil)
+                }
+                prefs.setBlockedAppCategories(blockedCats)
+
+                if (dnsCats.isNotEmpty()) {
+                    scStore.setDnsCategories(dnsCats)
+                    scStore.dnsCoupleAppWeb = true
+                    scStore.dnsForceSafeSearch = true
+                    if (SentinelDnsVpnService.hasVpnConsent(context)) {
+                        scStore.dnsVpnEnabled = true
+                        SentinelDnsVpnService.ensureRunningIfEnabled(context)
+                    }
+                }
+
+                // Start background service & real-time Coach engine
+                CameraForegroundService.startFromUi(context)
+                CameraForegroundService.syncAccessChannels(context)
+                CoachEventEngine.start(context)
+                CoachNotificationHelper.ensureChannel(context)
+
+                // Send natural opening message right away!
+                val uGreeting = if (userName.isNotEmpty()) " $userName" else ""
+                val introMsg = when (baseStrictness) {
+                    4 -> "C’est parti$uGreeting. Je prends la main pour les $commitmentDays prochains jours. Ton salaire fixe de $monthlySalary $currencyLabel est sur ton compte — gère-le bien, parce qu’avec moi rien n’est offert."
+                    3 -> "Parfait$uGreeting, je prends le relais pour $commitmentDays jours. Tu démarres avec $monthlySalary $currencyLabel. Si tu veux débloquer une appli, tu viens me parler ici et tu assumes le tarif."
+                    2 -> "C’est en place$uGreeting. On part sur $commitmentDays jours avec un budget fixe de $monthlySalary $currencyLabel. On va garder un rythme propre et efficace."
+                    else -> "Bienvenue$uGreeting. Je t’accompagne pendant $commitmentDays jours avec ton budget de $monthlySalary $currencyLabel. Écris-moi dès que tu as besoin d’un pass ou d’un défi."
+                }
+                CoachEventEngine.postProactiveCoachMessage(context, store, introMsg, notify = false)
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible d’activer le Coach.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun sendCoachMessage(call: PluginCall) {
+        val text = call.getString("text", "")?.trim().orEmpty()
+        if (text.isEmpty()) {
+            call.reject("Message vide.")
+            return
+        }
+        Thread {
+            try {
+                CoachEventEngine.handleUserMessage(context, text, notifyReply = false)
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Erreur d’envoi.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun acceptCoachQuote(call: PluginCall) {
+        val quoteId = call.getString("quoteId", "")?.trim().orEmpty()
+        Thread {
+            val (ok, msg) = CoachControlExecutor.acceptQuote(context, quoteId)
+            CoachEventEngine.notifyCoachStateChanged()
+            if (ok) resolveCoachState(call) else call.reject(msg)
+        }.start()
+    }
+
+    @PluginMethod
+    fun declineCoachQuote(call: PluginCall) {
+        val quoteId = call.getString("quoteId", "")?.trim().orEmpty()
+        Thread {
+            val (ok, msg) = CoachControlExecutor.declineQuote(context, quoteId)
+            CoachEventEngine.notifyCoachStateChanged()
+            if (ok) resolveCoachState(call) else call.reject(msg)
+        }.start()
+    }
+
+    @PluginMethod
+    fun startCoachChallenge(call: PluginCall) {
+        val id = call.getString("challengeId", "")?.trim().orEmpty()
+        Thread {
+            val (ok, msg) = CoachControlExecutor.startChallenge(context, id)
+            CoachEventEngine.notifyCoachStateChanged()
+            if (ok) resolveCoachState(call) else call.reject(msg)
+        }.start()
+    }
+
+    @PluginMethod
+    fun completeCoachChallenge(call: PluginCall) {
+        val id = call.getString("challengeId", "")?.trim().orEmpty()
+        Thread {
+            val (ok, msg) = CoachControlExecutor.completeChallengeNow(context, id)
+            CoachEventEngine.notifyCoachStateChanged()
+            if (ok) resolveCoachState(call) else call.reject(msg)
+        }.start()
+    }
+
+    @PluginMethod
+    fun coachDepositSavings(call: PluginCall) {
+        val amount = call.getInt("amount") ?: 50
+        Thread {
+            val store = CoachStore(context)
+            val (ok, msg) = store.depositToSavings(amount)
+            if (ok) {
+                store.adjustMood(-4, "A placé $amount ${store.currencyLabel} en épargne")
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } else {
+                call.reject(msg)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun coachWithdrawSavings(call: PluginCall) {
+        val amount = call.getInt("amount") ?: 50
+        Thread {
+            val store = CoachStore(context)
+            val penalty = if (store.getMoodState() == CoachStore.MOOD_INFLEXIBLE) 15 else if (store.getMoodState() == CoachStore.MOOD_SEVERITE) 10 else 0
+            val (ok, msg) = store.withdrawFromSavings(amount, penalty)
+            if (ok) {
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } else {
+                call.reject(msg)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateCoachAvatar(call: PluginCall) {
+        val dataUrl = call.getString("dataUrl", "")?.trim().orEmpty()
+        Thread {
+            val store = CoachStore(context)
+            if (dataUrl.isEmpty()) {
+                store.clearAvatar()
+            } else {
+                val saved = store.saveAvatarFromDataUrl(dataUrl)
+                if (!saved) {
+                    call.reject("Image illisible.")
+                    return@Thread
+                }
+            }
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateCoachApiKeys(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                call.getString("geminiApiKey")?.let {
+                    if (it != "__KEEP__") {
+                        store.geminiApiKey = it.trim()
+                        store.geminiCooldownUntilMs = 0L
+                        store.geminiLiteCooldownUntilMs = 0L
+                    }
+                }
+                call.getString("groqApiKey")?.let {
+                    if (it != "__KEEP__") {
+                        store.groqApiKey = it.trim()
+                        store.groqCooldownUntilMs = 0L
+                    }
+                }
+                call.getString("preferredProvider")?.let {
+                    if (it in setOf("auto", "gemini", "groq", "offline")) {
+                        store.preferredProvider = it
+                    }
+                }
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible d’enregistrer les clés.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun testCoachApiKey(call: PluginCall) {
+        val provider = call.getString("provider", "gemini") ?: "gemini"
+        val apiKey = call.getString("apiKey", "")?.trim().orEmpty()
+        Thread {
+            val (ok, msg) = CoachLlmClient.testApiKey(provider, apiKey)
+            call.resolve(JSObject().apply {
+                put("ok", ok)
+                put("message", msg)
+            })
+        }.start()
+    }
+
+    @PluginMethod
+    fun clearPendingNegotiation(call: PluginCall) {
+        val store = CoachStore(context)
+        store.pendingNegotiatePkg = ""
+        store.pendingNegotiateAppName = ""
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun browseDeviceFolders(call: PluginCall) {
+        val rawPath = call.getString("path")
+        Thread {
+            try {
+                val res = CoachPhotoBankHelper.browseFolders(rawPath)
+                val foldersArr = JSArray()
+                for (f in res.folders) {
+                    foldersArr.put(JSObject().apply {
+                        put("name", f.name)
+                        put("path", f.path)
+                        put("isHidden", f.isHidden)
+                        put("hasChildren", f.hasChildren)
+                    })
+                }
+                call.resolve(JSObject().apply {
+                    put("currentPath", res.currentPath)
+                    put("parentPath", res.parentPath ?: JSONObject.NULL)
+                    put("rootPath", res.rootPath)
+                    put("photoCountRecursive", res.photoCountRecursive)
+                    put("folders", foldersArr)
+                })
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de parcourir les dossiers.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateCoachPhotoBank(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                call.getString("folderPath")?.let { store.photoBankFolderPath = it.trim() }
+                call.getBoolean("autoEnabled")?.let { store.photoBankAutoEnabled = it }
+                val minSec = call.getInt("minSec")?.coerceIn(10, 180)
+                val maxSec = call.getInt("maxSec")?.coerceIn(10, 180)
+                if (minSec != null) store.photoBankMinSec = minSec
+                if (maxSec != null) store.photoBankMaxSec = maxSec.coerceAtLeast(store.photoBankMinSec)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible d’enregistrer la banque de photos.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun testCoachPhotoOrder(call: PluginCall) {
+        val durSec = (call.getInt("durationSec") ?: 10).coerceIn(10, 180)
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val order = CoachOfflineBrain.pickPhotoOrderDirective(store)
+                val res = CoachControlExecutor.triggerPhotoBankOrderNow(
+                    context = context,
+                    orderText = order,
+                    durationSec = durSec,
+                    rewardCredits = 30,
+                    requireAck = false,
+                    store = store,
+                    postFollowUpChat = true
+                )
+                if (!res.ok) {
+                    call.reject(res.detail.ifBlank { "Affichage impossible." })
+                    return@Thread
+                }
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Test impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun deactivateCoachWithPin(call: PluginCall) {
+        val pin = call.getString("pin", "")?.trim().orEmpty()
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val now = System.currentTimeMillis()
+                val periodExpired = store.commitmentEndMs > 0L && now >= store.commitmentEndMs
+                val pinValid = !prefs.hasAdminPin() || prefs.verifyAdminPin(pin)
+                if (!periodExpired && !pinValid) {
+                    call.reject("Code PIN d’urgence incorrect.")
+                    return@Thread
+                }
+                store.deactivateAndResetAll()
+                prefs.revokeAllParentRightsAndReset()
+                scStore.dnsVpnEnabled = false
+                SentinelDnsVpnService.stopService(context)
+                com.sentinelcam.app.control.AccessibilityPinShieldOverlay.hide()
+                com.sentinelcam.app.control.ReadOnlyScreenOverlay.hide()
+                CameraForegroundService.stopPortal(context)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Erreur de désactivation.")
             }
         }.start()
     }

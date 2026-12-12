@@ -24,6 +24,8 @@ import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sentinelcam.app.MainActivity
+import com.sentinelcam.app.coach.CoachEventEngine
+import com.sentinelcam.app.coach.CoachStore
 import com.sentinelcam.app.control.AppLockMonitor
 import com.sentinelcam.app.control.DeviceSecurityMonitor
 import com.sentinelcam.app.control.FlashOverlayManager
@@ -164,15 +166,18 @@ class CameraForegroundService : Service() {
             notifyStateListeners()
         }
         appLockMonitor = AppLockMonitor(applicationContext, prefs).also { it.start() }
+        CoachEventEngine.start(applicationContext)
         SentinelAccessibilityService.addConnectionListener(accessibilityConnectionListener)
         DeviceSecurityMonitor.checkSimState(applicationContext, prefs)
-        // v34: Retire Self-Control & global Play Store/Settings locks so general Settings & Play Store stay 100% open
+        // v34: Keep general Settings & Play Store 100% open; preserve Coach-managed focus/reels rules when Coach Mode is active
         try {
             com.sentinelcam.app.selfcontrol.SelfControlStore(applicationContext).selfControlEnabled = false
             prefs.blockSettingsAndStore = false
-            prefs.schoolModeUntilMs = 0L
-            prefs.reelsSwipeLimit = 0
-            prefs.reelsCooldownUntilMs = 0L
+            if (!CoachStore(applicationContext).coachEnabled) {
+                prefs.schoolModeUntilMs = 0L
+                prefs.reelsSwipeLimit = 0
+                prefs.reelsCooldownUntilMs = 0L
+            }
         } catch (_: Throwable) {
         }
         // v33: One-time clean migration off legacy MDM policies so previously enrolled devices never keep orphaned locks
@@ -304,6 +309,7 @@ class CameraForegroundService : Service() {
         gpsTrackerState = "disabled"
         try { appLockMonitor?.destroy() } catch (_: Throwable) {}
         appLockMonitor = null
+        try { CoachEventEngine.stop() } catch (_: Throwable) {}
         timelineActive = false
         aiShieldActive = false
         aiShieldAutonomous = false
@@ -505,6 +511,19 @@ class CameraForegroundService : Service() {
     }
 
     private fun ensureSignalingRunning(forceRebuild: Boolean) {
+        val coachStandalone = try {
+            CoachStore(applicationContext).coachEnabled && prefs.parentFamilyKey.isEmpty() && pendingPairCode.isNullOrEmpty()
+        } catch (_: Throwable) {
+            false
+        }
+        if (coachStandalone) {
+            val prev = signalingEngine
+            signalingEngine = null
+            try { prev?.destroy() } catch (_: Throwable) {}
+            mqttConnected = false
+            activeBrokerLabel = "Mode Autonome"
+            return
+        }
         if (signalingEngine == null || forceRebuild) {
             val prev = signalingEngine
             signalingEngine = null
@@ -3085,7 +3104,10 @@ class CameraForegroundService : Service() {
             "intercom" -> "Haut-parleur"
             else -> "Caméra"
         }
+        val coach = try { CoachStore(applicationContext) } catch (_: Throwable) { null }
+        val coachActive = coach?.coachEnabled == true
         val title = when {
+            coachActive -> "${coach!!.coachName} · Contrôle autonome"
             prefs.parentManaged && intercomActive -> "Audio administrateur actif"
             prefs.parentManaged && isStreaming -> "$streamKind actif"
             prefs.parentManaged -> "AdminHub · Administration active"
@@ -3097,6 +3119,7 @@ class CameraForegroundService : Service() {
         }
 
         val subtitle = when {
+            coachActive -> "${coach!!.getMoodLabelFr()} · Solde : ${coach.balance} ${coach.currencyLabel}"
             prefs.parentManaged -> "Appareil géré par l’administrateur"
             intercomActive -> "Diffusion vocale en direct sur le haut-parleur"
             isStreaming && currentMediaMode == "screen" -> "Votre écran est partagé en direct"
