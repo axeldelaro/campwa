@@ -218,8 +218,132 @@ object CoachOfflineBrain {
             })
             return CoachBrainDecision(
                 reply = "Tu veux jouer à quitte ou double$uName ? Très bien. $stake $cur sur la table : tu tiens ${CoachControlExecutor.formatMin(dur)} sans ouvrir aucune distraction, tu doubles la mise. Si tu craques, je prends tes $stake $cur et je verrouille tout 2 heures. Tu signes ?",
-                moodDelta = 2,
-                moodReason = "Lance un Quitte ou Double",
+                moodDelta = moodDelta + 2,
+                moodReason = moodReason ?: "Lance un Quitte ou Double",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +2
+            )
+        }
+
+        // 0d. POMODORO / SILENCE SPRINT / IMMEDIATE BEDTIME
+        if (matchesAny(norm, "pomodoro", "sprint silence", "silence total", "mode silence")) {
+            val workMin = (requestedMin ?: 45).coerceIn(15, 90)
+            val isSilence = matchesAny(norm, "silence")
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                if (isSilence) {
+                    put("op", "impose_silence_sprint")
+                    put("duration_min", workMin)
+                } else {
+                    put("op", "set_focus_pomodoro")
+                    put("work_min", workMin)
+                    put("break_min", 10)
+                }
+            })
+            return CoachBrainDecision(
+                reply = if (isSilence) {
+                    "Son coupé, distractions fermées pour ${CoachControlExecutor.formatMin(workMin)}$uName. Tête baissée sur ta tâche, je vérifie à la fin."
+                } else {
+                    "Pomodoro lancé$uName : ${CoachControlExecutor.formatMin(workMin)} de travail pur, puis 10 min de pause méritée. Je reviendrai vérifier ce que tu as bouclé."
+                },
+                moodDelta = moodDelta - 6,
+                moodReason = moodReason ?: "Lance un Pomodoro / Sprint Silence",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +4
+            )
+        }
+
+        // 0e. LOCK SAVINGS VAULT (+10%/week) OR EXTEND COMMITMENT
+        if (matchesAny(norm, "scelle", "bloque l'epargne", "verrouille l'epargne", "verrouille le coffre")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "lock_savings_vault")
+                put("days", 7)
+            })
+            return CoachBrainDecision(
+                reply = "Coffre d’épargne scellé pour 7 jours$uName. Zéro retrait possible, mais tes intérêts passent à +10 % par semaine. Belle preuve de sérieux.",
+                moodDelta = moodDelta - 7,
+                moodReason = moodReason ?: "A scellé son épargne",
+                memoryNote = "A volontairement scellé son coffre d’épargne.",
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +6
+            )
+        }
+
+        if (matchesAny(norm, "prolonge", "rajoute des jours", "allonge le contrat")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "extend_commitment")
+                put("days", 7)
+            })
+            return CoachBrainDecision(
+                reply = "C’est signé$uName : je prolonge notre contrat de 7 jours supplémentaires (+40 XP). J’apprécie ton engagement.",
+                moodDelta = moodDelta - 8,
+                moodReason = moodReason ?: "A prolongé son engagement",
+                memoryNote = "A prolongé volontairement la durée d’engagement.",
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +7
+            )
+        }
+
+        // 0f. RANK / XP / RITUALS / PERSONALIZED PLAN
+        if (matchesAny(norm, "mon rang", "mon niveau", "xp", "mes rituels", "rituel", "progression")) {
+            val doneCount = listOf("morning", "focus", "evening").count { store.isRitualDoneToday(it) }
+            val nextXp = store.getNextRankXpTarget()
+            return CoachBrainDecision(
+                reply = "Tu es rang « ${store.getRankNameFr()} » (${store.disciplineXp}/$nextXp XP) · série ${store.streakDays} j · Quitte ou Double : ${store.wagersWon}G/${store.wagersLost}P · Rituels du jour : $doneCount/3.",
+                moodDelta = moodDelta,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline"
+            )
+        }
+
+        if (matchesAny(norm, "que faire", "un plan", "conseil", "organise ma", "aide moi a avancer", "quoi faire")) {
+            val plan = CoachVoiceStyleEngine.buildPersonalizedActionPlan(store, hour, telemetry)
+            return CoachBrainDecision(
+                reply = plan,
+                moodDelta = moodDelta - 3,
+                moodReason = moodReason,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +2
+            )
+        }
+
+        // 0g. REAL-LIFE ACHIEVEMENT REPORT (warm reciprocity!)
+        if (matchesAny(norm, "j'ai fini mon", "j'ai termine mon", "j'ai fait du sport", "seance de sport", "j'ai bien bosse", "j'ai range", "j'ai reussi")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "grant_xp")
+                put("amount", 25)
+            })
+            val praise = CoachVoiceStyleEngine.praiseAchievementLine(store)
+            return CoachBrainDecision(
+                reply = praise,
+                moodDelta = moodDelta - 7,
+                moodReason = moodReason ?: "A accompli une vraie tâche hors écran",
+                memoryNote = "A partagé un accomplissement réel hors écran.",
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +6
+            )
+        }
+
+        // 0h. GENUINE FATIGUE / STRESS (only when NOT asking for an unlock!)
+        if (!asksUnlock && matchesAny(norm, "je suis creve", "epuise", "fatigue", "j'ai mal a la tete", "sature")) {
+            return CoachBrainDecision(
+                reply = CoachVoiceStyleEngine.genuineFatigueSupportLine(store),
+                moodDelta = moodDelta - 3,
+                moodReason = moodReason,
                 memoryNote = null,
                 actions = actions,
                 engineSource = "offline",
@@ -739,13 +863,15 @@ object CoachOfflineBrain {
             })
             val capNote = if (cappedDur < dur) " Tu en demandais $dur, je limite à $cappedDur." else ""
             val usageNote = if (todayUsageMin >= 20) " Tu as déjà $todayUsageMin min dessus aujourd’hui." else ""
+            val memRecall = CoachVoiceStyleEngine.recallRelevantMemoryHint(store, targetName)
+            val memLine = if (memRecall != null && Random.nextInt(100) < 35) " Je n’ai pas oublié ton historique dessus." else ""
             val reply = when (mood) {
-                CoachStore.MOOD_INFLEXIBLE -> "$targetName ? Si tu y tiens vraiment, ce sera $price $cur pour $cappedDur minutes, pas une de plus.$capNote$usageNote"
-                CoachStore.MOOD_SEVERITE -> "Je veux bien t’ouvrir $targetName pour $cappedDur min, mais ça te coûte $price $cur.$capNote$usageNote À toi de voir si ça vaut le coup."
+                CoachStore.MOOD_INFLEXIBLE -> "$targetName ? Si tu y tiens vraiment, ce sera $price $cur pour $cappedDur minutes, pas une de plus.$capNote$usageNote$memLine"
+                CoachStore.MOOD_SEVERITE -> "Je veux bien t’ouvrir $targetName pour $cappedDur min, mais ça te coûte $price $cur.$capNote$usageNote$memLine À toi de voir si ça vaut le coup."
                 CoachStore.MOOD_VIGILANTE -> "D’accord pour $cappedDur minutes sur $targetName : c’est $price $cur (il te reste ${store.balance} $cur).$usageNote Tu valides ?"
                 else -> "Je peux t’accorder $cappedDur min sur $targetName pour $price $cur. Clique sur le devis si tu veux l’activer."
             }
-            return CoachBrainDecision(reply, if (todayUsageMin >= 40) 4 else 0, null, null, actions, "offline")
+            return CoachBrainDecision(reply, moodDelta + if (todayUsageMin >= 40) 4 else 0, moodReason, null, actions, "offline")
         }
 
         // 9. STATUS / STATS / MOOD / RULES CHECK

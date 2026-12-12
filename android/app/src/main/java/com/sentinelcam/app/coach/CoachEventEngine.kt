@@ -48,6 +48,8 @@ object CoachEventEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stateListeners = CopyOnWriteArraySet<() -> Unit>()
+    private val messageTurnLock = Any()
+    private val recentBlockedWeb = ConcurrentHashMap<String, MutableList<Long>>()
 
     @Volatile
     private var started = false
@@ -70,8 +72,9 @@ object CoachEventEngine {
                             val store = CoachStore(ctx)
                             if (!store.coachEnabled) return@launch
                             val count = store.incrementPickupsToday()
-                            val lim = store.dailyPickupLimit
                             val now = System.currentTimeMillis()
+                            CoachScenarioEngine.recordUnlockAndCheckBurst(ctx, store, now)
+                            val lim = store.dailyPickupLimit
                             if (lim > 0 && (now - store.lastPickupAlertAtMs) > 2L * 3600_000L) {
                                 if (count >= lim) {
                                     store.lastPickupAlertAtMs = now
@@ -107,6 +110,7 @@ object CoachEventEngine {
     }
 
     fun notifyCoachStateChanged() {
+        CameraForegroundService.refreshNotificationExternal()
         mainHandler.post {
             for (l in stateListeners) {
                 try { l.invoke() } catch (_: Throwable) {}
@@ -168,7 +172,7 @@ object CoachEventEngine {
         context: Context,
         rawUserText: String,
         notifyReply: Boolean = false
-    ): CoachChatTurnResult {
+    ): CoachChatTurnResult = synchronized(messageTurnLock) {
         val appCtx = context.applicationContext
         val store = CoachStore(appCtx)
         val cleanText = rawUserText.trim().take(1200)
@@ -195,7 +199,7 @@ object CoachEventEngine {
         if (decision.engineSource == "offline_handled") {
             notifyCoachStateChanged()
             val lastCoach = store.db.queryRecentMessages(3).lastOrNull { it.sender == "coach" }
-            return CoachChatTurnResult(userMsg, lastCoach, lastCoach?.body.orEmpty(), emptyList(), "offline")
+            return@synchronized CoachChatTurnResult(userMsg, lastCoach, lastCoach?.body.orEmpty(), emptyList(), "offline")
         }
 
         if (decision.moodDelta != 0 || !decision.moodReason.isNullOrBlank()) {
@@ -244,7 +248,137 @@ object CoachEventEngine {
         if (notifyReply && decision.reply.isNotEmpty()) {
             CoachNotificationHelper.showCoachMessageNotification(appCtx, decision.reply, coachMsg.timestamp)
         }
-        return CoachChatTurnResult(userMsg, coachMsg, decision.reply, badgesList, decision.engineSource)
+        CoachChatTurnResult(userMsg, coachMsg, decision.reply, badgesList, decision.engineSource)
+    }
+
+    /* ==================== V39 REAL-TIME SECURITY & BYPASS EVENT HOOKS ==================== */
+
+    fun onTamperAttempt(context: Context, reason: String) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                CoachScenarioEngine.handleSecurityTamperEscalation(appCtx, store, reason)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun onVpnRevoked(context: Context) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                CoachScenarioEngine.handleSecurityTamperEscalation(appCtx, store, "Pare-feu DNS/VPN coupé")
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun onIncognitoBlocked(context: Context, browserName: String) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                val now = System.currentTimeMillis()
+                if (!store.canRunScenario("incognito_react", 5 * 60_000L, now)) return@launch
+                store.markScenarioRan("incognito_react", now)
+                store.adjustMood(+10, "Navigation privée sur $browserName")
+                store.adjustTrust(-8)
+                store.db.insertMemory("A essayé d’ouvrir un onglet de navigation privée sur $browserName.", weight = 3)
+                val u = CoachVoiceStyleEngine.formatUserTag(store)
+                postProactiveCoachMessage(
+                    appCtx,
+                    store,
+                    "Onglet privé sur $browserName$u ? Je viens de le fermer. Ne cherche pas à contourner mon cadre par la porte de derrière.",
+                    notify = true,
+                    actionsJson = JSONArray().put("🛡 Navigation privée fermée").toString()
+                )
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun onNewAppInstalled(context: Context, pkg: String, appName: String, quarantined: Boolean) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                store.adjustMood(if (quarantined) +8 else +3, "Nouvelle appli installée : $appName")
+                if (quarantined) {
+                    val managed = store.getManagedDistractionPackages().toMutableSet()
+                    managed.add(pkg)
+                    store.setManagedDistractionPackages(managed)
+                }
+                val u = CoachVoiceStyleEngine.formatUserTag(store)
+                val msg = if (quarantined) {
+                    "Tu viens d’installer $appName$u ? Mise en quarantaine directe. Si tu la veux vraiment, tu viens m’expliquer pourquoi ici."
+                } else {
+                    "J’ai vu que tu viens d’installer $appName$u. Je la garde à l’œil."
+                }
+                postProactiveCoachMessage(
+                    appCtx,
+                    store,
+                    msg,
+                    notify = true,
+                    actionsJson = JSONArray().put(if (quarantined) "🔒 $appName en quarantaine" else "👀 $appName repérée").toString()
+                )
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun onBlockedWebDomain(context: Context, domain: String, category: String) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                val now = System.currentTimeMillis()
+                val key = domain.lowercase()
+                val list = recentBlockedWeb.getOrPut(key) { mutableListOf() }
+                val hits = synchronized(list) {
+                    list.removeAll { (now - it) > 12 * 60_000L }
+                    list.add(now)
+                    list.size
+                }
+                if (hits >= 3 && store.canRunScenario("web_bypass_react", 15 * 60_000L, now)) {
+                    store.markScenarioRan("web_bypass_react", now)
+                    store.adjustMood(+10, "Tentative Web sur $domain ($category)")
+                    store.adjustTrust(-6)
+                    val u = CoachVoiceStyleEngine.formatUserTag(store)
+                    postProactiveCoachMessage(
+                        appCtx,
+                        store,
+                        "Tu essaies d’aller sur $domain via le navigateur$u ? Le pare-feu DNS l’a coupé aussi. Arrête de tourner autour du pot.",
+                        notify = true,
+                        actionsJson = JSONArray().put("🌐 $domain bloqué").toString()
+                    )
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun onReelsCooldownTriggered(context: Context, appName: String, swipesLimit: Int) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val store = CoachStore(appCtx)
+                if (!store.coachEnabled) return@launch
+                val now = System.currentTimeMillis()
+                if (!store.canRunScenario("reels_react", 12 * 60_000L, now)) return@launch
+                store.markScenarioRan("reels_react", now)
+                store.adjustMood(+7, "Scroll infini coupé sur $appName ($swipesLimit vidéos)")
+                val u = CoachVoiceStyleEngine.formatUserTag(store)
+                postProactiveCoachMessage(
+                    appCtx,
+                    store,
+                    "$swipesLimit vidéos courtes d’affilée sur $appName$u : j’ai coupé le fil. Reprends ton souffle et passe à autre chose.",
+                    notify = true,
+                    actionsJson = JSONArray().put("🎬 Anti-scroll déclenché ($appName)").toString()
+                )
+            } catch (_: Throwable) {}
+        }
     }
 
     /**
@@ -287,6 +421,8 @@ object CoachEventEngine {
                             val stake = store.activeWagerStake.coerceAtLeast(25)
                             store.activeWagerChallengeId = ""
                             store.activeWagerStake = 0
+                            store.wagersLost += 1
+                            store.addDisciplineXp(-20)
                             store.debit(stake, "fine", "Quitte ou Double PERDU", "Tentative sur $appName pendant le pari.", allowZeroFloor = true)
                             store.adjustMood(+20, "Quitte ou Double perdu sur $appName")
                             store.adjustTrust(-10)
@@ -505,6 +641,9 @@ object CoachEventEngine {
         if (!interactive) return
 
         val telemetry = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
+
+        // 4c-bis. Run Deep Real-World Scenario Engine (Morning/Lunch/Evening/Budget/Battery/Milestones/Graduation)
+        CoachScenarioEngine.evaluatePeriodicScenarios(context, store, prefs, telemetry, now)
 
         // 4d. Real-Time Continuous Foreground Session Patrol (catches doomscrolling on ANY distraction app!)
         val sessLim = store.continuousSessionLimitMin
@@ -858,6 +997,8 @@ object CoachEventEngine {
         }
 
         val liveTel = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
+        val (budgetSpentPct, budgetMonthPct, budgetHealth) = store.getBudgetHealthStatus(now)
+        val posture = CoachVoiceStyleEngine.resolvePosture(store)
 
         return JSONObject().apply {
             put("coachEnabled", store.coachEnabled)
@@ -870,11 +1011,29 @@ object CoachEventEngine {
             put("moodScore", store.moodScore)
             put("moodState", store.getMoodState())
             put("moodLabel", store.getMoodLabelFr())
+            put("postureLabel", posture.labelFr)
             put("moodReason", store.moodReason)
             put("trustScore", store.trustScore)
             put("trustLabel", store.getTrustLabelFr())
             put("proactivityLevel", store.proactivityLevel)
             put("manipulationCountToday", store.getManipulationCountToday())
+            put("disciplineXp", store.disciplineXp)
+            put("rankName", store.getRankNameFr())
+            put("nextRankXp", store.getNextRankXpTarget())
+            put("wagersWon", store.wagersWon)
+            put("wagersLost", store.wagersLost)
+            put("escalationLevelToday", store.getEscalationLevelToday())
+            put("ritualMorningDone", store.isRitualDoneToday("morning"))
+            put("ritualFocusDone", store.isRitualDoneToday("focus"))
+            put("ritualEveningDone", store.isRitualDoneToday("evening"))
+            put("savingsLockedUntilMs", store.savingsLockedUntilMs.takeIf { it > now } ?: 0L)
+            put("loyaltyDiscountPct", if (store.loyaltyDiscountUntilMs > now) store.loyaltyDiscountPct else 0)
+            put("loyaltyDiscountUntilMs", store.loyaltyDiscountUntilMs.takeIf { it > now } ?: 0L)
+            put("budgetSpentPct", budgetSpentPct)
+            put("budgetMonthPct", budgetMonthPct)
+            put("budgetHealth", budgetHealth)
+            put("geminiCooldownSec", ((store.geminiCooldownUntilMs - now).coerceAtLeast(0L) / 1000L).toInt())
+            put("groqCooldownSec", ((store.groqCooldownUntilMs - now).coerceAtLeast(0L) / 1000L).toInt())
             put("todayTotalMinutes", liveTel.todayTotalMinutes)
             put("avg7DayMinutes", liveTel.avg7DayMinutes)
             put("deltaVsAvgPct", liveTel.deltaVsAvgPct)

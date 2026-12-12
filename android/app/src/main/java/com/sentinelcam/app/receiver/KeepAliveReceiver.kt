@@ -68,7 +68,8 @@ class KeepAliveReceiver : BroadcastReceiver() {
                     intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
-                val healthy = CameraForegroundService.isRunning && CameraForegroundService.mqttConnected
+                val coachOn = try { com.sentinelcam.app.coach.CoachStore(appCtx).coachEnabled } catch (_: Throwable) { false }
+                val healthy = CameraForegroundService.isRunning && (coachOn || CameraForegroundService.mqttConnected)
                 val intervalMs = if (healthy) ECO_CONNECTED_INTERVAL_MS else RECOVERY_INTERVAL_MS
                 val triggerAt = SystemClock.elapsedRealtime() + intervalMs
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

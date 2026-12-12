@@ -3768,6 +3768,7 @@ class CameraForegroundService : Service() {
             }
 
             try {
+                com.sentinelcam.app.coach.CoachStore(appCtx).deactivateAndResetAll()
                 val p = PortalPreferences(appCtx)
                 p.revokeAllParentRightsAndReset()
             } catch (_: Throwable) {
@@ -3776,6 +3777,16 @@ class CameraForegroundService : Service() {
             try { KeepAliveReceiver.cancelPulse(appCtx) } catch (_: Throwable) {}
             try { PortalWatchdogJobService.cancelAll(appCtx) } catch (_: Throwable) {}
             stopPortal(appCtx)
+        }
+
+        fun refreshNotificationExternal() {
+            try {
+                val running = instance ?: return
+                running.serviceScope.launch(Dispatchers.Main) {
+                    try { running.updateNotificationAndNotifyListeners() } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {
+            }
         }
 
         fun stopPortal(context: Context) {

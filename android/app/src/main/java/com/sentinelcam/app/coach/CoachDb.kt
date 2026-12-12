@@ -431,6 +431,15 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    /** Anti-exploit: expire any older pending quote for the same target when issuing a fresh price quote! */
+    fun expirePendingQuotesForTarget(targetPkg: String) {
+        try {
+            val cv = ContentValues().apply { put("status", "expired") }
+            writableDatabase.update("coach_quotes", cv, "target_pkg = ? AND status = 'pending'", arrayOf(targetPkg))
+        } catch (_: Throwable) {
+        }
+    }
+
     /* ==================== CHALLENGES ==================== */
 
     fun upsertChallenge(ch: CoachChallenge) {

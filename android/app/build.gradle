@@ -14,8 +14,8 @@ android {
         applicationId "com.sentinelcam.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 44
-        versionName "38.0.0"
+        versionCode 45
+        versionName "39.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {

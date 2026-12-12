@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Activity,
   AlarmClock,
+  CheckCircle2,
   Clock,
   Globe,
   Lock,
@@ -10,14 +11,17 @@ import {
   ScrollText,
   Shield,
   Smartphone,
+  Sparkles,
   Timer,
   Unlock,
 } from 'lucide-react';
+import { SentinelNative } from '../../native/sentinelPlugin';
 import type { CoachState } from '../../types/coach';
 
 interface CoachControlsTabProps {
   state: CoachState;
   onNegotiateApp: (appName: string) => void;
+  onStateUpdated?: (next: CoachState) => void;
 }
 
 const CAT_LABELS: Record<string, string> = {
@@ -37,9 +41,23 @@ function fmtClock(min: number): string {
 export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
   state,
   onNegotiateApp,
+  onStateUpdated,
 }) => {
+  const [ritualBusy, setRitualBusy] = useState<string | null>(null);
   const now = Date.now();
   const maxUsage = Math.max(15, ...(state.topUsageToday || []).map((u) => u.usedMinutes));
+
+  const validateRitual = async (kind: 'morning' | 'focus' | 'evening') => {
+    setRitualBusy(kind);
+    try {
+      const next = await SentinelNative.completeCoachRitual({ kind });
+      onStateUpdated?.(next);
+    } catch {
+      // ignore if already validated
+    } finally {
+      setRitualBusy(null);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-md space-y-4 px-4 pb-24 pt-[max(1rem,env(safe-area-inset-top))]">
@@ -108,6 +126,44 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
           <p className="mt-0.5 text-[10px] text-slate-400">
             {state.reelsSwipesToday} vidéos courtes
           </p>
+        </div>
+      </div>
+
+      {/* Daily Rituals Checklist */}
+      <div className="sc-card p-4 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <Sparkles className="h-4 w-4 text-amber-500" />
+            <span>Rituels du jour (+25 XP · +20 {state.currencyLabel})</span>
+          </div>
+          {state.escalationLevelToday > 0 && (
+            <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+              Alerte niv. {state.escalationLevelToday}/4
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            { kind: 'morning' as const, label: 'Matin propre', done: Boolean(state.ritualMorningDone) },
+            { kind: 'focus' as const, label: 'Bloc Focus', done: Boolean(state.ritualFocusDone) },
+            { kind: 'evening' as const, label: 'Coupure soir', done: Boolean(state.ritualEveningDone) },
+          ].map((rit) => (
+            <button
+              key={rit.kind}
+              type="button"
+              disabled={rit.done || ritualBusy === rit.kind}
+              onClick={() => void validateRitual(rit.kind)}
+              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition ${
+                rit.done
+                  ? 'border-emerald-200 bg-emerald-50/80 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 active:scale-95 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200'
+              }`}
+            >
+              <CheckCircle2 className={`h-4 w-4 ${rit.done ? 'text-emerald-600' : 'text-slate-300 dark:text-slate-600'}`} />
+              <span className="text-[10.5px] font-bold leading-tight">{rit.label}</span>
+              <span className="text-[9.5px] opacity-75">{rit.done ? 'Validé ✓' : 'Valider'}</span>
+            </button>
+          ))}
         </div>
       </div>
 

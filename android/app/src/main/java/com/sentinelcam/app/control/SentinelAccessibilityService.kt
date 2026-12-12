@@ -409,10 +409,12 @@ class SentinelAccessibilityService : AccessibilityService() {
                 detail = "$todayCount vidéos courtes vues aujourd’hui · pause de ${prefs.reelsCooldownMin} min déclenchée."
             )
             CameraForegroundService.notifySecurityEventExternal()
+            val shortAppName = ScreenTimeHelper.resolveAppName(packageManager, pkg)
+            com.sentinelcam.app.coach.CoachEventEngine.onReelsCooldownTriggered(applicationContext, shortAppName, limit)
             launchShieldDirect(
                 mode = AppBlockActivity.MODE_REELS,
                 pkg = pkg,
-                appName = ScreenTimeHelper.resolveAppName(packageManager, pkg),
+                appName = shortAppName,
                 untilMs = untilMs
             )
         }
@@ -544,12 +546,14 @@ class SentinelAccessibilityService : AccessibilityService() {
                     val isPrivateTab = INCOGNITO_STRICT_SIGNALS.any { browserSignals.contains(it) }
                     if (isPrivateTab) {
                         lastIncognitoCloseMs = now
+                        val browserName = ScreenTimeHelper.resolveAppName(packageManager, pkg)
                         prefs.appendSecurityEvent(
                             kind = "bypass",
                             title = "Navigation privée bloquée",
-                            detail = "Onglet incognito détecté et fermé dans ${ScreenTimeHelper.resolveAppName(packageManager, pkg)}."
+                            detail = "Onglet incognito détecté et fermé dans $browserName."
                         )
                         CameraForegroundService.notifySecurityEventExternal()
+                        com.sentinelcam.app.coach.CoachEventEngine.onIncognitoBlocked(applicationContext, browserName)
                         try {
                             performGlobalAction(GLOBAL_ACTION_BACK)
                             performGlobalAction(GLOBAL_ACTION_HOME)
@@ -894,6 +898,7 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         // 1) Instant 0-ms opaque TYPE_ACCESSIBILITY_OVERLAY interactive PIN shield (unblockable on Xiaomi MIUI/HyperOS!)
         val overlayShown = AccessibilityPinShieldOverlay.showSettingsShield(applicationContext, pkg, label)
+        com.sentinelcam.app.coach.CoachEventEngine.onTamperAttempt(applicationContext, label)
 
         // 2) Immediately evict the protected Settings / Device Admin screen behind the shield
         try {
@@ -1064,6 +1069,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                     "La protection Accessibilité a été coupée sous Pacte scellé."
                 )
                 CameraForegroundService.reportAdminPinIntrusion(applicationContext, 1, "Accessibilité désactivée")
+                com.sentinelcam.app.coach.CoachEventEngine.onTamperAttempt(applicationContext, "Service d’accessibilité désactivé")
             }
         } catch (_: Throwable) {
         }

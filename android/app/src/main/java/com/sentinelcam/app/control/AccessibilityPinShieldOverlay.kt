@@ -130,6 +130,11 @@ object AccessibilityPinShieldOverlay {
                     activeUntilMs = prefs.reelsCooldownUntilMs
                     activeUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
                 }
+                AppBlockActivity.MODE_SCHOOL -> {
+                    activeUntilMs = prefs.schoolModeUntilMs
+                    activeUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now &&
+                        !prefs.getSchoolAllowedPackages().contains(activePkg)
+                }
                 AppBlockActivity.MODE_QUOTA -> {
                     if (prefs.getEffectiveFreeModeUntilMs(now) > now) {
                         false
@@ -325,6 +330,20 @@ object AccessibilityPinShieldOverlay {
                 title = "Temps épuisé sur ${label.ifBlank { "l’application" }}",
                 subtitle = "La limite quotidienne de cette application est atteinte.",
                 showTimer = false
+            )
+            AppBlockActivity.MODE_SCHOOL -> ShieldCopy(
+                badge = "MODE FOCUS ACTIF",
+                color = "#0284C7",
+                title = "${label.ifBlank { "Application" }} en pause Focus",
+                subtitle = "Seules les applications essentielles restent ouvertes pendant cette session Focus.",
+                showTimer = untilMs > System.currentTimeMillis()
+            )
+            AppBlockActivity.MODE_REELS -> ShieldCopy(
+                badge = "PAUSE ANTI-SCROLL",
+                color = "#D97706",
+                title = "Pause vidéos courtes sur ${label.ifBlank { "l’application" }}",
+                subtitle = "Limite de vidéos courtes atteinte. Prends quelques minutes pour décrocher.",
+                showTimer = untilMs > System.currentTimeMillis()
             )
             else -> ShieldCopy(
                 badge = "APPLICATION VERROUILLÉE",

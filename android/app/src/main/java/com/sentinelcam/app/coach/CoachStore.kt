@@ -508,7 +508,124 @@ class CoachStore(context: Context) {
             else -> 1.0
         }
         val raw = base15 * durationFactor * moodMult * hourMult * repeatMult * catMult
-        return (Math.round(raw / 5.0) * 5).toInt().coerceIn(10, (monthlySalary / 2).coerceAtLeast(60))
+        val discountFactor = if (loyaltyDiscountUntilMs > nowMs) (1.0 - loyaltyDiscountPct / 100.0) else 1.0
+        val adjusted = raw * discountFactor
+        return (Math.round(adjusted / 5.0) * 5).toInt().coerceIn(10, (monthlySalary / 2).coerceAtLeast(60))
+    }
+
+    /* ==================== V39 DISCIPLINE RANK, XP, RITUALS, ESCALATION, SAVINGS LOCK & BURN RATE ==================== */
+
+    var disciplineXp: Int
+        get() = prefs.getInt(K_XP, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_XP, value.coerceAtLeast(0)).commit() }
+
+    fun addDisciplineXp(delta: Int): Pair<Int, Boolean> {
+        synchronized(LOCK) {
+            val prevRank = getRankIndex(disciplineXp)
+            val next = (disciplineXp + delta).coerceAtLeast(0)
+            disciplineXp = next
+            val nextRank = getRankIndex(next)
+            return Pair(next, nextRank > prevRank)
+        }
+    }
+
+    fun getRankIndex(xp: Int = disciplineXp): Int = when {
+        xp >= 2500 -> 9
+        xp >= 1800 -> 8
+        xp >= 1250 -> 7
+        xp >= 850 -> 6
+        xp >= 550 -> 5
+        xp >= 340 -> 4
+        xp >= 190 -> 3
+        xp >= 95 -> 2
+        xp >= 35 -> 1
+        else -> 0
+    }
+
+    fun getRankNameFr(xp: Int = disciplineXp): String = RANK_NAMES[getRankIndex(xp)]
+
+    fun getNextRankXpTarget(xp: Int = disciplineXp): Int = RANK_THRESHOLDS.getOrElse(getRankIndex(xp) + 1) { 3000 }
+
+    var wagersWon: Int
+        get() = prefs.getInt(K_WAGERS_WON, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_WAGERS_WON, value.coerceAtLeast(0)).commit() }
+
+    var wagersLost: Int
+        get() = prefs.getInt(K_WAGERS_LOST, 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt(K_WAGERS_LOST, value.coerceAtLeast(0)).commit() }
+
+    /** Daily Escalation Ladder (0..4): rises on repeated slips/tamper, resets each morning */
+    fun getEscalationLevelToday(): Int {
+        val today = todayDateKey()
+        if (prefs.getString(K_ESC_DAY, "") != today) return 0
+        return prefs.getInt(K_ESC_LVL, 0).coerceIn(0, 4)
+    }
+
+    fun bumpEscalationToday(): Int {
+        val today = todayDateKey()
+        val prev = if (prefs.getString(K_ESC_DAY, "") == today) prefs.getInt(K_ESC_LVL, 0) else 0
+        val next = (prev + 1).coerceAtMost(4)
+        prefs.edit().putString(K_ESC_DAY, today).putInt(K_ESC_LVL, next).commit()
+        return next
+    }
+
+    /** Daily Mandatory Rituals ("morning", "focus", "evening") */
+    fun isRitualDoneToday(kind: String): Boolean {
+        val today = todayDateKey()
+        return prefs.getString("ritual_done_$kind", "") == today
+    }
+
+    fun markRitualDoneToday(kind: String): Boolean {
+        val today = todayDateKey()
+        if (prefs.getString("ritual_done_$kind", "") == today) return false
+        prefs.edit().putString("ritual_done_$kind", today).commit()
+        return true
+    }
+
+    /** Savings Vault Lock: locks withdrawals until timestamp in exchange for +10% weekly bonus! */
+    var savingsLockedUntilMs: Long
+        get() = prefs.getLong(K_SAVINGS_LOCK_UNTIL, 0L)
+        set(value) { prefs.edit().putLong(K_SAVINGS_LOCK_UNTIL, value).commit() }
+
+    fun isSavingsLockedNow(nowMs: Long = System.currentTimeMillis()): Boolean =
+        savingsLockedUntilMs > nowMs
+
+    /** Loyalty Discount (when Trust is high & user negotiates politely once/day) */
+    var loyaltyDiscountPct: Int
+        get() = prefs.getInt(K_LOYALTY_DISC_PCT, 0).coerceIn(0, 35)
+        set(value) { prefs.edit().putInt(K_LOYALTY_DISC_PCT, value.coerceIn(0, 35)).commit() }
+
+    var loyaltyDiscountUntilMs: Long
+        get() = prefs.getLong(K_LOYALTY_DISC_UNTIL, 0L)
+        set(value) { prefs.edit().putLong(K_LOYALTY_DISC_UNTIL, value).commit() }
+
+    /** Budget burn-rate helper: % of monthly salary consumed vs % of month elapsed */
+    fun getBudgetHealthStatus(nowMs: Long = System.currentTimeMillis()): Triple<Int, Int, String> {
+        val spentPct = (((monthlySalary - balance).coerceAtLeast(0) * 100) / monthlySalary.coerceAtLeast(1)).coerceIn(0, 100)
+        val elapsedMs = (nowMs - lastPaydayMs).coerceAtLeast(0L)
+        val monthPct = ((elapsedMs * 100L) / PAYDAY_INTERVAL_MS).toInt().coerceIn(3, 100)
+        val status = when {
+            balance < (monthlySalary * 15 / 100) && monthPct < 75 -> "CRITIQUE"
+            spentPct - monthPct >= 25 -> "RAPIDE"
+            spentPct <= monthPct -> "SAIN"
+            else -> "VIGILANCE"
+        }
+        return Triple(spentPct, monthPct, status)
+    }
+
+    /** Tracks graduation announcement so we celebrate contract completion exactly once */
+    var graduationAnnouncedForEndMs: Long
+        get() = prefs.getLong(K_GRAD_ANNOUNCED, 0L)
+        set(value) { prefs.edit().putLong(K_GRAD_ANNOUNCED, value).commit() }
+
+    /** Scenario cooldown timestamps */
+    fun canRunScenario(key: String, cooldownMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = prefs.getLong("scen_cd_$key", 0L)
+        return (nowMs - last) >= cooldownMs
+    }
+
+    fun markScenarioRan(key: String, nowMs: Long = System.currentTimeMillis()) {
+        prefs.edit().putLong("scen_cd_$key", nowMs).commit()
     }
 
     /** Deterministic bank debit (returns null on insufficient funds). */
@@ -579,6 +696,10 @@ class CoachStore(context: Context) {
 
     fun withdrawFromSavings(amount: Int, penaltyPct: Int = 0): Pair<Boolean, String> {
         val cleanAmt = amount.coerceAtLeast(10)
+        if (isSavingsLockedNow()) {
+            val days = (((savingsLockedUntilMs - System.currentTimeMillis()) / (24L * 3600_000L)) + 1L).coerceAtLeast(1L)
+            return Pair(false, "Ton coffre d’épargne est scellé encore $days jour(s). Pas question d’y toucher.")
+        }
         synchronized(LOCK) {
             if (savingsBalance < cleanAmt) return Pair(false, "Épargne insuffisante ($savingsBalance $currencyLabel dans le coffre).")
             val penalty = (cleanAmt * penaltyPct.coerceIn(0, 30)) / 100
@@ -645,7 +766,8 @@ class CoachStore(context: Context) {
                 lastSavingsBonusMs = nowMs
                 return null
             }
-            val bonus = (savingsBalance * 5 / 100).coerceIn(5, monthlySalary / 5)
+            val ratePct = if (isSavingsLockedNow(nowMs)) 10 else 5
+            val bonus = (savingsBalance * ratePct / 100).coerceIn(5, monthlySalary / 4)
             savingsBalance += bonus
             lastSavingsBonusMs = nowMs
             val tx = CoachTransaction(
@@ -654,7 +776,7 @@ class CoachStore(context: Context) {
                 kind = "bonus",
                 amount = bonus,
                 balanceAfter = balance,
-                title = "Prime d’épargne (+5 %)",
+                title = "Prime d’épargne (+$ratePct %)",
                 detail = "Intérêts ajoutés directement dans le coffre ($savingsBalance $currencyLabel)."
             )
             db.insertTransaction(tx)
@@ -1032,6 +1154,21 @@ class CoachStore(context: Context) {
         private const val K_LAST_PICKUP_ALERT = "last_pickup_alert_ms"
         private const val K_LAST_CHECKIN_SENT = "last_checkin_sent_ms"
         private const val K_LAST_REWARD_SENT = "last_reward_sent_ms"
+        private const val K_XP = "discipline_xp"
+        private const val K_WAGERS_WON = "wagers_won"
+        private const val K_WAGERS_LOST = "wagers_lost"
+        private const val K_ESC_DAY = "esc_day"
+        private const val K_ESC_LVL = "esc_lvl"
+        private const val K_SAVINGS_LOCK_UNTIL = "savings_lock_until"
+        private const val K_LOYALTY_DISC_PCT = "loyalty_disc_pct"
+        private const val K_LOYALTY_DISC_UNTIL = "loyalty_disc_until"
+        private const val K_GRAD_ANNOUNCED = "grad_announced_end"
+
+        val RANK_NAMES = listOf(
+            "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",
+            "Fiable", "Solide", "Exemplaire", "Maître de soi", "Intouchable"
+        )
+        val RANK_THRESHOLDS = listOf(0, 35, 95, 190, 340, 550, 850, 1250, 1800, 2500)
 
         fun defaultMoodForStrictness(strictness: Int): Int = when (strictness) {
             1 -> 18

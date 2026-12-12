@@ -319,7 +319,7 @@ object CoachLlmClient {
         proactiveEventDescription: String
     ): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
-        val recent = store.db.queryRecentMessages(14)
+        val recent = store.db.queryRecentMessages(18)
         for (m in recent) {
             val role = if (m.sender == "user") "user" else "assistant"
             val content = if (m.sender == "user") m.body else m.body
@@ -343,6 +343,9 @@ object CoachLlmClient {
         val timeStr = SimpleDateFormat("EEEE dd MMMM, HH:mm", Locale.FRENCH).format(Date(now))
         val moodLabel = store.getMoodLabelFr()
         val trustLabel = store.getTrustLabelFr()
+        val posture = CoachVoiceStyleEngine.resolvePosture(store)
+        val (budgetSpentPct, budgetMonthPct, budgetHealth) = store.getBudgetHealthStatus(now)
+        val ritualsStr = "Matin=${if (store.isRitualDoneToday("morning")) "OK" else "à faire"}, Focus=${if (store.isRitualDoneToday("focus")) "OK" else "à faire"}, Soir=${if (store.isRitualDoneToday("evening")) "OK" else "à faire"}"
         val telemetry = CoachTelemetryAnalyzer.captureLiveTelemetry(context, store, prefs)
         val strictLabel = when (store.baseStrictness) {
             1 -> "Bienveillante mais cadrante"
@@ -420,7 +423,9 @@ RÈGLES ABSOLUES DE PERSONNALITÉ, D'ADAPTATION ET DE CADRE :
   * Tu peux aussi inventer et mémoriser des règles de conduite durables (add_rule), couper son volume média (mute_media), ou déclencher une photo + ordre (trigger_photo_order).
 - Profil de base : $strictLabel. Tempérament : $volatilityDesc.
 - Humeur actuelle : $moodLabel (${store.moodScore}/100, raison : ${store.moodReason}).
-- Confiance actuelle : $trustLabel (${store.trustScore}/100) | Tentatives de manipulation aujourd'hui : ${store.getManipulationCountToday()}.
+- Confiance actuelle : $trustLabel (${store.trustScore}/100) | Posture psychologique : ${posture.labelFr} (${posture.guidancePrompt})
+- Rang de discipline : ${store.getRankNameFr()} (${store.disciplineXp} XP) | Quitte ou Double : ${store.wagersWon}G/${store.wagersLost}P | Rituels du jour : $ritualsStr
+- Rythme budget : $budgetSpentPct% dépensé à $budgetMonthPct% du mois ($budgetHealth) | Escalade du jour : niveau ${store.getEscalationLevelToday()}/4 | Manipulation aujourd'hui : ${store.getManipulationCountToday()}.
 
 TÉLÉMÉTRIE TEMPS RÉEL ($timeStr) :
 - Temps d'écran : $avgLine | Distractions : ${CoachControlExecutor.formatMin(telemetry.distractionMinutesToday)} | Déverrouillages : ${telemetry.pickupsToday}/${store.dailyPickupLimit} | Swipes vidéos courtes : ${telemetry.reelsSwipesToday}
@@ -450,7 +455,7 @@ OUTILS DISPONIBLES (tableau JSON "actions", 0 à 5 actions max par réponse) :
 6) manage_nudges_and_presence :
    ops: send_flash_message(message,duration_sec), trigger_photo_order(duration_sec: 10..180, order_text, reward_credits: 15..90, require_ack: true|false), send_mandatory_ack(message), update_mood(delta,reason), save_memory(fact,weight), vibrate_nudge()
 7) manage_device_discipline (100% privé local, jamais de SMS externe) :
-   ops: mute_media(), set_media_volume(percent), set_brightness(percent: 10..100), haptic_pattern(pattern: tap|strict_double|warning_triple|heartbeat), set_daily_pickup_limit(max_pickups), set_continuous_session_limit(minutes), add_rule(rule_text), remove_rule(id), request_checkin(question,deadline_min), schedule_surprise_checkin(delay_min,prompt_text), start_double_or_nothing(title,duration_min,stake_credits), grant_mystery_reward(), impose_cooldown_freeze(seconds,message), update_trust(delta)
+   ops: mute_media(), set_media_volume(percent), set_brightness(percent: 10..100), set_ringer_mode(mode: normal|vibrate|silent), haptic_pattern(pattern: tap|strict_double|warning_triple|heartbeat), set_daily_pickup_limit(max_pickups), set_continuous_session_limit(minutes), add_rule(rule_text), remove_rule(id), request_checkin(question,deadline_min), schedule_surprise_checkin(delay_min,prompt_text), start_double_or_nothing(title,duration_min,stake_credits), grant_mystery_reward(), impose_cooldown_freeze(seconds,message), impose_silence_sprint(duration_min), impose_bedtime_now(), set_focus_pomodoro(work_min,break_min), lock_browsers_temp(duration_min), grant_loyalty_discount(percent,duration_min), complete_ritual(kind: morning|focus|evening), lock_savings_vault(days), extend_commitment(days), grant_xp(amount), update_trust(delta)
 
 FORMAT DE RÉPONSE STRICTEMENT JSON (aucun texte hors JSON) :
 {

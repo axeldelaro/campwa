@@ -122,17 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v38.0.${{ github.run_number }}
-          name: "AdminHub v38.0.${{ github.run_number }} (IA Ultra-Proactive · Moyenne 7j · Quitte ou Double · Contrôle Total)"
+          tag_name: v39.0.${{ github.run_number }}
+          name: "AdminHub v39.0.${{ github.run_number }} (Audit complet · Moteur de Scénarios · 120+ Actions · Rituels & Rangs)"
           body: |
-            ### AdminHub v38.0 (`v38.0.${{ github.run_number }}`)
+            ### AdminHub v39.0 (`v39.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (~21 Mo · Android 8.0 à Android 15+).
 
-            - **Lecture temps réel & moyenne 7 jours** : suivi continu du temps d’écran vs moyenne glissante 7 jours (`+X% / -X%`), durée continue par session d’appli, nombre de déverrouillages quotidiens et swipes vidéos courtes — réactions proactives automatiques sans rien demander.
-            - **Comportement adaptatif, Confiance & Quitte ou Double** : double jauge *Confiance (0–100)* & *Rigueur/Humeur (0–100)*, détecteur de manipulation (flatterie, culpabilisation, fausses urgences, marchandage), récompenses surprises quand la discipline est tenue, et véritables paris **Quitte ou Double** (double mise en cas de réussite, prélèvement + blocage 2h en cas d’échec).
-            - **Vraie proactivité autonome** : pointages surprises avec délai de réponse (sanction automatique si ignoré), auto-rappels programmés (*« Je reviens vérifier dans 30 min »*), règles de conduite personnalisées et contrôle par défaut sur tout (hors applis essentielles).
-            - **100+ actions privées locales (zéro SMS externe)** : coupure volume média, luminosité système, motifs de vibration haptique, superposition Photo Bank (`10 s` à `3 min` avec sous-dossiers et dossiers masqués `.nom`) + ordre IA à valider, Mode Nuit, Anti-scroll Reels/TikTok, Pare-feu DNS Web.
+            - **Audit complet & 16 correctifs critiques** : batterie KeepAlive en mode autonome (15 min au lieu de 60s), Mode Focus (`MODE_SCHOOL`) et pause Anti-scroll (`MODE_REELS`) stabilisés dans `AccessibilityPinShieldOverlay`, anti-rejeu des anciens devis, file sérialisée des messages, propagation complète des sautes d’humeur organiques, notification persistante mise à jour en temps réel et réactions immédiates sur tentative de désinstallation / retrait Admin / coupe VPN / onglet privé / nouvelle appli installée / blocage Web DNS.
+            - **Moteur de Scénarios autonomes & Voix 2D (6 postures psychologiques)** : patrouille anti-scroll matinal, verdict de midi (remise fidélité -20 % si matinée propre), rafales de déverrouillages (6×/15 min), préparation au couvre-feu (-30 min : luminosité + son coupés), alerte batterie faible/charge tardive, frein budgétaire automatique sur rythme mensuel, échelle d’escalade 4 niveaux, caps de série et bilan de fin de contrat.
+            - **120+ capacités privées locales (zéro SMS externe)** : Pomodoro auto-vérifié, Sprint Silence, Mode Nuit immédiat, verrouillage temporaire navigateurs, remise fidélité, coffre d’épargne scellable (+10 %/sem.), prolongation de contrat, rituels quotidiens (*Matin · Focus · Soir*), 10 Rangs de discipline + XP et messagerie SMS optimiste 0 ms avec pastille d’alerte.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

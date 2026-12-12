@@ -1842,6 +1842,64 @@ class SentinelNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun completeCoachRitual(call: PluginCall) {
+        val kind = call.getString("kind", "")?.trim()?.lowercase().orEmpty()
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val arr = org.json.JSONArray().put(
+                    JSONObject().put("tool", "manage_device_discipline").put("op", "complete_ritual").put("kind", kind)
+                )
+                val res = CoachControlExecutor.executeActionList(context, arr, store)
+                if (res.firstOrNull()?.ok == true) {
+                    CoachEventEngine.notifyCoachStateChanged()
+                    resolveCoachState(call)
+                } else {
+                    call.reject(res.firstOrNull()?.detail ?: "Rituel déjà validé.")
+                }
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de valider le rituel.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun lockCoachSavingsVault(call: PluginCall) {
+        val days = (call.getInt("days") ?: 7).coerceIn(3, 30)
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val arr = org.json.JSONArray().put(
+                    JSONObject().put("tool", "manage_device_discipline").put("op", "lock_savings_vault").put("days", days)
+                )
+                CoachControlExecutor.executeActionList(context, arr, store)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de sceller le coffre.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun extendCoachCommitment(call: PluginCall) {
+        val days = (call.getInt("days") ?: 7).coerceIn(3, 30)
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val arr = org.json.JSONArray().put(
+                    JSONObject().put("tool", "manage_device_discipline").put("op", "extend_commitment").put("days", days)
+                )
+                CoachControlExecutor.executeActionList(context, arr, store)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de prolonger le contrat.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
     fun testCoachPhotoOrder(call: PluginCall) {
         val durSec = (call.getInt("durationSec") ?: 10).coerceIn(10, 180)
         Thread {

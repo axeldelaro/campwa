@@ -37,6 +37,7 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
   onClearPrefill,
 }) => {
   const [draft, setDraft] = useState('');
+  const [optimisticText, setOptimisticText] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
@@ -71,18 +72,21 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [state.messages?.length, sending]);
+  }, [state.messages?.length, sending, optimisticText]);
 
   const sendText = async (rawText: string) => {
     const clean = rawText.trim();
     if (!clean || sending) return;
     setDraft('');
+    setOptimisticText(clean);
     setInlineNotice(null);
     setSending(true);
     try {
       const next = await SentinelNative.sendCoachMessage({ text: clean });
+      setOptimisticText(null);
       onStateUpdated(next);
     } catch (err) {
+      setOptimisticText(null);
       setInlineNotice(err instanceof Error ? err.message : 'Envoi impossible.');
     } finally {
       setSending(false);
@@ -147,10 +151,10 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
   const quickChips = [
     'Quitte ou double',
     'Donne-moi un ordre',
-    'Bilan vs moyenne 7j',
-    'Propose un défi',
-    'Mode focus 1h',
-    'Mon solde',
+    'Pomodoro 45m',
+    'Bilan 7j',
+    'Mon rang',
+    'Un plan',
   ];
 
   return (
@@ -172,7 +176,8 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
               <span className={`h-2 w-2 shrink-0 rounded-full ${moodAccent.dot}`} />
             </div>
             <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {state.moodLabel}
+              {state.postureLabel || state.moodLabel}
+              {state.loyaltyDiscountPct > 0 ? ` · -${state.loyaltyDiscountPct}% fidélité` : ''}
               {state.activePasses.length > 0 ? ` · ${state.activePasses.length} pass actif` : ''}
             </p>
           </div>
@@ -308,15 +313,35 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
                 </div>
               )}
 
-              {/* Interactive Challenge Card */}
+              {/* Interactive Challenge / Quitte ou Double Card */}
               {!isUser && chal && (
-                <div className="mt-2 ml-10 w-[82%] max-w-xs rounded-2xl border border-emerald-200/80 bg-emerald-50/60 p-3 dark:border-emerald-500/25 dark:bg-emerald-500/10">
+                <div
+                  className={`mt-2 ml-10 w-[82%] max-w-xs rounded-2xl border p-3 ${
+                    chal.category === 'double_or_nothing'
+                      ? 'border-violet-300/90 bg-violet-50/75 dark:border-violet-500/35 dark:bg-violet-500/15'
+                      : 'border-emerald-200/80 bg-emerald-50/60 dark:border-emerald-500/25 dark:bg-emerald-500/10'
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950 dark:text-emerald-200">
-                      <Target className="h-3.5 w-3.5 text-emerald-600" />
+                    <div
+                      className={`flex items-center gap-1.5 text-xs font-bold ${
+                        chal.category === 'double_or_nothing'
+                          ? 'text-violet-950 dark:text-violet-200'
+                          : 'text-emerald-950 dark:text-emerald-200'
+                      }`}
+                    >
+                      <Target
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          chal.category === 'double_or_nothing' ? 'text-violet-600' : 'text-emerald-600'
+                        }`}
+                      />
                       <span className="truncate">{chal.title}</span>
                     </div>
-                    <span className="shrink-0 rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white sc-solid-white">
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold text-white sc-solid-white ${
+                        chal.category === 'double_or_nothing' ? 'bg-violet-600' : 'bg-emerald-600'
+                      }`}
+                    >
                       +{chal.rewardCredits} {state.currencyLabel}
                     </span>
                   </div>
@@ -364,6 +389,15 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
             </div>
           );
         })}
+
+        {/* Optimistic User Message Bubble (0-ms instant feedback) */}
+        {optimisticText && !(state.messages || []).slice(-2).some((m) => m.sender === 'user' && m.body === optimisticText) && (
+          <div className="flex flex-col items-end">
+            <div className="max-w-[86%] rounded-2xl rounded-br-md bg-slate-900 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-white sc-solid-white opacity-90 dark:bg-blue-600">
+              <p className="whitespace-pre-wrap break-words">{optimisticText}</p>
+            </div>
+          </div>
+        )}
 
         {/* Natural Typing Bubble */}
         {sending && (

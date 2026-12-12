@@ -465,6 +465,8 @@ object CoachControlExecutor {
                     (computed * 1.80).toInt().coerceAtLeast(25)
                 )
                 val qId = "q-${CryptoProtocol.randomHex(5)}"
+                // Anti-exploit: expire older pending quotes for the same target so cheaper old cards cannot be replayed!
+                store.db.expirePendingQuotesForTarget(pkg)
                 store.db.upsertQuote(
                     CoachQuote(
                         id = qId,
@@ -1142,6 +1144,175 @@ object CoachControlExecutor {
                 ExecutedCoachAction("manage_device_discipline", op, true, "", "Confiance : ${store.trustScore}/100")
             }
 
+            "impose_silence_sprint" -> {
+                val durMin = args.optInt("duration_min", 30).coerceIn(10, 120)
+                val cats = prefs.getBlockedAppCategories().toMutableSet()
+                cats.addAll(listOf("social", "games", "video"))
+                prefs.setBlockedAppCategories(cats)
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                } catch (_: Throwable) {}
+                val chId = "sp-${CryptoProtocol.randomHex(5)}"
+                val forbidden = JSONArray()
+                for (p in store.getManagedDistractionPackages()) forbidden.put(p)
+                val reward = (durMin * 1.2).toInt().coerceIn(20, 80)
+                store.db.upsertChallenge(
+                    CoachChallenge(
+                        id = chId,
+                        timestamp = now,
+                        expiresAt = now + durMin * 60_000L,
+                        title = "Sprint Silence (${formatMin(durMin)})",
+                        description = "Son coupé, distractions bloquées — concentration pure jusqu’à la fin.",
+                        category = "focus",
+                        durationMin = durMin,
+                        rewardCredits = reward,
+                        status = "active",
+                        startedAt = now,
+                        verifyMode = "app_abstinence",
+                        forbiddenPkgsJson = forbidden.toString()
+                    )
+                )
+                ExecutedCoachAction("manage_device_discipline", op, true, "🔇 Sprint Silence (${formatMin(durMin)})", "Sprint silence actif.", createdChallengeId = chId)
+            }
+
+            "impose_bedtime_now" -> {
+                val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+                prefs.curfewEnabled = true
+                prefs.curfewStartMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+                prefs.curfewEndMin = 7 * 60
+                prefs.curfewDaysMask = 127
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                } catch (_: Throwable) {}
+                if (SystemControlHelper.canWriteSystemSettings(context)) {
+                    try {
+                        Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                        Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 36)
+                    } catch (_: Throwable) {}
+                }
+                ExecutedCoachAction("manage_device_discipline", op, true, "🌙 Extinction / Mode Nuit immédiat", "Luminosité baissée, son coupé, Mode Nuit activé jusqu’à 07h00.")
+            }
+
+            "set_focus_pomodoro" -> {
+                val workMin = args.optInt("work_min", 45).coerceIn(15, 90)
+                val breakMin = args.optInt("break_min", 10).coerceIn(5, 25)
+                val cats = prefs.getBlockedAppCategories().toMutableSet()
+                cats.addAll(listOf("social", "games", "video"))
+                prefs.setBlockedAppCategories(cats)
+                val chId = "pom-${CryptoProtocol.randomHex(5)}"
+                val forbidden = JSONArray()
+                for (p in store.getManagedDistractionPackages()) forbidden.put(p)
+                val reward = (workMin * 1.1).toInt().coerceIn(25, 75)
+                store.db.upsertChallenge(
+                    CoachChallenge(
+                        id = chId,
+                        timestamp = now,
+                        expiresAt = now + workMin * 60_000L,
+                        title = "Pomodoro ${workMin}m (+${breakMin}m pause)",
+                        description = "Tiens $workMin min de travail pur : prime +$reward $cur et pause méritée à la clé.",
+                        category = "work",
+                        durationMin = workMin,
+                        rewardCredits = reward,
+                        status = "active",
+                        startedAt = now,
+                        verifyMode = "app_abstinence",
+                        forbiddenPkgsJson = forbidden.toString()
+                    )
+                )
+                store.db.schedulePing(
+                    CoachScheduledPing(
+                        id = "ping-${CryptoProtocol.randomHex(5)}",
+                        triggerAt = now + workMin * 60_000L,
+                        promptText = "Fin de ton Pomodoro de $workMin min ! Dis-moi ce que tu as bouclé et profite de tes $breakMin min de pause.",
+                        kind = "followup"
+                    )
+                )
+                ExecutedCoachAction("manage_device_discipline", op, true, "🍅 Pomodoro ${workMin}m / ${breakMin}m", "Session Pomodoro lancée avec vérification auto.", createdChallengeId = chId)
+            }
+
+            "lock_browsers_temp" -> {
+                val durMin = args.optInt("duration_min", 60).coerceIn(15, 360)
+                val cats = prefs.getBlockedAppCategories().toMutableSet()
+                cats.add("browsers")
+                prefs.setBlockedAppCategories(cats)
+                store.db.schedulePing(
+                    CoachScheduledPing(
+                        id = "ping-${CryptoProtocol.randomHex(5)}",
+                        triggerAt = now + durMin * 60_000L,
+                        promptText = "Les ${formatMin(durMin)} sans navigateur sont passées. Dis-moi si je peux rouvrir le web.",
+                        kind = "audit"
+                    )
+                )
+                ExecutedCoachAction("manage_device_discipline", op, true, "🌐 Navigateurs fermés (${formatMin(durMin)})", "Catégorie navigateurs bloquée.")
+            }
+
+            "grant_loyalty_discount" -> {
+                val pct = args.optInt("percent", 20).coerceIn(10, 30)
+                val durMin = args.optInt("duration_min", 120).coerceIn(30, 480)
+                store.loyaltyDiscountPct = pct
+                store.loyaltyDiscountUntilMs = now + durMin * 60_000L
+                ExecutedCoachAction("manage_device_discipline", op, true, "🏷 Remise fidélité -$pct% (${formatMin(durMin)})", "Tarifs réduits de $pct%.")
+            }
+
+            "complete_ritual" -> {
+                val kind = args.optString("kind", "focus").lowercase(Locale.US)
+                if (kind !in setOf("morning", "focus", "evening")) {
+                    return ExecutedCoachAction("manage_device_discipline", op, false, "", "Rituel inconnu.")
+                }
+                val freshlyDone = store.markRitualDoneToday(kind)
+                if (!freshlyDone) {
+                    return ExecutedCoachAction("manage_device_discipline", op, false, "", "Rituel déjà validé aujourd’hui.")
+                }
+                store.addDisciplineXp(25)
+                store.adjustTrust(+4)
+                val tx = store.credit(20, "bonus", "Rituel validé ($kind)", "Discipline quotidienne récompensée.", isChallenge = true)
+                ExecutedCoachAction("manage_device_discipline", op, true, "✦ Rituel validé (+${tx?.amount ?: 0} $cur · +25 XP)", "Rituel $kind accompli.")
+            }
+
+            "lock_savings_vault" -> {
+                val days = args.optInt("days", 7).coerceIn(3, 30)
+                val targetUntil = maxOf(store.savingsLockedUntilMs, now + days * 24L * 3600_000L)
+                store.savingsLockedUntilMs = targetUntil
+                store.addDisciplineXp(30)
+                store.adjustTrust(+6)
+                ExecutedCoachAction("manage_device_discipline", op, true, "🔐 Coffre scellé ${days}j (+10%/sem.)", "Retraits verrouillés pendant $days jours en échange d’intérêts doublés.")
+            }
+
+            "extend_commitment" -> {
+                val days = args.optInt("days", 7).coerceIn(3, 30)
+                val baseEnd = maxOf(now, store.commitmentEndMs)
+                store.commitmentEndMs = baseEnd + days * 24L * 3600_000L
+                store.commitmentDays += days
+                store.addDisciplineXp(40)
+                store.adjustTrust(+7)
+                ExecutedCoachAction("manage_device_discipline", op, true, "📅 Engagement +$days jours", "Contrat prolongé de $days jours.")
+            }
+
+            "set_ringer_mode" -> {
+                val mode = args.optString("mode", "vibrate").lowercase(Locale.US)
+                return try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val target = when (mode) {
+                        "silent" -> AudioManager.RINGER_MODE_SILENT
+                        "normal" -> AudioManager.RINGER_MODE_NORMAL
+                        else -> AudioManager.RINGER_MODE_VIBRATE
+                    }
+                    am.ringerMode = target
+                    ExecutedCoachAction("manage_device_discipline", op, true, "🔕 Sonnerie : $mode", "Mode sonnerie appliqué.")
+                } catch (_: Throwable) {
+                    ExecutedCoachAction("manage_device_discipline", op, false, "", "Mode sonnerie restreint par Ne Pas Déranger.")
+                }
+            }
+
+            "grant_xp" -> {
+                val delta = args.optInt("amount", 20).coerceIn(-50, 80)
+                val (_, rankedUp) = store.addDisciplineXp(delta)
+                val badge = if (rankedUp) "🏆 Nouveau rang : ${store.getRankNameFr()}" else if (delta > 0) "✦ +$delta XP" else ""
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "XP mis à jour (${store.disciplineXp}).")
+            }
+
             else -> ExecutedCoachAction("manage_device_discipline", op, false, "", "Opération discipline inconnue : $op")
         }
     }
@@ -1386,11 +1557,17 @@ object CoachControlExecutor {
         if (isWager) {
             store.activeWagerChallengeId = ""
             store.activeWagerStake = 0
+            store.wagersWon += 1
+            store.addDisciplineXp(60)
             store.adjustMood(-14, "A remporté le Quitte ou Double")
             store.adjustTrust(+10)
         } else {
+            store.addDisciplineXp(30)
             store.adjustMood(-9, "A tenu le défi « ${ch.title} »")
             store.adjustTrust(+5)
+        }
+        if (ch.category in setOf("focus", "work", "double_or_nothing")) {
+            store.markRitualDoneToday("focus")
         }
         val gained = tx?.amount ?: 0
         val reply = when {

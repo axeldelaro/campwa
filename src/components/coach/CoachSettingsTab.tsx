@@ -237,8 +237,22 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
             <p className="mt-1 text-[11px] font-medium text-slate-400">
               {periodExpired
                 ? 'Période d’engagement terminée'
-                : `Engagement actif · ${daysLeft} j restant(s)`}
+                : `Engagement actif · ${daysLeft} j restant(s) · Rang ${state.rankName || 'Recrue'}`}
             </p>
+            <button
+              type="button"
+              onClick={() => {
+                void SentinelNative.extendCoachCommitment({ days: 7 })
+                  .then((next) => {
+                    onStateUpdated(next);
+                    setFeedback({ ok: true, text: 'Contrat prolongé de +7 jours (+40 XP) ✓' });
+                  })
+                  .catch(() => {});
+              }}
+              className="mt-1.5 text-[11px] font-bold text-blue-600 dark:text-blue-400"
+            >
+              + Prolonger de 7 jours (+40 XP)
+            </button>
           </div>
         </div>
 
@@ -402,6 +416,16 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
             {state.apiCallsToday} req/j · {state.lastEngineUsed}
           </span>
         </div>
+
+        {(state.geminiCooldownSec > 0 || state.groqCooldownSec > 0) && (
+          <p className="rounded-xl bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-200">
+            Quota temporairement plein — relais auto actif (
+            {state.geminiCooldownSec > 0 ? `Gemini reprise ~${Math.ceil(state.geminiCooldownSec / 60)}m` : ''}
+            {state.geminiCooldownSec > 0 && state.groqCooldownSec > 0 ? ' · ' : ''}
+            {state.groqCooldownSec > 0 ? `Groq reprise ~${Math.ceil(state.groqCooldownSec / 60)}m` : ''}
+            ).
+          </p>
+        )}
 
         <div className="grid grid-cols-4 gap-1.5">
           {(['auto', 'gemini', 'groq', 'offline'] as const).map((m) => (

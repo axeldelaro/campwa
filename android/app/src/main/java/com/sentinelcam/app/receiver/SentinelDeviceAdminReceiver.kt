@@ -40,16 +40,24 @@ class SentinelDeviceAdminReceiver : DeviceAdminReceiver() {
                     detail = "Écran verrouillé automatiquement pour protéger AdminHub."
                 )
                 CameraForegroundService.reportAdminPinIntrusion(context, 1, "Droits administrateur")
-                try {
-                    val shield = Intent(context.applicationContext, com.sentinelcam.app.control.AppBlockActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_MODE, com.sentinelcam.app.control.AppBlockActivity.MODE_BYPASS)
-                        putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_PACKAGE, context.packageName)
-                        putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_APP_NAME, "Droits Administrateur")
-                        putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_UNTIL_MS, now + 3_600_000L)
-                    }
-                    context.applicationContext.startActivity(shield)
-                } catch (_: Throwable) {}
+                com.sentinelcam.app.coach.CoachEventEngine.onTamperAttempt(context, "Tentative de retrait des droits Administrateur")
+                val shownOverlay = com.sentinelcam.app.control.AccessibilityPinShieldOverlay.showSettingsShield(
+                    context,
+                    context.packageName,
+                    "Droits Administrateur protégés"
+                )
+                if (!shownOverlay) {
+                    try {
+                        val shield = Intent(context.applicationContext, com.sentinelcam.app.control.AppBlockActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_MODE, com.sentinelcam.app.control.AppBlockActivity.MODE_BYPASS)
+                            putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_PACKAGE, context.packageName)
+                            putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_APP_NAME, "Droits Administrateur")
+                            putExtra(com.sentinelcam.app.control.AppBlockActivity.EXTRA_UNTIL_MS, now + 3_600_000L)
+                        }
+                        context.applicationContext.startActivity(shield)
+                    } catch (_: Throwable) {}
+                }
             }
         } catch (_: Throwable) {
         }

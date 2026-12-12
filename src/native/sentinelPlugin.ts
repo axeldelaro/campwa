@@ -134,6 +134,9 @@ export interface SentinelNativePluginContract {
     dailyPickupLimit?: number;
     continuousSessionLimitMin?: number;
   }): Promise<CoachState>;
+  completeCoachRitual(options: { kind: 'morning' | 'focus' | 'evening' }): Promise<CoachState>;
+  lockCoachSavingsVault(options: { days: number }): Promise<CoachState>;
+  extendCoachCommitment(options: { days: number }): Promise<CoachState>;
   testCoachPhotoOrder(options?: { durationSec?: number }): Promise<CoachState>;
   deactivateCoachWithPin(options: { pin: string }): Promise<CoachState>;
   addListener(

@@ -19,6 +19,8 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'chat' | 'bank' | 'controls' | 'profile'>('chat');
   const [prefillPrompt, setPrefillPrompt] = useState<string | null>(null);
+  const [seenMsgCount, setSeenMsgCount] = useState<number>(0);
+  const [, setLiveTick] = useState<number>(0);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -64,13 +66,24 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
     document.addEventListener('visibilitychange', onReturn);
     window.addEventListener('focus', onReturn);
 
+    const ticker = window.setInterval(() => {
+      if (!document.hidden) setLiveTick((v) => v + 1);
+    }, 15_000);
+
     return () => {
+      window.clearInterval(ticker);
       void coachSub?.remove();
       void portalSub?.remove();
       document.removeEventListener('visibilitychange', onReturn);
       window.removeEventListener('focus', onReturn);
     };
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (tab === 'chat' && coachState?.messages) {
+      setSeenMsgCount(coachState.messages.length);
+    }
+  }, [tab, coachState?.messages?.length]);
 
   if (loading) {
     return (
@@ -126,6 +139,7 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
         <CoachControlsTab
           state={coachState}
           onNegotiateApp={jumpToNegotiate}
+          onStateUpdated={setCoachState}
         />
       )}
       {tab === 'profile' && (
@@ -152,18 +166,27 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
+            const hasChatAlert =
+              item.id === 'chat' &&
+              tab !== 'chat' &&
+              (Boolean(coachState.pendingCheckinQuestion) || (coachState.messages?.length || 0) > seenMsgCount);
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 transition ${
+                className={`relative flex flex-col items-center justify-center gap-1 transition ${
                   active
                     ? 'text-slate-900 dark:text-white'
                     : 'text-slate-400 dark:text-slate-500'
                 }`}
               >
-                <Icon className={`h-5 w-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                <span className="relative">
+                  <Icon className={`h-5 w-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                  {hasChatAlert && (
+                    <span className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#11151e]" />
+                  )}
+                </span>
                 <span className={`text-[10.5px] ${active ? 'font-bold' : 'font-medium'}`}>
                   {item.label}
                 </span>

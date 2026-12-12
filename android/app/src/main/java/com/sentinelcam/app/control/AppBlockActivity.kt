@@ -166,7 +166,9 @@ class AppBlockActivity : AppCompatActivity() {
                 }
             }
 
-            if (!stillBlocked) {
+            if (!stillBlocked || (blockMode != MODE_BYPASS && blockMode != MODE_MANDATORY_MSG &&
+                    com.sentinelcam.app.coach.CoachStore(applicationContext).hasActivePassFor(blockedPackage, now))
+            ) {
                 finish()
                 return
             }

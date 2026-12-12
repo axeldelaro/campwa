@@ -112,6 +112,7 @@ class SentinelDnsVpnService : VpnService() {
                 "Le VPN DNS local a été désactivé alors que le Pacte Geo-Vault est actif."
             )
             CameraForegroundService.notifySecurityEventExternal()
+            com.sentinelcam.app.coach.CoachEventEngine.onVpnRevoked(applicationContext)
         }
         super.onRevoke()
     }
@@ -497,6 +498,7 @@ class SentinelDnsVpnService : VpnService() {
         db.insertDnsLog(domain, category, blocked, now)
         if (blocked && category != "doh_bypass") {
             scStore.recordReclaimedAction("web:$domain", "dns_$category", estimatedSavedMin = 5)
+            com.sentinelcam.app.coach.CoachEventEngine.onBlockedWebDomain(applicationContext, domain, category)
         }
     }
 
