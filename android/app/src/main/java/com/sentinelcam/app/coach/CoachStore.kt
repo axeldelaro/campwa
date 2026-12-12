@@ -711,16 +711,16 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putInt(K_MEDIA_DROP_FREQ, value.coerceIn(1, 3)).commit() }
 
     fun getMediaDropCooldownMs(): Long = when (mediaDropFrequency) {
-        3 -> 2L * 60_000L
-        2 -> 4L * 60_000L
-        else -> 9L * 60_000L
+        3 -> 75_000L
+        2 -> 3L * 60_000L
+        else -> 7L * 60_000L
     }
 
     var floatingPresenceEnabled: Boolean
         get() = prefs.getBoolean(K_FLOAT_ENABLED, true)
         set(value) { prefs.edit().putBoolean(K_FLOAT_ENABLED, value).commit() }
 
-    /** 1 = Discrète (3m), 2 = Normale (75s), 3 = Jalouse Live (45s) */
+    /** 1 = Discrète (2m), 2 = Normale (45s), 3 = Extrême 3s (20s) */
     var floatingPresenceFreq: Int
         get() = prefs.getInt(K_FLOAT_FREQ, 3).coerceIn(1, 3)
         set(value) { prefs.edit().putInt(K_FLOAT_FREQ, value.coerceIn(1, 3)).commit() }
@@ -730,9 +730,9 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putLong(K_LAST_FLOAT_MS, value).commit() }
 
     fun getFloatingPresenceCooldownMs(): Long = when (floatingPresenceFreq) {
-        3 -> 45_000L
-        2 -> 75_000L
-        else -> 3L * 60_000L
+        3 -> 20_000L
+        2 -> 45_000L
+        else -> 2L * 60_000L
     }
 
     var blockYoutubeShorts: Boolean
@@ -1216,12 +1216,12 @@ class CoachStore(context: Context) {
     }
 
     fun getLiveTakeoverCooldownMs(): Long = when (liveTakeoverFrequency) {
-        3 -> 4 * 60_000L
-        2 -> 7 * 60_000L
-        else -> 15 * 60_000L
+        3 -> 2 * 60_000L
+        2 -> 5 * 60_000L
+        else -> 12 * 60_000L
     }
 
-    /* ==================== V46/V48 PROACTIVE ATTENTION BATTLE, 3S WATCHDOG & WARM MIGRATION ==================== */
+    /* ==================== V46/V48/V49 PROACTIVE ATTENTION BATTLE, 3S WATCHDOG & EXTREME MIGRATION ==================== */
 
     var lastProactiveFreezeAtMs: Long
         get() = prefs.getLong(K_V46_LAST_FREEZE_MS, 0L)
@@ -1242,6 +1242,10 @@ class CoachStore(context: Context) {
     var proactivityBoostMigratedV48: Boolean
         get() = prefs.getBoolean(K_V48_BOOST_MIGRATED, false)
         set(value) { prefs.edit().putBoolean(K_V48_BOOST_MIGRATED, value).commit() }
+
+    var extremeSuiteMigratedV49: Boolean
+        get() = prefs.getBoolean(K_V49_EXTREME_MIGRATED, false)
+        set(value) { prefs.edit().putBoolean(K_V49_EXTREME_MIGRATED, value).commit() }
 
     /* ==================== V47 LIVE DIAGNOSTICS & ACTION AUDIT LOG ==================== */
 
@@ -1317,32 +1321,28 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putLong(K_LAST_PROACTIVE_SANC, value).commit() }
 
     /**
-     * V45 Total Autonomous Control Activation:
-     * Arms ALL protective & behavioral control engines automatically with zero user opt-out.
-     * Only the AI Council (via negotiation/rewards) or the Emergency PIN can relax or pause them.
+     * V49 EXTREME Autonomous Control Activation:
+     * Pushes EVERY protective, behavioral & jealous proactivity setting to EXTREME by default.
+     * Zero user settings outside Emergency PIN — ONLY the AI Council can relax or adjust them!
      */
     fun enforceFullAutonomousControlSuite(
         portalPrefs: com.sentinelcam.app.storage.PortalPreferences,
         force: Boolean = false
     ) {
         if (!coachEnabled) return
-        val alreadyArmed = prefs.getBoolean(K_V45_SUITE_ARMED, false)
-        // V48 one-time upgrade: boost existing installs to max 3-second jealous proactivity without resetting anything!
-        if (!proactivityBoostMigratedV48) {
-            proactivityBoostMigratedV48 = true
-            proactivityLevel = 3
-            floatingPresenceEnabled = true
-            floatingPresenceFreq = 3
-            photoBankAutoEnabled = true
-            if (mediaDropFrequency < 3) mediaDropFrequency = 3
-            liveTakeoverEnabled = true
-            liveTakeoverProactive = true
-            liveTakeoverFrequency = 3
-            simulatedCallsEnabled = true
-        }
-        if (!force && alreadyArmed) return
+        val alreadyExtreme = extremeSuiteMigratedV49 && prefs.getBoolean(K_V45_SUITE_ARMED, false)
+        if (!force && alreadyExtreme) return
 
+        proactivityBoostMigratedV48 = true
+        extremeSuiteMigratedV49 = true
+
+        // Maximum autonomous personality & Council rivalry
+        baseStrictness = 4
+        moodVolatility = 3
+        proactivityLevel = 3
         councilEnabled = true
+
+        // Extreme anti-dopamine & surgical feed blocks
         blockYoutubeShorts = true
         blockInstagramReels = true
         blockSnapSpotlight = true
@@ -1355,38 +1355,64 @@ class CoachStore(context: Context) {
         weeklyRentEnabled = true
         simulatedCallsEnabled = true
         mediaQuarantineAutoAllowed = true
+
+        // Extreme overlays, media drops & wallpaper rotation
         floatingPresenceEnabled = true
         floatingPresenceFreq = 3
         photoBankAutoEnabled = true
+        photoBankVideosEnabled = true
+        photoBankVideoAudioEnabled = true
         mediaDropFrequency = 3
+        photoBankMinSec = 20
+        photoBankMaxSec = 120
+        wallpaperAutoMode = "mood"
+        wallpaperTarget = "both"
+
+        // Extreme behavioral control thresholds (#3, #7, #12, #14, #15, #17, #18)
         sedentaryGuardEnabled = true
+        sedentaryScreenMin = 35
+        sedentaryRequiredSteps = 200
         scrollQuotaEnabled = true
+        scrollQuotaLimit = 10
+        scrollQuotaCooldownMin = 25
         dripFeedEnabled = true
+        dripSliceMin = 4
+        dripIntervalMin = 120
         volumeCapEnabled = true
+        volumeCapPct = 15
+        volumeCapOnlyDistractions = true
         autoKillMediaOnOrder = true
         frictionGateEnabled = true
+        frictionGateSec = 25
         frictionGateRequireReason = true
         pickupGuardEnabled = true
+        maxPickupsPerHour = 6
+        dailyPickupLimit = 30
+        pickupCooldownMin = 15
+        continuousSessionLimitMin = 8
+
+        // Extreme Live Screen Takeover ("TeamViewer IA" + Vision + Typing + Voice!)
         liveTakeoverEnabled = true
         liveTakeoverProactive = true
         liveTakeoverVisionEnabled = true
         liveTakeoverAllowTyping = true
+        liveTakeoverVoiceEnabled = true
         liveTakeoverFrequency = 3
-        proactivityLevel = 3
 
+        // Extreme system & category shields (keeping Settings, Play Store & Emergency Calls accessible!)
         portalPrefs.quickSettingsGuardEnabled = true
         portalPrefs.parentQuarantineNewApps = true
         portalPrefs.incognitoBlockEnabled = true
-        if (!portalPrefs.curfewEnabled) {
-            portalPrefs.curfewEnabled = true
-            portalPrefs.curfewStartMin = 23 * 60
-            portalPrefs.curfewEndMin = 7 * 60
-            portalPrefs.curfewDaysMask = 127
-        }
-        if (portalPrefs.reelsSwipeLimit <= 0) {
-            portalPrefs.reelsSwipeLimit = 15
-            portalPrefs.reelsCooldownMin = 15
-        }
+        portalPrefs.curfewEnabled = true
+        portalPrefs.curfewStartMin = 22 * 60 + 30
+        portalPrefs.curfewEndMin = 7 * 60
+        portalPrefs.curfewDaysMask = 127
+        portalPrefs.reelsSwipeLimit = 5
+        portalPrefs.reelsCooldownMin = 30
+        val mergedCats = portalPrefs.getBlockedAppCategories().toMutableSet()
+        mergedCats.addAll(listOf("social", "video", "games", "shopping"))
+        portalPrefs.setBlockedAppCategories(mergedCats)
+
         prefs.edit().putBoolean(K_V45_SUITE_ARMED, true).commit()
     }
 
@@ -2122,6 +2148,7 @@ class CoachStore(context: Context) {
         private const val K_V47_ACTION_LOG = "v47_last_action_log"
         private const val K_V48_LAST_HOP_MS = "v48_last_app_hop_ms"
         private const val K_V48_BOOST_MIGRATED = "v48_proactivity_boost_migrated"
+        private const val K_V49_EXTREME_MIGRATED = "v49_extreme_suite_migrated"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

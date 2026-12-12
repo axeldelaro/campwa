@@ -9,11 +9,9 @@ import {
   Gift,
   Lock,
   PiggyBank,
-  Plus,
   ScrollText,
   Snowflake,
   Target,
-  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
@@ -32,9 +30,6 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
 }) => {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [addingShop, setAddingShop] = useState(false);
-  const [shopTitle, setShopTitle] = useState('');
-  const [shopPrice, setShopPrice] = useState(250);
 
   const cur = state.currencyLabel;
   const now = Date.now();
@@ -453,7 +448,7 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
         )}
       </div>
 
-      {/* Real-Life Privilege Shop (v41) */}
+      {/* Real-Life Privilege Shop (AI-Managed — Read-Only Catalog, Redeemable with Credits) */}
       <div className="sc-card p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -462,54 +457,10 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
               Boutique de privilèges réels
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setAddingShop((v) => !v)}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-violet-600 dark:text-violet-400"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Ajouter
-          </button>
+          <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
+            Gérée par l’IA
+          </span>
         </div>
-
-        {addingShop && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2 dark:border-white/10 dark:bg-white/[0.04]">
-            <input
-              type="text"
-              value={shopTitle}
-              onChange={(e) => setShopTitle(e.target.value)}
-              placeholder="Ex : 1h de jeu console, Pizza vendredi..."
-              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-white/10 dark:bg-[#131720] dark:text-white"
-            />
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={20}
-                max={20000}
-                value={shopPrice}
-                onChange={(e) => setShopPrice(Math.max(20, Number(e.target.value) || 200))}
-                className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold sc-tabular text-slate-900 dark:border-white/10 dark:bg-[#131720] dark:text-white"
-              />
-              <span className="text-xs text-slate-500">{cur}</span>
-              <button
-                type="button"
-                disabled={busy || shopTitle.trim().length < 2}
-                onClick={() => {
-                  const t = shopTitle.trim();
-                  setShopTitle('');
-                  setAddingShop(false);
-                  void runAction(
-                    () => SentinelNative.upsertCoachShopItem({ title: t, price: shopPrice }),
-                    'Privilège ajouté à ta boutique ✓'
-                  );
-                }}
-                className="ml-auto rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white sc-solid-white disabled:opacity-40 dark:bg-violet-600"
-              >
-                Créer
-              </button>
-            </div>
-          </div>
-        )}
 
         <div className="space-y-2">
           {(state.shopItems || []).map((item) => (
@@ -523,32 +474,19 @@ export const CoachWalletTab: React.FC<CoachWalletTabProps> = ({
                   {item.description || 'Récompense personnelle'} {item.redeemedCount > 0 ? `· ${item.redeemedCount}×` : ''}
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={busy || frozen || state.balance < item.price}
-                  onClick={() =>
-                    void runAction(
-                      () => SentinelNative.redeemCoachShopItem({ id: item.id }),
-                      `Bon « ${item.title} » accordé !`
-                    )
-                  }
-                  className="rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-bold sc-tabular text-white sc-solid-white disabled:opacity-40"
-                >
-                  {item.price} {cur}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(() => SentinelNative.deleteCoachShopItem({ id: item.id }), 'Retiré.')
-                  }
-                  className="p-1 text-slate-400 hover:text-rose-500"
-                  aria-label="Supprimer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={busy || frozen || state.balance < item.price}
+                onClick={() =>
+                  void runAction(
+                    () => SentinelNative.redeemCoachShopItem({ id: item.id }),
+                    `Bon « ${item.title} » accordé !`
+                  )
+                }
+                className="shrink-0 rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-bold sc-tabular text-white sc-solid-white disabled:opacity-40"
+              >
+                {item.price} {cur}
+              </button>
             </div>
           ))}
         </div>

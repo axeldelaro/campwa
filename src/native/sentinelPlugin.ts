@@ -114,11 +114,12 @@ export interface SentinelNativePluginContract {
   completeCoachChallenge(options: { challengeId: string }): Promise<CoachState>;
   coachDepositSavings(options: { amount: number }): Promise<CoachState>;
   coachWithdrawSavings(options: { amount: number }): Promise<CoachState>;
-  updateCoachAvatar(options: { dataUrl: string }): Promise<CoachState>;
+  updateCoachAvatar(options: { dataUrl: string; pin?: string }): Promise<CoachState>;
   updateCoachApiKeys(options: {
     geminiApiKey?: string;
     groqApiKey?: string;
     preferredProvider?: 'auto' | 'gemini' | 'groq' | 'offline';
+    pin?: string;
   }): Promise<CoachState>;
   testCoachApiKey(options: { provider: 'gemini' | 'groq'; apiKey: string }): Promise<{ ok: boolean; message: string }>;
   clearPendingNegotiation(): Promise<{ ok: boolean }>;
@@ -131,6 +132,7 @@ export interface SentinelNativePluginContract {
     videosEnabled?: boolean;
     videoAudioEnabled?: boolean;
     mediaDropFrequency?: number;
+    pin?: string;
   }): Promise<CoachState>;
   updateCoachProactivity(options: {
     proactivityLevel?: number;
@@ -194,9 +196,10 @@ export interface SentinelNativePluginContract {
     voiceStyle?: 'direct' | 'teasing' | 'mentor';
     personalityNote?: string;
     enabled?: boolean;
+    pin?: string;
   }): Promise<CoachState>;
-  deleteCouncilMember(options: { id: string }): Promise<CoachState>;
-  updateCouncilMemberAvatar(options: { memberId: string; dataUrl: string }): Promise<CoachState>;
+  deleteCouncilMember(options: { id: string; pin?: string }): Promise<CoachState>;
+  updateCouncilMemberAvatar(options: { memberId: string; dataUrl: string; pin?: string }): Promise<CoachState>;
   testCoachSimulatedCall(options?: { callerId?: string }): Promise<CoachState>;
   testCoachScreenFreeze(options?: { durationSec?: number }): Promise<CoachState>;
   quarantineCoachMediaNow(options?: { count?: number; durationHours?: number }): Promise<CoachState>;

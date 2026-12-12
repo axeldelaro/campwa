@@ -77,53 +77,53 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
     {
       icon: Timer,
       color: 'text-rose-500',
-      title: 'Surveillance 3s · Mode Fille Jalouse',
-      detail: `Vérifie ton appli toutes les 3s · Gels jaloux, Petit Diable dès 12s, photos/vidéos, appels & capture anti-fuite${state.liveWatchedAppName ? ` (vu : ${state.liveWatchedAppName})` : ''}`,
+      title: 'Surveillance 3s 24h/24 · Mode Extrême',
+      detail: `Vérifie ton appli toutes les 3s · Petit Diable dès 6s, Gel jaloux dès 18s (25–45s), médias toutes les 75s, appels 3m & anti-fuite${state.liveWatchedAppName ? ` (vu : ${state.liveWatchedAppName})` : ''}`,
       active: state.liveWatchdogActive !== false,
     },
     {
       icon: Monitor,
       color: 'text-rose-500',
       title: 'Prise en Main Live (TeamViewer IA)',
-      detail: `Proactive niv. ${state.liveTakeoverFrequency || 2}/3 · Vision + frappe en direct (${state.liveTakeoverCountToday || 0}× auj.)`,
+      detail: `Extrême niv. ${state.liveTakeoverFrequency || 3}/3 · Vision + frappe + voix en direct (${state.liveTakeoverCountToday || 0}× auj.)`,
       active: state.liveTakeoverEnabled !== false,
     },
     {
       icon: Scissors,
       color: 'text-rose-500',
       title: 'Anti-dopamine Shorts / Reels / Spotlight',
-      detail: `${state.surgicalKillsToday || 0} flux court(s) coupé(s) aujourd’hui`,
+      detail: `${state.surgicalKillsToday || 0} flux court(s) coupé(s) · 5 vidéos max → 30 min pause`,
       active: Boolean(state.blockYoutubeShorts || state.blockInstagramReels || state.blockSnapSpotlight),
     },
     {
       icon: ScrollText,
       color: 'text-pink-500',
       title: 'Quota de Swipes universel',
-      detail: `Max ${state.scrollQuotaLimit || 25} swipes · pause ${state.scrollQuotaCooldownMin || 15}m (${state.scrollSwipesToday || 0} auj.)`,
+      detail: `Max ${state.scrollQuotaLimit || 10} swipes · pause ${state.scrollQuotaCooldownMin || 25}m (${state.scrollSwipesToday || 0} auj.)`,
       active: state.scrollQuotaEnabled !== false,
     },
     {
       icon: Droplets,
       color: 'text-sky-500',
       title: 'Mode Compte-gouttes (Drip-Feed)',
-      detail: `${state.dripSliceMin || 10} min max / ${Math.round((state.dripIntervalMin || 120) / 60)}h · ${Math.ceil((state.dripRemainingSec || 0) / 60)} min rest.`,
+      detail: `${state.dripSliceMin || 4} min max / ${Math.round((state.dripIntervalMin || 120) / 60)}h · ${Math.ceil((state.dripRemainingSec || 0) / 60)} min rest.`,
       active: state.dripFeedEnabled !== false,
     },
     {
-      icon: (state.volumeCapPct ?? 35) === 0 ? VolumeX : Volume2,
+      icon: (state.volumeCapPct ?? 15) === 0 ? VolumeX : Volume2,
       color: 'text-indigo-500',
       title: 'Plafond Volume & Kill Media',
       detail:
-        (state.volumeCapPct ?? 35) === 0
+        (state.volumeCapPct ?? 15) === 0
           ? 'Mute forcé 0 % sur distractions + coupure lecture auto'
-          : `Plafonné à ${state.volumeCapPct ?? 35} % + coupure lecture auto`,
+          : `Plafonné à ${state.volumeCapPct ?? 15} % + coupure lecture auto`,
       active: state.volumeCapEnabled !== false,
     },
     {
       icon: Wind,
       color: 'text-emerald-500',
       title: 'Sas de Friction avant ouverture',
-      detail: `${state.frictionGateSec || 15}s + justification au Conseil (${state.frictionResistedToday || 0} résisté(s) auj.)`,
+      detail: `${state.frictionGateSec || 25}s + justification au Conseil (${state.frictionResistedToday || 0} résisté(s) auj.)`,
       active: state.frictionGateEnabled !== false,
     },
     {
@@ -133,7 +133,7 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
       detail:
         (state.pickupCooldownUntilMs || 0) > now
           ? `Cooldown actif (${Math.max(1, Math.ceil(((state.pickupCooldownUntilMs || 0) - now) / 60_000))} min rest.)`
-          : `${state.pickupsThisHour || 0}/${state.maxPickupsPerHour || 10} cette heure · pause ${state.pickupCooldownMin || 10}m`,
+          : `${state.pickupsThisHour || 0}/${state.maxPickupsPerHour || 6} cette heure · pause ${state.pickupCooldownMin || 15}m`,
       active: state.pickupGuardEnabled !== false,
     },
     {
@@ -141,15 +141,15 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
       color: 'text-teal-500',
       title: 'Anti-Sédentarité (« Bouge pour débloquer »)',
       detail: state.sedentaryLockActive
-        ? `Verrou actif : ${state.sedentaryStepsDone || 0}/${state.sedentaryRequiredSteps || 150} pas`
-        : `${state.sedentaryScreenMin || 60} min sans marcher → ${state.sedentaryRequiredSteps || 150} pas requis`,
+        ? `Verrou actif : ${state.sedentaryStepsDone || 0}/${state.sedentaryRequiredSteps || 200} pas`
+        : `${state.sedentaryScreenMin || 35} min sans marcher → ${state.sedentaryRequiredSteps || 200} pas requis`,
       active: state.sedentaryGuardEnabled !== false,
     },
     {
       icon: Shield,
       color: 'text-blue-500',
       title: 'Voile Anti-Dopamine · Garde Nuit · Heatmap',
-      detail: `Filtre : ${state.screenTintMode || 'auto'} · Anti-Incognito · Volet raccourcis · Quarantaine nouvelles apps`,
+      detail: `Filtre : ${state.screenTintMode || 'auto'} · Mode Nuit 22h30–07h · Anti-Incognito · Volet raccourcis · Quarantaine nouvelles apps`,
       active: true,
     },
   ];

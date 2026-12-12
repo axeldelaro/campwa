@@ -437,9 +437,9 @@ object CoachControlExecutor {
 
         return when (op) {
             "lock_app", "unlock_app", "grant_pass", "revoke_pass", "lock_category", "unlock_category",
-            "set_app_quota", "clear_app_quota", "add_app_bonus", "set_global_daily_cap",
-            "enable_reels_guard", "trigger_reels_cooldown", "lock_all_distractions",
-            "quarantine_new_apps", "set_app_group_quota" -> "manage_app_access"
+            "set_app_quota", "clear_app_quota", "add_app_bonus", "reduce_app_bonus", "set_global_daily_cap",
+            "adjust_global_bonus", "enable_reels_guard", "disable_reels_guard", "trigger_reels_cooldown",
+            "lock_all_distractions", "unlock_all_distractions", "quarantine_new_apps", "set_app_group_quota" -> "manage_app_access"
 
             "create_pass_quote", "charge_fine", "grant_bonus", "freeze_spending", "unfreeze_spending",
             "set_price_boost", "clear_price_boost", "deposit_savings", "withdraw_savings",
@@ -2247,11 +2247,40 @@ object CoachControlExecutor {
             "configure_live_takeover" -> {
                 if (args.has("enabled")) store.liveTakeoverEnabled = args.optBoolean("enabled", true)
                 if (args.has("proactive")) store.liveTakeoverProactive = args.optBoolean("proactive", true)
-                if (args.has("frequency")) store.liveTakeoverFrequency = args.optInt("frequency", 2).coerceIn(1, 3)
+                if (args.has("frequency")) store.liveTakeoverFrequency = args.optInt("frequency", 3).coerceIn(1, 3)
                 if (args.has("vision")) store.liveTakeoverVisionEnabled = args.optBoolean("vision", true)
-                if (args.has("voice")) store.liveTakeoverVoiceEnabled = args.optBoolean("voice", false)
+                if (args.has("voice")) store.liveTakeoverVoiceEnabled = args.optBoolean("voice", true)
                 val badge = if (store.liveTakeoverEnabled) "🖥 Prise en main Live ON (niv. ${store.liveTakeoverFrequency})" else "Prise en main Live OFF"
                 ExecutedCoachAction("manage_device_discipline", op, true, badge, "Réglages Prise en main Live mis à jour.")
+            }
+
+            "set_voice_style" -> {
+                val style = args.optString("style", "teasing").trim().lowercase(Locale.US)
+                    .let { if (it in setOf("direct", "teasing", "mentor")) it else "teasing" }
+                store.voiceStyle = style
+                ExecutedCoachAction("manage_device_discipline", op, true, "🎙 Ton IA : $style", "Style vocal ajusté par l’IA.")
+            }
+
+            "set_chat_theme" -> {
+                val theme = args.optString("theme", "velvet").trim().lowercase(Locale.US)
+                    .let { if (it in setOf("clean", "obsidian", "portrait_blur", "folder_blur", "velvet")) it else "velvet" }
+                store.chatTheme = theme
+                ExecutedCoachAction("manage_device_discipline", op, true, "🎨 Thème chat : $theme", "Ambiance du chat choisie par l’IA.")
+            }
+
+            "set_council_mode" -> {
+                val enabled = args.optBoolean("enabled", true)
+                store.councilEnabled = enabled
+                ExecutedCoachAction("manage_device_discipline", op, true, if (enabled) "👥 Conseil actif" else "👤 Mode Solo IA", "Mode Conseil ajusté par l’IA.")
+            }
+
+            "set_proactivity_level" -> {
+                val lvl = args.optInt("level", 3).coerceIn(1, 3)
+                store.proactivityLevel = lvl
+                store.floatingPresenceFreq = lvl
+                store.mediaDropFrequency = lvl
+                store.liveTakeoverFrequency = lvl
+                ExecutedCoachAction("manage_device_discipline", op, true, "⚡ Intensité IA : $lvl/3", "Proactivité ajustée par l’IA.")
             }
 
             else -> ExecutedCoachAction("manage_device_discipline", op, false, "", "Opération discipline inconnue : $op")

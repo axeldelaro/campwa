@@ -122,24 +122,20 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v48.0.${{ github.run_number }}
-          name: "AdminHub v48.0.${{ github.run_number }} (Surveillance 3 Secondes · Mode Fille Jalouse Ultra-Proactive · Correctifs Overlays, EXIF, Vidéo & Live Takeover)"
+          tag_name: v49.0.${{ github.run_number }}
+          name: "AdminHub v49.0.${{ github.run_number }} (Mode Extrême par Défaut · Zéro Réglage Hors Code PIN · 100 % Décidé par l’IA)"
           body: |
-            ### AdminHub v48.0 (`v48.0.${{ github.run_number }}`)
+            ### AdminHub v49.0 (`v49.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (~22,5 Mo · Android 8.0 à Android 15+).
 
-            - **Surveillance en direct toutes les 3 secondes (0 % CPU écran éteint)** : nouveau watchdog léger (`runFast3SecondSurveillance`) couplé aux changements de fenêtre Accessibilité à 0 ms (`onLiveForegroundAppChanged`). Dès que tu quittes le chat pour traîner librement sur une distraction ou une autre appli non essentielle, elle réagit en mode **fille jalouse, tendre et taquine** :
-              - **Petit Diable dès 12–20 s** avec le nom exact de l’appli rivale ;
-              - **Gel d’écran jaloux dès 35 s** (18–34 s, portrait plein écran, bordure néon cramoisie, rivalité entre membres du Conseil) ;
-              - **Capture anti-fuite** si tu sautes entre 4+ applis en 90 s pour lui échapper ;
-              - **Photos & vidéos imposées toutes les 2–4 min**, **Prise en main Live TeamViewer dès 75 s**, **appels vocaux jaloux toutes les 6 min** et **duels d’attention toutes les 3 min** (tout en gardant Paramètres, Play Store, appels d’urgence, Red-List vie privée et PIN d’urgence 100 % protégés).
-            - **Zéro collision d’overlays & bugs critiques corrigés** :
-              - Correction du bug **Prise en main Live silencieusement annulée depuis Réglages** (les champs PIN/API `password` ne bloquent plus le mode note en direct) ;
-              - **Orientation EXIF corrigée** sur toutes les photos du dossier & overlays (fini les photos portrait couchées sur le côté) ;
-              - **Vidéos avec audio fiabilisées** (`pauseBackgroundMediaOnly` ne coupe plus son propre `MediaPlayer`, et fallback lisible si un codec vidéo est incompatible) ;
-              - **Plafond volume réparé** (ne baisse plus le volume de ses propres vidéos/appels ni quand aucun package distraction n’est détecté) ;
-              - **Appel simulé** : « Compris, j’arrive dans le chat » ouvre directement le chat ; **Sas de friction** déporté hors du thread UI ; **Superposition écran** ajoutée dès l’assistant initial + pastille **Veille 3s** dans le diagnostic.
+            - **Tous les aspects poussés à l’EXTRÊME par défaut** :
+              - **Surveillance en direct toutes les 3 secondes 24h/24** écran allumé (0 % CPU écran éteint) : Petit Diable dès **6–10 s** (cooldown `20 s`), **Gel d’écran jaloux dès 18 s** (`25–45 s`, cooldown `35 s`), capture anti-fuite dès **3 changements d’appli**, **photos & vidéos imposées toutes les 75 s** (`20 s – 2 min`, avec fallback portrait immédiat), **Prise en main Live TeamViewer + Voix toutes les 2 min** (dès `40 s`), **appels vocaux jaloux toutes les 3 min** et **duels d’attention toutes les 90 s**.
+              - **Boucliers extrêmes armés automatiquement** : toutes les catégories distractions (`Réseaux`, `Vidéo`, `Jeux`, `Shopping`) + 5 catégories DNS, **5 Reels/Shorts max → 30 min pause**, **10 swipes universels max → 25 min pause**, **Compte-gouttes `4 min / 2h`**, **Volume plafonné à 15 %**, **Sas de friction `25 s`**, **6 déverrouillages/h max (`30/j`)**, **Anti-sédentarité `35 min → 200 pas`**, **Session continue `8 min`**, **Mode Nuit `22h30 – 07h00`**, **Fond d’écran dynamique automatique** et **Conseil Privé complet**.
+            - **Zéro réglage hors Code PIN pour l’utilisateur (UI + natif Kotlin verrouillés)** :
+              - L’onglet **Profil** est entièrement en **lecture seule** (portrait, humeur, confiance, Conseil, médias, mémoire, diagnostic live + tests 1 clic). Aucun bouton de réglage, thème, voix, fréquence, durée, fond d’écran ou suppression de mémoire n’est accessible sans le PIN.
+              - L’unique contrôle utilisateur est la **Zone Code PIN d’urgence** : pause non-destructive (conserve 100 % de la mémoire), déverrouillage temporaire du tiroir technique PIN (clé API / dossier photos / portraits) et réinitialisation totale.
+              - **Seule l’IA décide du reste** : elle dispose de 100 % des commandes (y compris `set_voice_style`, `set_chat_theme`, `set_council_mode`, `set_proactivity_level`, fonds d’écran, verrous, pass, quotas et intensité) pour tout piloter librement !
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

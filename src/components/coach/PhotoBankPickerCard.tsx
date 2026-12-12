@@ -39,6 +39,7 @@ interface PhotoBankPickerCardProps {
   onTestVideoNow?: () => void;
   testing?: boolean;
   lockAutoToggle?: boolean;
+  folderOnly?: boolean;
 }
 
 function fmtSecLabel(s: number): string {
@@ -67,6 +68,7 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
   onTestVideoNow,
   testing = false,
   lockAutoToggle = false,
+  folderOnly = false,
 }) => {
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -193,7 +195,9 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
           )}
         </div>
 
-        {/* Duration Min/Max Controls (10s to 180s / 3 min) */}
+        {/* Duration Min/Max Controls & Frequency (hidden when folderOnly — AI manages all parameters in Extreme mode!) */}
+        {!folderOnly && (
+          <>
         <div className="grid grid-cols-2 gap-3 pt-0.5">
           <div>
             <div className="mb-1 flex items-center justify-between text-[11px]">
@@ -351,6 +355,8 @@ export const PhotoBankPickerCard: React.FC<PhotoBankPickerCardProps> = ({
             </div>
           </div>
         </div>
+          </>
+        )}
 
         {(onTestNow || onTestVideoNow) && (
           <div className="grid grid-cols-2 gap-2">

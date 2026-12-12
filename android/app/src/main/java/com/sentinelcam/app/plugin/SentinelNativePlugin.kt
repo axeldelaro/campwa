@@ -1532,16 +1532,17 @@ class SentinelNativePlugin : Plugin() {
                 }
                 if (photoBankPath.isNotEmpty()) {
                     store.photoBankFolderPath = photoBankPath
-                    store.photoBankAutoEnabled = photoBankAuto
-                    store.photoBankMinSec = photoBankMinSec
-                    store.photoBankMaxSec = photoBankMaxSec
                 }
+
+                // V49 EXTREME DEFAULTS: Every behavioral parameter starts pushed to EXTREME — AI owns 100% of settings!
+                val extremeCats = linkedSetOf("social", "video", "games", "shopping").apply { addAll(blockedCats) }
+                val extremeDns = linkedSetOf("social", "streaming", "gaming", "adult", "gambling_crypto").apply { addAll(dnsCats) }
 
                 store.activateContract(
                     coachName = coachName,
                     userName = userName,
-                    baseStrictness = baseStrictness,
-                    moodVolatility = moodVolatility,
+                    baseStrictness = 4,
+                    moodVolatility = 3,
                     monthlySalary = monthlySalary,
                     currencyLabel = currencyLabel,
                     commitmentDays = commitmentDays,
@@ -1559,7 +1560,7 @@ class SentinelNativePlugin : Plugin() {
                 prefs.backdoorGuardEnabled = true
                 prefs.multiWindowGuardEnabled = true
                 prefs.incognitoBlockEnabled = true
-                prefs.parentQuarantineNewApps = blockNewApps
+                prefs.parentQuarantineNewApps = true
                 prefs.settingsUnlockUntilMs = 0L
 
                 val now = System.currentTimeMillis()
@@ -1569,31 +1570,19 @@ class SentinelNativePlugin : Plugin() {
                     val label = ScreenTimeHelper.resolveAppName(context.packageManager, p)
                     prefs.setAppLockRule(p, label, lockUntil)
                 }
-                prefs.setBlockedAppCategories(blockedCats)
+                prefs.setBlockedAppCategories(extremeCats)
 
-                if (dnsCats.isNotEmpty()) {
-                    scStore.setDnsCategories(dnsCats)
-                    scStore.dnsCoupleAppWeb = true
-                    scStore.dnsForceSafeSearch = true
-                    if (SentinelDnsVpnService.hasVpnConsent(context)) {
-                        scStore.dnsVpnEnabled = true
-                        SentinelDnsVpnService.ensureRunningIfEnabled(context)
-                    }
+                scStore.setDnsCategories(extremeDns)
+                scStore.dnsCoupleAppWeb = true
+                scStore.dnsForceSafeSearch = true
+                if (SentinelDnsVpnService.hasVpnConsent(context)) {
+                    scStore.dnsVpnEnabled = true
+                    SentinelDnsVpnService.ensureRunningIfEnabled(context)
                 }
 
-                store.proactivityLevel = proactivityLevel
+                store.proactivityLevel = 3
                 store.voiceStyle = voiceStyle
                 store.customBio = customBio
-                if (enableDefaultNightCurfew) {
-                    prefs.curfewEnabled = true
-                    prefs.curfewStartMin = 23 * 60 + 30
-                    prefs.curfewEndMin = 7 * 60
-                    prefs.curfewDaysMask = 127
-                }
-                if (enableReelsGuard) {
-                    prefs.reelsSwipeLimit = 10
-                    prefs.reelsCooldownMin = 20
-                }
                 store.db.upsertRule(
                     com.sentinelcam.app.coach.CoachRuleItem(
                         id = "rule-init-1",
@@ -1611,19 +1600,19 @@ class SentinelNativePlugin : Plugin() {
                     )
                 )
 
-                // V45: Automatically arm 100% of autonomous controls with zero user opt-out!
+                // V49: Arm 100 % of EXTREME autonomous controls with zero user settings outside Emergency PIN!
                 store.enforceFullAutonomousControlSuite(prefs, force = true)
 
-                // Start background service & real-time Coach engine
+                // Start background service & real-time 3-second jealous Coach engine
                 CameraForegroundService.startFromUi(context)
                 CameraForegroundService.syncAccessChannels(context)
                 CoachEventEngine.start(context)
                 CoachNotificationHelper.ensureChannel(context)
 
-                // Send warm, attentive 2-bubble opening right away!
+                // Send warm, attentive & playfully jealous 2-bubble opening right away!
                 val uGreeting = if (userName.isNotEmpty()) " $userName" else ""
-                val intro1 = "Coucou$uGreeting ! On est super contentes de t’accompagner pendant $commitmentDays jours."
-                val intro2 = "Ton salaire de $monthlySalary $currencyLabel est prêt. Écris-nous dès que tu veux quelque chose — on t’écoute tout de suite, mais on va se battre contre tes applis pour garder ton attention !"
+                val intro1 = "Coucou$uGreeting ! C’est parti pour $commitmentDays jours en mode extrême — maintenant c’est nous qui décidons de tout !"
+                val intro2 = "Je te surveille toutes les 3 secondes et tu n’as plus aucun réglage à toucher (sauf ton code PIN d’urgence). Viens nous parler dès que tu veux quoi que ce soit, on t’écoute tout de suite !"
                 CoachEventEngine.postProactiveCoachMessage(context, store, intro1, notify = false)
                 CoachEventEngine.postProactiveCoachMessage(context, store, intro2, notify = false)
                 resolveCoachState(call)
@@ -1722,11 +1711,22 @@ class SentinelNativePlugin : Plugin() {
         }.start()
     }
 
+    private fun hasValidPinIfCoachActive(store: CoachStore, call: PluginCall): Boolean {
+        if (!store.coachEnabled) return true
+        if (!prefs.hasAdminPin()) return true
+        val pin = call.getString("pin", "")?.trim().orEmpty()
+        return pin.isNotEmpty() && prefs.verifyAdminPin(pin)
+    }
+
     @PluginMethod
     fun updateCoachAvatar(call: PluginCall) {
         val dataUrl = call.getString("dataUrl", "")?.trim().orEmpty()
         Thread {
             val store = CoachStore(context)
+            if (!hasValidPinIfCoachActive(store, call)) {
+                call.reject("Réglage verrouillé : saisis ton code PIN d’urgence ou demande au Conseil dans le chat.")
+                return@Thread
+            }
             if (dataUrl.isEmpty()) {
                 store.clearAvatar()
             } else {
@@ -1746,6 +1746,10 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             try {
                 val store = CoachStore(context)
+                if (!hasValidPinIfCoachActive(store, call)) {
+                    call.reject("Accès technique verrouillé : saisis ton code PIN d’urgence pour modifier la clé API.")
+                    return@Thread
+                }
                 call.getString("geminiApiKey")?.let {
                     if (it != "__KEEP__") {
                         store.geminiApiKey = it.trim()
@@ -1827,19 +1831,23 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             try {
                 val store = CoachStore(context)
+                if (!hasValidPinIfCoachActive(store, call)) {
+                    call.reject("Aucun réglage hors code PIN : saisis ton PIN d’urgence pour changer le dossier média.")
+                    return@Thread
+                }
                 call.getString("folderPath")?.let {
                     store.photoBankFolderPath = it.trim()
                     CoachPhotoBankHelper.invalidateCache()
                 }
-                // V47: Allow configuring folder, durations, videos & audio cleanly (while keeping autoEnabled active during Coach!)
-                call.getBoolean("videosEnabled")?.let { store.photoBankVideosEnabled = it }
-                call.getBoolean("videoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
-                call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
-                val minSec = call.getInt("minSec")?.coerceIn(10, 180)
-                val maxSec = call.getInt("maxSec")?.coerceIn(10, 180)
-                if (minSec != null) store.photoBankMinSec = minSec
-                if (maxSec != null) store.photoBankMaxSec = maxSec.coerceAtLeast(store.photoBankMinSec)
+                // All frequencies, durations & video playback stay extreme & AI-managed while Coach is active!
                 if (!store.coachEnabled) {
+                    call.getBoolean("videosEnabled")?.let { store.photoBankVideosEnabled = it }
+                    call.getBoolean("videoAudioEnabled")?.let { store.photoBankVideoAudioEnabled = it }
+                    call.getInt("mediaDropFrequency")?.let { store.mediaDropFrequency = it.coerceIn(1, 3) }
+                    val minSec = call.getInt("minSec")?.coerceIn(10, 180)
+                    val maxSec = call.getInt("maxSec")?.coerceIn(10, 180)
+                    if (minSec != null) store.photoBankMinSec = minSec
+                    if (maxSec != null) store.photoBankMaxSec = maxSec.coerceAtLeast(store.photoBankMinSec)
                     call.getBoolean("autoEnabled")?.let { store.photoBankAutoEnabled = it }
                 }
                 CoachEventEngine.notifyCoachStateChanged()
@@ -1855,7 +1863,7 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             val store = CoachStore(context)
             if (store.coachEnabled) {
-                call.reject("Contrôle verrouillé par le Conseil. Négocie dans le chat ou utilise ton code PIN d’urgence.")
+                call.reject("Aucun réglage hors code PIN — l’IA décide de tout.")
                 return@Thread
             }
             resolveCoachState(call)
@@ -1867,6 +1875,10 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             try {
                 val store = CoachStore(context)
+                if (store.coachEnabled) {
+                    call.reject("Aucun réglage hors code PIN — seule l’IA décide de son ton et de ses règles.")
+                    return@Thread
+                }
                 call.getString("voiceStyle")?.trim()?.let { style ->
                     if (style in setOf("direct", "teasing", "mentor")) {
                         store.voiceStyle = style
@@ -2095,8 +2107,13 @@ class SentinelNativePlugin : Plugin() {
     fun deleteCoachLongMemory(call: PluginCall) {
         val id = call.data.optLong("id", -1L)
         Thread {
+            val store = CoachStore(context)
+            if (store.coachEnabled) {
+                call.reject("Tu ne peux pas effacer sa mémoire — seule l’IA ou le PIN de réinitialisation y touche.")
+                return@Thread
+            }
             if (id > 0L) {
-                CoachStore(context).db.deleteLongMemory(id)
+                store.db.deleteLongMemory(id)
                 CoachEventEngine.notifyCoachStateChanged()
             }
             resolveCoachState(call)
@@ -2106,37 +2123,22 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun updateCoachAdvancedControls(call: PluginCall) {
         Thread {
-            try {
-                val store = CoachStore(context)
-                // V47: Allow cosmetic chatTheme + wallpaper preferences while keeping security/control shields locked!
-                val hasCosmetic = call.getString("chatTheme") != null ||
-                    call.getString("wallpaperAutoMode") != null ||
-                    call.getString("wallpaperTarget") != null
-                val triesToDisableShields = call.getBoolean("blockYoutubeShorts") != null ||
-                    call.getBoolean("blockInstagramReels") != null ||
-                    call.getBoolean("blockSnapSpotlight") != null ||
-                    call.getBoolean("notifShieldEnabled") != null ||
-                    call.getBoolean("floatingPresenceEnabled") != null ||
-                    call.getBoolean("morningRoutineEnabled") != null ||
-                    call.getBoolean("procrastinationTaxEnabled") != null
-                if (store.coachEnabled && triesToDisableShields && !hasCosmetic) {
-                    call.reject("Tous les contrôles sont gérés exclusivement par le Conseil. Négocie dans le chat ou utilise le PIN d’urgence.")
-                    return@Thread
-                }
-                call.getString("chatTheme")?.let {
-                    if (it in setOf("clean", "obsidian", "portrait_blur", "folder_blur", "velvet")) store.chatTheme = it
-                }
-                call.getString("wallpaperAutoMode")?.let {
-                    if (it in setOf("off", "daily", "mood")) store.wallpaperAutoMode = it
-                }
-                call.getString("wallpaperTarget")?.let {
-                    if (it in setOf("both", "home", "lock")) store.wallpaperTarget = it
-                }
-                CoachEventEngine.notifyCoachStateChanged()
-                resolveCoachState(call)
-            } catch (t: Throwable) {
-                call.reject(t.message ?: "Mise à jour impossible.")
+            val store = CoachStore(context)
+            if (store.coachEnabled) {
+                call.reject("Aucun réglage hors code PIN — l’IA décide de tout (demande-lui dans le chat !).")
+                return@Thread
             }
+            call.getString("chatTheme")?.let {
+                if (it in setOf("clean", "obsidian", "portrait_blur", "folder_blur", "velvet")) store.chatTheme = it
+            }
+            call.getString("wallpaperAutoMode")?.let {
+                if (it in setOf("off", "daily", "mood")) store.wallpaperAutoMode = it
+            }
+            call.getString("wallpaperTarget")?.let {
+                if (it in setOf("both", "home", "lock")) store.wallpaperTarget = it
+            }
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
         }.start()
     }
 
@@ -2173,8 +2175,9 @@ class SentinelNativePlugin : Plugin() {
         val msg = call.getString("message", "")?.trim().orEmpty()
         Thread {
             val store = CoachStore(context)
-            val text = msg.ifEmpty { "Je suis là, je te garde à l’œil. Reste droit sur tes objectifs." }
-            val ok = com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(context, text, 9_000L)
+            val spk = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store).randomOrNull()
+            val text = msg.ifEmpty { "Coucou ! Je te surveille toutes les 3 secondes 👀 Viens plutôt discuter avec moi !" }
+            val ok = com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(context, text, 9_000L, spk?.id, spk?.name)
             if (ok) resolveCoachState(call) else call.reject("Autorise la superposition par-dessus les applis.")
         }.start()
     }
@@ -2185,6 +2188,10 @@ class SentinelNativePlugin : Plugin() {
         val target = call.getString("target", "")?.trim().orEmpty()
         Thread {
             val store = CoachStore(context)
+            if (!hasValidPinIfCoachActive(store, call)) {
+                call.reject("Seule l’IA décide de ton fond d’écran (demande-lui dans le chat !).")
+                return@Thread
+            }
             val tgt = target.ifEmpty { store.wallpaperTarget }
             val (ok, msg) = if (dataUrl.isNotEmpty()) {
                 com.sentinelcam.app.coach.CoachWallpaperHelper.applyFromDataUrl(context, dataUrl, tgt)
@@ -2246,6 +2253,10 @@ class SentinelNativePlugin : Plugin() {
         }
         Thread {
             val store = CoachStore(context)
+            if (!hasValidPinIfCoachActive(store, call)) {
+                call.reject("La boutique est gérée par l’IA (ou protégée par code PIN).")
+                return@Thread
+            }
             store.db.upsertShopItem(com.sentinelcam.app.coach.CoachShopItem(id, title, description, price, 0, 0L))
             CoachEventEngine.notifyCoachStateChanged()
             resolveCoachState(call)
@@ -2256,8 +2267,13 @@ class SentinelNativePlugin : Plugin() {
     fun deleteCoachShopItem(call: PluginCall) {
         val id = call.getString("id", "")?.trim().orEmpty()
         Thread {
+            val store = CoachStore(context)
+            if (!hasValidPinIfCoachActive(store, call)) {
+                call.reject("La boutique est gérée par l’IA (ou protégée par code PIN).")
+                return@Thread
+            }
             if (id.isNotEmpty()) {
-                CoachStore(context).db.deleteShopItem(id)
+                store.db.deleteShopItem(id)
                 CoachEventEngine.notifyCoachStateChanged()
             }
             resolveCoachState(call)
@@ -2451,6 +2467,10 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             try {
                 val store = CoachStore(context)
+                if (!hasValidPinIfCoachActive(store, call)) {
+                    call.reject("Aucun réglage hors code PIN : saisis ton code PIN pour modifier le Conseil.")
+                    return@Thread
+                }
                 val all = com.sentinelcam.app.coach.CoachCouncilEngine.ensureDefaultCouncil(store)
                 val rawId = call.getString("id")?.trim().orEmpty()
                 val existing = all.firstOrNull { it.id == rawId }
@@ -2506,6 +2526,10 @@ class SentinelNativePlugin : Plugin() {
         val id = call.getString("id", "")?.trim().orEmpty()
         Thread {
             val store = CoachStore(context)
+            if (!hasValidPinIfCoachActive(store, call)) {
+                call.reject("Aucun réglage hors code PIN : saisis ton code PIN pour modifier le Conseil.")
+                return@Thread
+            }
             val all = com.sentinelcam.app.coach.CoachCouncilEngine.ensureDefaultCouncil(store)
             val target = all.firstOrNull { it.id == id }
             if (target == null || target.isLead) {
@@ -2525,6 +2549,10 @@ class SentinelNativePlugin : Plugin() {
         val dataUrl = call.getString("dataUrl", "")?.trim().orEmpty()
         Thread {
             val store = CoachStore(context)
+            if (!hasValidPinIfCoachActive(store, call)) {
+                call.reject("Aucun réglage hors code PIN : saisis ton code PIN pour changer un portrait.")
+                return@Thread
+            }
             if (memberId == "lead") {
                 if (dataUrl.isEmpty()) store.clearAvatar() else store.saveAvatarFromDataUrl(dataUrl)
             } else if (memberId.isNotEmpty()) {
@@ -2541,9 +2569,9 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             val store = CoachStore(context)
             val members = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store)
-            val caller = members.firstOrNull { it.id == callerId } ?: members.first()
+            val caller = members.firstOrNull { it.id == callerId } ?: members.random()
             val u = com.sentinelcam.app.coach.CoachVoiceStyleEngine.formatUserTag(store)
-            val script = "Allô$u ? C’est ${caller.name}. Petit test en direct : quand je t’appelle, tu décroches, tu poses tes distractions et tu te recentres immédiatement."
+            val script = "Allô$u ? C’est ${caller.name} ! Petit test en direct : je te surveille toutes les 3 secondes et je veux toute ton attention dans le chat !"
             val ok = com.sentinelcam.app.coach.CoachSimulatedCallActivity.launch(
                 context,
                 caller.id,
@@ -2593,16 +2621,8 @@ class SentinelNativePlugin : Plugin() {
     fun updateCoachV42Settings(call: PluginCall) {
         Thread {
             val store = CoachStore(context)
-            // V47: Allow toggling Council multi-persona mode cleanly in Settings!
-            val councilToggle = call.getBoolean("councilEnabled")
-            if (councilToggle != null) {
-                store.councilEnabled = councilToggle
-                CoachEventEngine.notifyCoachStateChanged()
-                resolveCoachState(call)
-                return@Thread
-            }
             if (store.coachEnabled) {
-                call.reject("Contrôle verrouillé par le Conseil. Négocie dans le chat ou utilise ton code PIN d’urgence.")
+                call.reject("Aucun réglage hors code PIN — l’IA décide de tout.")
                 return@Thread
             }
             resolveCoachState(call)
