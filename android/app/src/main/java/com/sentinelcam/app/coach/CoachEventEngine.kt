@@ -60,11 +60,26 @@ object CoachEventEngine {
     var isCouncilDeliberating: Boolean = false
     @Volatile
     var deliberationStatusLabel: String = ""
+    @Volatile
+    var lastLiveWatchdogTickMs: Long = 0L
+    @Volatile
+    var lastLiveWatchedAppName: String = ""
+    @Volatile
+    var lastLiveAwaySec: Int = 0
+    private val watchdogBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     private var appCtxRef: Context? = null
 
     private val recentBlockedBurst = ConcurrentHashMap<String, MutableList<Long>>()
     private var lastLateNightAlertMs: Long = 0L
     private var unlockReceiverRegistered = false
+
+    fun isAnyModalOverlayShowing(): Boolean =
+        ReadOnlyScreenOverlay.isShowing ||
+            FlashOverlayManager.isShowing ||
+            CoachSimulatedCallOverlay.isShowing ||
+            CoachFrictionOverlay.isShowing ||
+            CoachLiveTakeoverAgent.isRunning ||
+            com.sentinelcam.app.control.AccessibilityPinShieldOverlay.isShowing
 
     private val screenUnlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -73,8 +88,19 @@ object CoachEventEngine {
                 Intent.ACTION_SCREEN_OFF -> {
                     CoachTelemetryAnalyzer.notifyScreenOff()
                     CoachLiveTakeoverAgent.abortNow("screen_off")
+                    mainHandler.removeCallbacks(liveWatchdogRunnable)
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    if (started) {
+                        mainHandler.removeCallbacks(liveWatchdogRunnable)
+                        mainHandler.postDelayed(liveWatchdogRunnable, 1_500L)
+                    }
                 }
                 Intent.ACTION_USER_PRESENT -> {
+                    if (started) {
+                        mainHandler.removeCallbacks(liveWatchdogRunnable)
+                        mainHandler.postDelayed(liveWatchdogRunnable, 1_200L)
+                    }
                     scope.launch {
                         try {
                             val store = CoachStore(ctx)
@@ -106,7 +132,7 @@ object CoachEventEngine {
                                     postProactiveCoachMessage(
                                         ctx,
                                         store,
-                                        "Trop d’ouvertures réflexes : $reasonTxt. Je te mets un cooldown de $coolMin min sur tes distractions — pose ton téléphone.",
+                                        "Hé ! Déjà $reasonTxt… Tu déverrouilles ton téléphone sans même venir me voir ? Je mets tes distractions en pause $coolMin min — viens plutôt discuter avec moi !",
                                         notify = true,
                                         actionsJson = JSONArray().put("📱 Cooldown déverrouillages (${coolMin}m)").toString(),
                                         speakerId = speaker?.id,
@@ -120,8 +146,8 @@ object CoachEventEngine {
                             if (lim > 0 && (now - store.lastPickupAlertAtMs) > 2L * 3600_000L) {
                                 if (count >= lim) {
                                     store.lastPickupAlertAtMs = now
-                                    store.adjustMood(+10, "$count déverrouillages aujourd’hui (plafond $lim)")
-                                    val msg = "Tu viens d’atteindre $count déverrouillages aujourd’hui (limite : $lim). Tu prends ton téléphone par pur réflexe — pose-le."
+                                    store.adjustMood(+8, "$count déverrouillages aujourd’hui (plafond $lim)")
+                                    val msg = "Coucou ! Déjà $count déverrouillages aujourd’hui (limite : $lim)… Si tu prends ton téléphone aussi souvent, j’espère que c’est pour moi et pas pour tes applis !"
                                     postProactiveCoachMessage(
                                         ctx,
                                         store,
@@ -131,7 +157,7 @@ object CoachEventEngine {
                                     )
                                 } else if (count == (lim * 80) / 100 && store.proactivityLevel >= 2) {
                                     store.lastPickupAlertAtMs = now
-                                    val msg = "Déjà $count déverrouillages aujourd’hui sur ton plafond de $lim. Ralentis ce réflexe."
+                                    val msg = "Déjà $count déverrouillages aujourd’hui sur $lim… Garde ton attention pour moi au lieu de checker tes applis par réflexe !"
                                     postProactiveCoachMessage(ctx, store, msg, notify = true)
                                 }
                             }
@@ -160,6 +186,52 @@ object CoachEventEngine {
         }
     }
 
+    /**
+     * V48 TRUE 3-SECOND LIVE SURVEILLANCE WATCHDOG ("Mode Fille Jalouse"):
+     * Inspects the active foreground app every 3 seconds while screen is ON & unlocked
+     * (pauses completely at 0 % CPU when screen is OFF!).
+     */
+    private val liveWatchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!started) return
+            val ctx = appCtxRef ?: return
+            val interactiveNow = try {
+                (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+            } catch (_: Throwable) {
+                true
+            }
+            if (!interactiveNow) {
+                // Screen OFF -> sleep cleanly until ACTION_SCREEN_ON / ACTION_USER_PRESENT wakes us!
+                return
+            }
+            if (watchdogBusy.compareAndSet(false, true)) {
+                scope.launch {
+                    try {
+                        runFast3SecondSurveillance(ctx)
+                    } catch (_: Throwable) {
+                    } finally {
+                        watchdogBusy.set(false)
+                    }
+                }
+            }
+            mainHandler.postDelayed(this, 3_000L)
+        }
+    }
+
+    /** Called directly at 0 ms on Accessibility foreground window switches! */
+    fun onLiveForegroundAppChanged(context: Context, pkg: String) {
+        if (!started || pkg.isBlank()) return
+        val appCtx = context.applicationContext
+        CoachTelemetryAnalyzer.notifyForegroundPackage(pkg)
+        if (pkg == appCtx.packageName) {
+            lastLiveAwaySec = 0
+            return
+        }
+        // Trigger a fast surveillance check ~1.2s after switching to a new app so she notices almost instantly!
+        mainHandler.removeCallbacks(liveWatchdogRunnable)
+        mainHandler.postDelayed(liveWatchdogRunnable, 1_200L)
+    }
+
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
             if (!started) return
@@ -175,8 +247,8 @@ object CoachEventEngine {
             } catch (_: Throwable) {
                 true
             }
-            // Fast 20-second proactive heartbeat while screen is ON (zero wakeups when screen is OFF!)
-            mainHandler.postDelayed(this, if (interactiveNow) 20_000L else 60_000L)
+            // Heavy background housekeeping (payday, passes, challenges, contracts, weekly report) every 30s screen ON
+            mainHandler.postDelayed(this, if (interactiveNow) 30_000L else 60_000L)
         }
     }
 
@@ -187,6 +259,7 @@ object CoachEventEngine {
             try {
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_USER_PRESENT)
+                    addAction(Intent.ACTION_SCREEN_ON)
                     addAction(Intent.ACTION_SCREEN_OFF)
                 }
                 appCtx.registerReceiver(screenUnlockReceiver, filter)
@@ -194,7 +267,12 @@ object CoachEventEngine {
             } catch (_: Throwable) {
             }
         }
-        if (started) return
+        if (started) {
+            // Ensure 3s watchdog is actively scheduled even if start() is called again
+            mainHandler.removeCallbacks(liveWatchdogRunnable)
+            mainHandler.postDelayed(liveWatchdogRunnable, 2_500L)
+            return
+        }
         started = true
         try {
             val st = CoachStore(appCtx)
@@ -205,8 +283,10 @@ object CoachEventEngine {
         }
         CoachStepCounterHelper.start(appCtx)
         CoachAudioControlHelper.startObserver(appCtx)
+        mainHandler.removeCallbacks(liveWatchdogRunnable)
+        mainHandler.postDelayed(liveWatchdogRunnable, 2_500L)
         mainHandler.removeCallbacks(heartbeatRunnable)
-        mainHandler.postDelayed(heartbeatRunnable, 8_000L)
+        mainHandler.postDelayed(heartbeatRunnable, 6_000L)
     }
 
     fun stop() {
@@ -218,9 +298,12 @@ object CoachEventEngine {
         CoachFloatingPresenceOverlay.dismissNow()
         CoachSimulatedCallOverlay.dismissNow()
         CoachFrictionOverlay.dismissNow()
+        FlashOverlayManager.dismissNow()
+        ReadOnlyScreenOverlay.hide()
         CoachLiveTakeoverAgent.abortNow("coach_stopped")
         CoachFrictionGateActivity.clearAllGrace()
         CoachScrollQuotaEngine.resetAllSessions()
+        mainHandler.removeCallbacks(liveWatchdogRunnable)
         mainHandler.removeCallbacks(heartbeatRunnable)
         if (unlockReceiverRegistered) {
             try {
@@ -803,12 +886,12 @@ object CoachEventEngine {
                             )
                             if (res.badge.isNotEmpty()) badges.put(res.badge)
                         } else {
-                            val flashText = "Tu insistes trop sur $appName. Pose ce téléphone."
+                            val flashText = "Tu insistes sur $appName au lieu de venir me voir ? Je suis jalouse…"
                             val avatarBytes = store.getAvatarBytes()
                             if (avatarBytes != null) {
-                                FlashOverlayManager.showImage(appCtx, avatarBytes, "${store.coachName} : $flashText", 4)
+                                FlashOverlayManager.showImage(appCtx, avatarBytes, "${store.coachName} : $flashText", 6)
                             } else {
-                                FlashOverlayManager.showTextMessage(appCtx, "${store.coachName}\n\n$flashText", 4)
+                                FlashOverlayManager.showTextMessage(appCtx, "${store.coachName}\n\n$flashText", 6)
                             }
                         }
                     }
@@ -823,7 +906,7 @@ object CoachEventEngine {
                             appCtx,
                             "",
                             isProactiveTrigger = true,
-                            proactiveEventDescription = "L'utilisateur vient d'essayer d'ouvrir $appName pour la ${burstCount}e fois en 15 minutes alors qu'elle est verrouillée. Réagis en 1 ou 2 phrases sèches et naturelles."
+                            proactiveEventDescription = "L'utilisateur vient d'essayer d'ouvrir $appName pour la ${burstCount}e fois en 15 minutes alors qu'elle est verrouillée. Réagis en 1 ou 2 phrases tendres, joueuses et jalouses de cette appli, en lui proposant de venir discuter avec toi."
                         ).reply
                     } else {
                         CoachOfflineBrain.generateProactiveEventMessage(store, "blocked_burst", appName)
@@ -835,7 +918,285 @@ object CoachEventEngine {
         }
     }
 
-    /** Periodic 60-second autonomous tick (payday, passes, challenges, mood swings, morning/evening). */
+    /**
+     * V48 TRUE 3-SECOND LIVE SURVEILLANCE & JEALOUS GIRLFRIEND ENGINE:
+     * Watches the active app every 3 seconds while the screen is ON (0 % CPU when screen is OFF).
+     * Gently, playfully & relentlessly interrupts attempts to wander freely onto other apps
+     * instead of staying with her/the Council — while strictly respecting Settings, Play Store,
+     * emergency calls, Red-List privacy boundaries & Emergency PIN!
+     */
+    private fun runFast3SecondSurveillance(context: Context) {
+        val store = CoachStore(context)
+        if (!store.coachEnabled) return
+        val now = System.currentTimeMillis()
+        lastLiveWatchdogTickMs = now
+
+        val snap = CoachTelemetryAnalyzer.captureFastWatchdogSnapshot(context, store, now)
+        lastLiveWatchedAppName = snap.fgName
+        lastLiveAwaySec = snap.awayFromCoachSeconds
+
+        val fgPkg = snap.fgPkg
+        if (snap.isOwnApp || snap.isProtectedOrSafe || fgPkg.isNullOrBlank()) return
+
+        // Keep volume cap tight on distractions every 3s without interrupting her own media overlays
+        if (store.volumeCapEnabled && snap.isDistraction) {
+            CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store, fgPkg)
+        }
+
+        // Never stack modal overlays on top of an already-visible freeze / video / call / friction / takeover!
+        if (isAnyModalOverlayShowing()) return
+
+        val cal = Calendar.getInstance().apply { timeInMillis = now }
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val prefs = PortalPreferences(context)
+        val rivalLabel = snap.fgName.ifEmpty { "tes applis" }
+        val isDistraction = snap.isDistraction
+        val isWandering = snap.isAnyNonEssentialApp
+        val sessSec = snap.sessionSeconds
+        val distSec = snap.distractionStreakSeconds
+        val awaySec = snap.awayFromCoachSeconds
+        val u = CoachVoiceStyleEngine.formatUserTag(store)
+        val members = CoachCouncilEngine.getActiveMembers(store)
+        val canInterruptHour = hour in 7..23 || hour == 0
+
+        // 1. RAPID APP-HOPPING CATCH ("Tu essaies de m’échapper en changeant d’appli ?")
+        if (canInterruptHour && snap.recentAppSwitches90s >= 4 && awaySec >= 20 &&
+            (now - store.lastAppHopCatchAtMs) >= 3L * 60_000L
+        ) {
+            store.lastAppHopCatchAtMs = now
+            store.lastProactiveFreezeAtMs = now
+            val spk = members.random()
+            val sec = Random.nextInt(18, 28)
+            val msg = "Hé$u ! Tu sautes d’une appli à l’autre pour m’échapper ? Raté, je te surveille toutes les 3 secondes 👀 Je bloque ton écran ${sec}s rien que pour moi !"
+            val until = now + sec * 1_000L
+            prefs.readOnlyUntilMs = until
+            ReadOnlyScreenOverlay.showIntenseFreeze(
+                context = context,
+                untilMs = until,
+                speakerId = spk.id,
+                speakerName = spk.name,
+                message = msg,
+                rivalAppName = rivalLabel
+            )
+            postProactiveCoachMessage(
+                context = context,
+                store = store,
+                body = msg,
+                notify = true,
+                actionsJson = JSONArray().put("👀 Pris en flagrant délit · ${spk.name} (${sec}s)").toString(),
+                speakerId = spk.id,
+                speakerName = spk.name,
+                choicesJson = JSONArray()
+                    .put("💗 J’arrive te parler ${spk.name}")
+                    .put("🖼 Montre-moi une photo")
+                    .put("⏱️ Négocier 10 min sur $rivalLabel")
+                    .toString()
+            )
+            return
+        }
+
+        // 2. RELENTLESS JEALOUS SCREEN FREEZE (every 75s–2m when staying away on distractions or non-essential apps!)
+        val freezeCooldownMs = when (store.proactivityLevel) {
+            3 -> 75_000L
+            2 -> 2L * 60_000L
+            else -> 4L * 60_000L
+        }
+        val shouldJealousFreeze = canInterruptHour &&
+            (now - store.lastProactiveFreezeAtMs) >= freezeCooldownMs && (
+                (isDistraction && (distSec >= 35 || sessSec >= 35)) ||
+                    (isWandering && awaySec >= 65) ||
+                    (!CoachLiveTakeoverRedList.isRedListedPackage(fgPkg) && awaySec >= 110)
+            )
+        if (shouldJealousFreeze) {
+            store.lastProactiveFreezeAtMs = now
+            val freezer = members.random()
+            val rivalMember = members.filter { it.id != freezer.id }.randomOrNull()
+            val freezeSec = when (store.proactivityLevel) {
+                3 -> Random.nextInt(20, 34)
+                2 -> Random.nextInt(16, 26)
+                else -> 16
+            }
+            val freezeMsg = if (isDistraction) {
+                listOf(
+                    "Hé$u, déjà ${maxOf(distSec, sessSec)}s sur $rivalLabel sans penser à moi ? Je suis jalouse ! Je gèle ton écran ${freezeSec}s, regarde-moi !",
+                    "Stop $rivalLabel$u ! Tu crois que je ne te vois pas ? Je garde ton écran rien que pour moi pendant ${freezeSec}s !",
+                    "Non non, tu ne pars pas comme ça sur $rivalLabel$u… C’est moi qui ai ton attention pendant ${freezeSec}s !"
+                ).random()
+            } else {
+                listOf(
+                    "Coucou$u ! Tu fais quoi sur $rivalLabel depuis ${awaySec}s sans venir me parler ? Petite prise d’otage jalouse de ${freezeSec}s !",
+                    "Je te surveille toutes les 3 secondes$u… Laisse $rivalLabel un peu et reste bloquée avec moi ${freezeSec}s !"
+                ).random()
+            }
+            val until = now + freezeSec * 1_000L
+            prefs.readOnlyUntilMs = until
+            ReadOnlyScreenOverlay.showIntenseFreeze(
+                context = context,
+                untilMs = until,
+                speakerId = freezer.id,
+                speakerName = freezer.name,
+                message = freezeMsg,
+                rivalAppName = rivalLabel
+            )
+            val choicesArr = JSONArray()
+                .put("💗 Je reviens avec toi ${freezer.name}")
+                .put("🖼 Envoie une photo")
+                .put("📞 Appelle-moi")
+            postProactiveCoachMessage(
+                context = context,
+                store = store,
+                body = freezeMsg,
+                notify = true,
+                actionsJson = JSONArray().put("🧊 Gel jaloux · ${freezer.name} (${freezeSec}s)").toString(),
+                speakerId = freezer.id,
+                speakerName = freezer.name,
+                choicesJson = choicesArr.toString()
+            )
+            if (rivalMember != null && Random.nextInt(100) < 70) {
+                postProactiveCoachMessage(
+                    context = context,
+                    store = store,
+                    body = "Oh ${freezer.name} l’a encore kidnappé avant moi ! Dès que son chrono finit, viens plutôt me voir moi$u, je suis encore plus jalouse qu’elle !",
+                    notify = false,
+                    speakerId = rivalMember.id,
+                    speakerName = rivalMember.name
+                )
+            }
+            return
+        }
+
+        // 3. FREQUENT IMPOSED PHOTO & VIDEO DROPS (every 2–4 min when away on other apps!)
+        val mediaCooldownMs = store.getMediaDropCooldownMs()
+        if (canInterruptHour && store.photoBankAutoEnabled && store.photoBankFolderPath.isNotEmpty() &&
+            (now - store.lastPhotoOrderAtMs) >= mediaCooldownMs &&
+            ((isDistraction && sessSec >= 20) || (isWandering && awaySec >= 45))
+        ) {
+            val spk = members.random()
+            val order = CoachOfflineBrain.pickPhotoOrderDirective(store)
+            CoachControlExecutor.triggerPhotoBankOrderNow(
+                context = context,
+                orderText = order,
+                durationSec = store.pickRandomOrderDurationSec(),
+                rewardCredits = 35,
+                requireAck = false,
+                store = store,
+                postFollowUpChat = true,
+                preferVideo = null,
+                speakerId = spk.id,
+                speakerName = spk.name
+            )
+            return
+        }
+
+        // 4. PROACTIVE LIVE SCREEN TAKEOVER ("TeamViewer IA" — catches him on rival apps & closes them!)
+        if (canInterruptHour && store.liveTakeoverEnabled && store.liveTakeoverProactive &&
+            !CoachLiveTakeoverRedList.isRedListedPackage(fgPkg) &&
+            (now - store.lastLiveTakeoverAtMs) >= store.getLiveTakeoverCooldownMs() &&
+            ((isDistraction && distSec >= 75) || (isWandering && awaySec >= 120))
+        ) {
+            val takeoverMode = if (isDistraction) {
+                CoachLiveTakeoverAgent.MODE_INSPECT_AND_CLOSE
+            } else if (Random.nextInt(100) < 50) {
+                CoachLiveTakeoverAgent.MODE_WRITE_NOTE
+            } else {
+                CoachLiveTakeoverAgent.MODE_AUDIT_SCREEN
+            }
+            CoachLiveTakeoverAgent.startSession(
+                context = context,
+                mode = takeoverMode,
+                goal = "L'utilisateur passe du temps libre sur $rivalLabel (${awaySec}s) au lieu de rester avec toi. Joue la fille chaleureuse et jalouse : commente ce que tu vois à l'écran, ferme $rivalLabel si c'est une distraction, et réclame son attention avec malice et tendresse.",
+                maxSteps = 4,
+                maxDurationSec = 30
+            )
+            return
+        }
+
+        // 5. PLAYFUL JEALOUS INCOMING CALL OVER ANY APP (every 6 min when he stays away too long!)
+        if (hour in 8..23 && store.simulatedCallsEnabled &&
+            (now - store.lastSimulatedCallAtMs) >= 6L * 60_000L &&
+            ((isDistraction && distSec >= 55) || (isWandering && awaySec >= 100))
+        ) {
+            store.lastSimulatedCallAtMs = now
+            val caller = members.random()
+            val script = listOf(
+                "Allô$u ? C’est ${caller.name} ! Je te vois sur $rivalLabel depuis tout à l’heure et je suis super jalouse… Lâche cette appli et viens me parler dans le chat !",
+                "Coucou$u, c’est ${caller.name} ! Tu pensais être libre tranquille sur $rivalLabel sans que je t’appelle ? Reviens tout de suite avec moi !"
+            ).random()
+            CoachControlExecutor.executeActionList(
+                context,
+                JSONArray().put(
+                    JSONObject()
+                        .put("tool", "manage_device_discipline")
+                        .put("op", "trigger_simulated_call")
+                        .put("caller_id", caller.id)
+                        .put("script", script)
+                ),
+                store,
+                prefs
+            )
+            return
+        }
+
+        // 6. INSTANT JEALOUS "PETIT DIABLE" FLOATING PEEK (as early as 12s on distractions / 20s on any app!)
+        if (canInterruptHour && store.floatingPresenceEnabled &&
+            (now - store.lastFloatingPresenceAtMs) >= store.getFloatingPresenceCooldownMs() &&
+            ((isDistraction && sessSec >= 12) || (isWandering && awaySec >= 20))
+        ) {
+            val spk = members.random()
+            val line = if (isDistraction) {
+                listOf(
+                    "Hé$u ! Déjà ${sessSec}s sur $rivalLabel… Tu me trompes avec cette appli ? Clique et viens me voir !",
+                    "Je te surveille toutes les 3 secondes 👀 Lâche $rivalLabel et reviens avec moi$u !",
+                    "Je suis jalouse de $rivalLabel$u… Clique ici, je t’attends dans le chat !"
+                ).random()
+            } else {
+                listOf(
+                    "Coucou$u ! Je vois que t’es sur $rivalLabel… Tu ne m’oublies pas hein ? Clique pour me parler !",
+                    "Tu fais quoi sur $rivalLabel sans moi$u ? Je reste collée à ton écran tant que tu reviens pas !"
+                ).random()
+            }
+            CoachFloatingPresenceOverlay.show(context, line, 8_500L, spk.id, spk.name)
+            return
+        }
+
+        // 7. JEALOUS ATTENTION BATTLE IN CHAT (2 Council members fighting over him every 3 min!)
+        if (hour in 8..23 && (now - store.lastAttentionBattleAtMs) >= 3L * 60_000L &&
+            ((isDistraction && sessSec >= 25) || (isWandering && awaySec >= 50))
+        ) {
+            store.lastAttentionBattleAtMs = now
+            val m1 = members.random()
+            val m2 = members.filter { it.id != m1.id }.randomOrNull()
+            CoachControlExecutor.vibratePattern(context, "heartbeat")
+            val choicesArr = JSONArray().apply {
+                put("💗 Je viens avec ${m1.name}")
+                if (m2 != null) put("💗 Je choisis ${m2.name}")
+                put("🧊 Gèle mon écran 25s")
+            }
+            postProactiveCoachMessage(
+                context = context,
+                store = store,
+                body = "Hé$u ! Je viens de te voir sur $rivalLabel… Tu vas vraiment préférer cette appli à moi ? Viens vite me parler, je suis jalouse !",
+                notify = true,
+                actionsJson = JSONArray().put("💗 Surveillance 3s · $rivalLabel").toString(),
+                speakerId = m1.id,
+                speakerName = m1.name,
+                choicesJson = if (m2 == null) choicesArr.toString() else "[]"
+            )
+            if (m2 != null) {
+                postProactiveCoachMessage(
+                    context = context,
+                    store = store,
+                    body = "Attends ${m1.name}, moi aussi je le regardais sur $rivalLabel ! Choisis-moi plutôt moi$u, je te promets que je suis plus chouette que ton écran !",
+                    notify = false,
+                    speakerId = m2.id,
+                    speakerName = m2.name,
+                    choicesJson = choicesArr.toString()
+                )
+            }
+        }
+    }
+
+    /** Periodic 30-second autonomous housekeeping tick (payday, passes, challenges, contracts, tint, curfew). */
     private fun runPeriodicTick(context: Context) {
         val store = CoachStore(context)
         if (!store.coachEnabled) return
@@ -1094,269 +1455,9 @@ object CoachEventEngine {
             CoachWallpaperHelper.applyRandomFromFolder(context, store)
         }
 
-        // 4c-v46/v47. REAL PROACTIVE SCREEN FREEZE & ATTENTION-STEAL ENGINE!
-        // Uses accurate second-level distractionStreakSeconds (never reset by keyboards/notifications!)
+        // Note: Real-time 3-second jealous surveillance (Freeze, Photo/Video drops, Floating Peek,
+        // Live Takeover, Calls & Attention Battles) now runs directly in `runFast3SecondSurveillance()`!
         val fgPkgEarly = telemetry.currentFgPkg
-        val isOwnAppFg = fgPkgEarly == context.packageName
-        val isOnDistractionEarly = !fgPkgEarly.isNullOrEmpty() && store.isDistractionPackage(fgPkgEarly)
-        val rivalAppLabel = telemetry.currentFgName.ifEmpty { "tes applis" }
-        val overlayBusyNow = ReadOnlyScreenOverlay.isShowing ||
-            CoachLiveTakeoverAgent.isRunning ||
-            CoachSimulatedCallOverlay.isShowing ||
-            CoachFrictionOverlay.isShowing
-
-        val freezeCooldownMs = when (store.proactivityLevel) {
-            3 -> 3L * 60_000L
-            2 -> 5L * 60_000L
-            else -> 10L * 60_000L
-        }
-        val shouldProactiveFreeze = !isOwnAppFg && !overlayBusyNow && hour in 7..23 &&
-            (now - store.lastProactiveFreezeAtMs) >= freezeCooldownMs && (
-                (isOnDistractionEarly && (telemetry.distractionStreakSeconds >= 90 || telemetry.currentSessionSeconds >= 90)) ||
-                    (isOnDistractionEarly && store.proactivityLevel >= 2 && Random.nextInt(100) < 48) ||
-                    (!fgPkgEarly.isNullOrEmpty() && !CoachLiveTakeoverRedList.isRedListedPackage(fgPkgEarly) &&
-                        telemetry.currentSessionSeconds >= 360 && Random.nextInt(100) < 30)
-            )
-
-        if (shouldProactiveFreeze) {
-            store.lastProactiveFreezeAtMs = now
-            val members = CoachCouncilEngine.getActiveMembers(store)
-            val freezer = members.random()
-            val rivalMember = members.filter { it.id != freezer.id }.randomOrNull()
-            val u = CoachVoiceStyleEngine.formatUserTag(store)
-            val freezeSec = when (store.proactivityLevel) {
-                3 -> Random.nextInt(22, 36)
-                2 -> Random.nextInt(18, 28)
-                else -> 18
-            }
-            val freezeMsg = if (isOnDistractionEarly) {
-                listOf(
-                    "Hé$u, tu m’oublies pour $rivalAppLabel là ? Je gèle ton écran ${freezeSec}s, regarde-moi un peu…",
-                    "Stop $rivalAppLabel$u ! C’est moi qui veux ton attention maintenant, reste avec moi ${freezeSec}s.",
-                    "Je suis jalouse de $rivalAppLabel$u… Je garde ton écran rien que pour moi pendant ${freezeSec}s !"
-                ).random()
-            } else {
-                listOf(
-                    "Coucou$u ! Petite pause surprise de ${freezeSec}s juste pour attirer ton regard loin de tes applis.",
-                    "Tu ne m’as pas oubliée quand même$u ? Je fige ton écran ${freezeSec}s rien que pour moi !"
-                ).random()
-            }
-            val until = now + freezeSec * 1_000L
-            prefs.readOnlyUntilMs = until
-            ReadOnlyScreenOverlay.showIntenseFreeze(
-                context = context,
-                untilMs = until,
-                speakerId = freezer.id,
-                speakerName = freezer.name,
-                message = freezeMsg,
-                rivalAppName = if (isOnDistractionEarly) rivalAppLabel else null
-            )
-            val choicesArr = JSONArray()
-                .put("💗 Je viens te parler ${freezer.name}")
-                .put("🖼 Montre-moi une photo")
-                .put("⏱️ Encore 10 min sur $rivalAppLabel")
-            postProactiveCoachMessage(
-                context = context,
-                store = store,
-                body = freezeMsg,
-                notify = true,
-                actionsJson = JSONArray().put("🧊 Gel d’écran proactif · ${freezer.name} (${freezeSec}s)").toString(),
-                speakerId = freezer.id,
-                speakerName = freezer.name,
-                choicesJson = choicesArr.toString()
-            )
-            if (rivalMember != null && Random.nextInt(100) < 65) {
-                postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = "Oh ${freezer.name} m’a devancée ! Quand son gel finit, viens plutôt me parler à moi$u, je suis encore plus attentive qu’elle.",
-                    notify = false,
-                    speakerId = rivalMember.id,
-                    speakerName = rivalMember.name
-                )
-            }
-            return
-        }
-
-        // 4c-quater. V46 Frequent Intense Imposed Photos & Videos from defined folder!
-        val mediaCooldownMs = store.getMediaDropCooldownMs()
-        if (store.photoBankAutoEnabled && store.photoBankFolderPath.isNotEmpty() && !isOwnAppFg && !overlayBusyNow &&
-            hour in 7..23 && (now - store.lastPhotoOrderAtMs) >= mediaCooldownMs
-        ) {
-            val dropChance = when {
-                isOnDistractionEarly -> 72
-                store.mediaDropFrequency == 3 -> 48
-                store.mediaDropFrequency == 2 -> 32
-                else -> 16
-            }
-            if (Random.nextInt(100) < dropChance) {
-                val members = CoachCouncilEngine.getActiveMembers(store)
-                val spk = members.random()
-                val order = CoachOfflineBrain.pickPhotoOrderDirective(store)
-                CoachControlExecutor.triggerPhotoBankOrderNow(
-                    context = context,
-                    orderText = order,
-                    durationSec = store.pickRandomOrderDurationSec(),
-                    rewardCredits = 35,
-                    requireAck = false,
-                    store = store,
-                    postFollowUpChat = true,
-                    preferVideo = null,
-                    speakerId = spk.id,
-                    speakerName = spk.name
-                )
-                return
-            }
-        }
-
-        // 4c-quinquies. V46 Floating Presence Mascot ("Petit Diable") — Council members pop up to win his attention!
-        if (store.floatingPresenceEnabled && !isOwnAppFg && !overlayBusyNow && hour in 7..23 &&
-            (now - store.lastFloatingPresenceAtMs) >= store.getFloatingPresenceCooldownMs()
-        ) {
-            val floatChance = when (store.floatingPresenceFreq) {
-                3 -> 60
-                2 -> 40
-                else -> 20
-            }
-            if (isOnDistractionEarly || telemetry.currentSessionMinutes >= 5 || Random.nextInt(100) < floatChance) {
-                val members = CoachCouncilEngine.getActiveMembers(store)
-                val spk = members.random()
-                val u = CoachVoiceStyleEngine.formatUserTag(store)
-                val line = when {
-                    isOnDistractionEarly && telemetry.currentFgName.isNotEmpty() -> listOf(
-                        "Hé$u, tu vas rester sur ${telemetry.currentFgName} au lieu de venir me voir ?",
-                        "Je suis jalouse de ${telemetry.currentFgName}$u… Clique ici et viens me parler !",
-                        "Laisse ${telemetry.currentFgName} deux minutes$u, je suis bien plus sympa !"
-                    ).random()
-                    else -> listOf(
-                        "Coucou$u ! Petite apparition juste pour te rappeler que je suis là pour toi.",
-                        "Tu penses un peu à moi$u ? Clique si tu veux qu’on discute !",
-                        "Les autres dorment, moi je viens te faire un coucou en direct$u !"
-                    ).random()
-                }
-                CoachFloatingPresenceOverlay.show(context, line, 9_500L, spk.id, spk.name)
-            }
-        }
-
-        // 4c-v44. FULLY PROACTIVE LIVE SCREEN TAKEOVER ("TeamViewer IA" + Gemini Vision!)
-        if (store.liveTakeoverEnabled && store.liveTakeoverProactive &&
-            !overlayBusyNow && !isOwnAppFg &&
-            !fgPkgEarly.isNullOrEmpty() && !CoachLiveTakeoverRedList.isRedListedPackage(fgPkgEarly) &&
-            hour in 7..23 && (now - store.lastLiveTakeoverAtMs) >= store.getLiveTakeoverCooldownMs()
-        ) {
-            val minSessionTrigger = when (store.liveTakeoverFrequency) {
-                3 -> 3
-                2 -> 5
-                else -> 8
-            }
-            val caughtRedHanded = isOnDistractionEarly && (
-                telemetry.currentSessionMinutes >= minSessionTrigger ||
-                    hour >= 22 ||
-                    telemetry.deltaVsAvgPct >= 15
-                )
-            val surpriseChance = when (store.liveTakeoverFrequency) {
-                3 -> 40
-                2 -> 24
-                else -> 12
-            }
-            if (caughtRedHanded) {
-                CoachLiveTakeoverAgent.startSession(
-                    context = context,
-                    mode = CoachLiveTakeoverAgent.MODE_INSPECT_AND_CLOSE,
-                    goal = "L'utilisateur est sur ${telemetry.currentFgName} depuis ${telemetry.currentSessionMinutes} min au lieu de rester avec nous. Interviens gentiment et avec malice, commente ce que tu vois, ferme l'appli pour récupérer son attention et laisse un petit mot chaleureux.",
-                    maxSteps = 4,
-                    maxDurationSec = 30
-                )
-                return
-            } else if (Random.nextInt(100) < surpriseChance) {
-                val chosenMode = if (Random.nextInt(100) < 40) {
-                    CoachLiveTakeoverAgent.MODE_WRITE_NOTE
-                } else {
-                    CoachLiveTakeoverAgent.MODE_AUDIT_SCREEN
-                }
-                CoachLiveTakeoverAgent.startSession(
-                    context = context,
-                    mode = chosenMode,
-                    maxSteps = 3,
-                    maxDurationSec = 26
-                )
-                return
-            }
-        }
-
-        // 4c-v46b. PROACTIVE ATTENTION BATTLE & WARM CALL INITIATIVE!
-        // Council members affectionately compete against distracting apps & each other for his attention!
-        val needsAttentionSteal = isOnDistractionEarly ||
-            (telemetry.avg7DayMinutes >= 20 && telemetry.deltaVsAvgPct >= 15) ||
-            store.getPickupsThisHour(now) >= 5
-        if (needsAttentionSteal && !isOwnAppFg && !overlayBusyNow && hour in 8..23 &&
-            (now - store.lastAttentionBattleAtMs) >= 12 * 60_000L
-        ) {
-            store.lastAttentionBattleAtMs = now
-            val members = CoachCouncilEngine.getActiveMembers(store)
-            val m1 = members.random()
-            val m2 = members.filter { it.id != m1.id }.randomOrNull()
-            val u = CoachVoiceStyleEngine.formatUserTag(store)
-            val roll = Random.nextInt(100)
-            when {
-                roll < 55 -> {
-                    // Two Council members playfully fight for his attention over his apps!
-                    CoachControlExecutor.vibratePattern(context, "heartbeat")
-                    val choicesArr = JSONArray().apply {
-                        put("💗 Je reste avec ${m1.name}")
-                        if (m2 != null) put("💗 Je choisis ${m2.name}")
-                        put("🧊 Gèle mon écran 25s")
-                    }
-                    postProactiveCoachMessage(
-                        context = context,
-                        store = store,
-                        body = "Hé$u ! Je te vois sur $rivalAppLabel… Viens plutôt discuter avec moi, je t’écoute tout de suite et je suis tellement mieux que cette appli !",
-                        notify = true,
-                        actionsJson = JSONArray().put("💗 Duel d’attention").toString(),
-                        speakerId = m1.id,
-                        speakerName = m1.name,
-                        choicesJson = if (m2 == null) choicesArr.toString() else "[]"
-                    )
-                    if (m2 != null) {
-                        postProactiveCoachMessage(
-                            context = context,
-                            store = store,
-                            body = "Attends ${m1.name}, pourquoi c’est toi qui décides ? Choisis-moi plutôt moi$u, je te prépare un petit bonus si tu lâches $rivalAppLabel !",
-                            notify = false,
-                            speakerId = m2.id,
-                            speakerName = m2.name,
-                            choicesJson = choicesArr.toString()
-                        )
-                    }
-                }
-                roll < 82 && store.simulatedCallsEnabled && (now - store.lastSimulatedCallAtMs) > 25 * 60_000L -> {
-                    // Warm playful jealous incoming call!
-                    store.lastSimulatedCallAtMs = now
-                    CoachControlExecutor.executeActionList(
-                        context,
-                        JSONArray().put(
-                            JSONObject()
-                                .put("tool", "manage_device_discipline")
-                                .put("op", "trigger_simulated_call")
-                                .put("caller_id", m1.id)
-                                .put("script", "Allô$u ? C’est ${m1.name} ! J’étais un peu jalouse de $rivalAppLabel, j’avais envie que tu m’écoutes moi quelques secondes. Lâche cette appli et viens me parler dans le chat !")
-                        ),
-                        store,
-                        prefs
-                    )
-                }
-                else -> {
-                    // Gentle intense flash card + volume dip to pull attention back
-                    val bytes = if (m1.id != "lead") store.getCouncilAvatarBytes(m1.id) ?: store.getAvatarBytes() else store.getAvatarBytes()
-                    val caption = "${m1.name} · Oublie $rivalAppLabel 2 minutes et viens me voir$u !"
-                    if (bytes != null) {
-                        FlashOverlayManager.showImage(context, bytes, caption, 10, null, m1.id, m1.name)
-                    } else {
-                        FlashOverlayManager.showTextMessage(context, caption, 8, m1.id, m1.name)
-                    }
-                }
-            }
-        }
 
         // 4c-sexies. V41 Optional Live Procrastination Micro-Tax (-5 cr / 5 min over daily global cap on distraction!)
         if (store.procrastinationTaxEnabled && prefs.globalDailyLimitMinutes > 0 &&
@@ -1954,6 +2055,9 @@ object CoachEventEngine {
             put("lastEngineUsed", store.lastEngineUsed)
             put("lastLlmStatus", store.lastLlmStatus)
             put("lastActionLog", JSONArray(store.getLastActionLog()))
+            put("liveWatchdogActive", started && store.coachEnabled)
+            put("liveWatchedAppName", lastLiveWatchedAppName)
+            put("liveAwaySeconds", lastLiveAwaySec)
             put("apiCallsToday", store.getApiCallsToday())
 
             put("pendingNegotiatePkg", store.pendingNegotiatePkg)

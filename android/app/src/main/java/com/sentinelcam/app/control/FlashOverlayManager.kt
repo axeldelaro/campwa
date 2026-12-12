@@ -65,6 +65,10 @@ object FlashOverlayManager {
     private var countdownTickRunnable: Runnable? = null
     private var pendingOnFinished: (() -> Unit)? = null
 
+    @Volatile
+    var isShowing: Boolean = false
+        private set
+
     fun canShowOverlay(context: Context): Boolean {
         val hasA11yOverlay = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
             SentinelAccessibilityService.getServiceContext() != null &&
@@ -88,7 +92,8 @@ object FlashOverlayManager {
         message: String,
         durationSeconds: Int = 4,
         speakerId: String? = null,
-        speakerName: String? = null
+        speakerName: String? = null,
+        onFinished: (() -> Unit)? = null
     ): Pair<Boolean, String?> {
         val cleanMsg = message.trim().take(280)
         if (cleanMsg.isEmpty()) return Pair(false, "Message vide.")
@@ -208,7 +213,7 @@ object FlashOverlayManager {
                     progressTrack = progTrack,
                     progressFill = progFill,
                     pulsingBorder = border,
-                    onFinished = null
+                    onFinished = onFinished
                 )
                 null
             } catch (t: Throwable) {
@@ -276,8 +281,9 @@ object FlashOverlayManager {
             var sample = 1
             while (maxDim / sample > 1440) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+            val rawBmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
                 ?: return Pair(false, "Image illisible.")
+            applyExifOrientationIfNeeded(rawBmp, imageBytes)
         } catch (_: Throwable) {
             return Pair(false, "Décodage image impossible.")
         }
@@ -464,7 +470,17 @@ object FlashOverlayManager {
         val cleanCaption = caption.trim().take(240)
 
         wakeScreenBriefly(appCtx)
-        fireHapticAndOptionalMediaKill(appCtx, killAudio = true)
+        // Pause rival media cleanly WITHOUT holding AUDIOFOCUS_GAIN_TRANSIENT over our own video MediaPlayer!
+        try {
+            CoachControlExecutor.vibratePattern(appCtx, "strict_double")
+            if (CoachStore(appCtx).autoKillMediaOnOrder) {
+                if (withAudio) {
+                    CoachAudioControlHelper.pauseBackgroundMediaOnly(appCtx)
+                } else {
+                    CoachAudioControlHelper.killActiveMediaPlayback(appCtx)
+                }
+            }
+        } catch (_: Throwable) {}
 
         if (!canShowOverlay(appCtx)) {
             return Pair(false, "Autorisez « Afficher par-dessus les autres applis » pour la vidéo imposée.")
@@ -525,7 +541,28 @@ object FlashOverlayManager {
                                 setOnPreparedListener { player ->
                                     try { player.start() } catch (_: Throwable) {}
                                 }
-                                setOnErrorListener { _, _, _ -> true }
+                                setOnErrorListener { _, _, _ ->
+                                    // Never strand the user on a silent black screen if a codec is unsupported!
+                                    mainHandler.post {
+                                        val fallbackTv = TextView(uiCtx).apply {
+                                            text = if (cleanCaption.isNotEmpty()) cleanCaption else "Vidéo non supportée sur cet appareil."
+                                            setTextColor(Color.WHITE)
+                                            textSize = 20f
+                                            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                                            gravity = Gravity.CENTER
+                                            setPadding(dp(28), dp(28), dp(28), dp(28))
+                                        }
+                                        root.addView(
+                                            fallbackTv,
+                                            FrameLayout.LayoutParams(
+                                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                                FrameLayout.LayoutParams.WRAP_CONTENT,
+                                                Gravity.CENTER
+                                            )
+                                        )
+                                    }
+                                    true
+                                }
                                 prepareAsync()
                             }
                             activeMediaPlayer = mp
@@ -869,6 +906,7 @@ object FlashOverlayManager {
         activeWindowManager = wm
         activeBitmap = bitmap
         pendingOnFinished = onFinished
+        isShowing = true
 
         if (pulsingBorder != null) {
             activeBorderAnim = ObjectAnimator.ofFloat(pulsingBorder, "alpha", 1f, 0.30f).apply {
@@ -965,6 +1003,7 @@ object FlashOverlayManager {
         activeView = null
         activeWindowManager = null
         pendingOnFinished = null
+        isShowing = false
         if (v != null && wm != null) {
             try {
                 wm.removeViewImmediate(v)
@@ -995,10 +1034,39 @@ object FlashOverlayManager {
         }
 
         if (fireCallback && cb != null) {
-            try {
-                cb.invoke()
-            } catch (_: Throwable) {
+            Thread {
+                try {
+                    cb.invoke()
+                } catch (_: Throwable) {
+                }
+            }.start()
+        }
+    }
+
+    private fun applyExifOrientationIfNeeded(src: Bitmap, imageBytes: ByteArray): Bitmap {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return src
+        return try {
+            val exif = android.media.ExifInterface(java.io.ByteArrayInputStream(imageBytes))
+            val ori = exif.getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+            val m = Matrix()
+            when (ori) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+                else -> return src
             }
+            val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+            if (rotated !== src) {
+                try { src.recycle() } catch (_: Throwable) {}
+            }
+            rotated
+        } catch (_: Throwable) {
+            src
         }
     }
 }

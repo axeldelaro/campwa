@@ -27,16 +27,31 @@ data class CoachLiveTelemetry(
     val topDistractionAppName: String,
     val topDistractionAppMin: Int,
     val currentSessionSeconds: Int = 0,
-    val distractionStreakSeconds: Int = 0
+    val distractionStreakSeconds: Int = 0,
+    val awayFromCoachSeconds: Int = 0,
+    val recentAppSwitches90s: Int = 0
+)
+
+data class LiveWatchdogSnapshot(
+    val fgPkg: String?,
+    val fgName: String,
+    val isOwnApp: Boolean,
+    val isProtectedOrSafe: Boolean,
+    val isDistraction: Boolean,
+    val isAnyNonEssentialApp: Boolean,
+    val sessionSeconds: Int,
+    val distractionStreakSeconds: Int,
+    val awayFromCoachSeconds: Int,
+    val recentAppSwitches90s: Int
 )
 
 /**
- * Real-Time Behavioral & Screen-Time Telemetry Engine (v47):
+ * Real-Time Behavioral & Screen-Time Telemetry Engine (v48):
  * - Computes live today screen time vs rolling 7-day daily average via `UsageStatsManager`.
- * - Tracks continuous foreground app session duration accurately in SECONDS (ignoring transient
- *   systemui / keyboard / overlay windows that previously reset the timer to 0!).
- * - Tracks continuous distraction streak across brief app switches so proactive Screen Freeze &
- *   TeamViewer Takeover trigger reliably on time!
+ * - Ultra-lightweight 3-second live foreground watchdog (`captureFastWatchdogSnapshot`) prioritizing
+ *   0-ms Accessibility events before UsageStats fallback, ignoring systemui/IME/permission noise.
+ * - Tracks continuous foreground session, distraction streak, total continuous seconds spent away
+ *   from the Coach on other apps (`awayFromCoachSeconds`), and rapid app-hopping (`recentAppSwitches90s`).
  */
 object CoachTelemetryAnalyzer {
 
@@ -56,6 +71,14 @@ object CoachTelemetryAnalyzer {
     @Volatile
     private var distractionLastSeenMs: Long = 0L
 
+    @Volatile
+    private var awayStreakStartMs: Long = 0L
+
+    @Volatile
+    private var awayLastSeenMs: Long = 0L
+
+    private val recentSwitchTimestamps = ArrayList<Long>()
+
     private fun isTransientNoisePkg(pkg: String): Boolean {
         val l = pkg.lowercase(java.util.Locale.US)
         return l == "com.android.systemui" ||
@@ -72,6 +95,10 @@ object CoachTelemetryAnalyzer {
         if (pkg.isNullOrBlank() || isTransientNoisePkg(pkg)) return
         synchronized(lock) {
             if (pkg != trackedFgPkg) {
+                if (trackedFgPkg != null) {
+                    recentSwitchTimestamps.removeAll { (nowMs - it) > 90_000L }
+                    recentSwitchTimestamps.add(nowMs)
+                }
                 trackedFgPkg = pkg
                 trackedFgStartMs = nowMs
             } else if (trackedFgStartMs == 0L) {
@@ -86,7 +113,107 @@ object CoachTelemetryAnalyzer {
             trackedFgStartMs = 0L
             distractionStreakStartMs = 0L
             distractionLastSeenMs = 0L
+            awayStreakStartMs = 0L
+            awayLastSeenMs = 0L
+            recentSwitchTimestamps.clear()
         }
+    }
+
+    /**
+     * Ultra-lightweight 3-second snapshot used by `CoachEventEngine.liveWatchdogRunnable`.
+     * Uses 0-ms Accessibility foreground package first (avoiding heavy UsageStats full-day scans every 3s!).
+     */
+    fun captureFastWatchdogSnapshot(
+        context: Context,
+        store: CoachStore = CoachStore(context),
+        nowMs: Long = System.currentTimeMillis()
+    ): LiveWatchdogSnapshot {
+        val a11yPkg = com.sentinelcam.app.control.SentinelAccessibilityService.lastWindowPackage
+            ?.takeIf { it.isNotBlank() && !isTransientNoisePkg(it) }
+        val fgPkg = a11yPkg ?: ScreenTimeHelper.detectCurrentForegroundPackage(context)
+            ?.takeIf { it.isNotBlank() && !isTransientNoisePkg(it) }
+        if (!fgPkg.isNullOrBlank()) {
+            notifyForegroundPackage(fgPkg, nowMs)
+        }
+
+        val ownPkg = context.packageName
+        val (curPkg, sessSec, distSec, awaySec, switches90s) = synchronized(lock) {
+            val p = fgPkg ?: trackedFgPkg
+            val isOwn = p == ownPkg
+            val isLauncherOrSys = p.isNullOrBlank() || ScreenTimeHelper.isProtectedSystemPackage(context, p)
+            val isSettingsOrStore = !p.isNullOrBlank() && ScreenTimeHelper.isSettingsOrStorePackage(p)
+            val isDist = !p.isNullOrBlank() && store.isDistractionPackage(p)
+            val isAway = !p.isNullOrBlank() && !isOwn && !isSettingsOrStore && !isEmergencyDialer(p) && !isLauncherOrSys
+
+            val sSec = if (p != null && p == trackedFgPkg && trackedFgStartMs > 0L) {
+                ((nowMs - trackedFgStartMs) / 1_000L).toInt().coerceAtLeast(0)
+            } else 0
+
+            if (isDist) {
+                if (distractionStreakStartMs == 0L || (nowMs - distractionLastSeenMs) > 60_000L) {
+                    distractionStreakStartMs = if (p == trackedFgPkg && trackedFgStartMs > 0L) trackedFgStartMs else nowMs
+                }
+                distractionLastSeenMs = nowMs
+            } else if (distractionLastSeenMs > 0L && (nowMs - distractionLastSeenMs) > 60_000L) {
+                distractionStreakStartMs = 0L
+                distractionLastSeenMs = 0L
+            }
+
+            if (isOwn) {
+                awayStreakStartMs = 0L
+                awayLastSeenMs = 0L
+                recentSwitchTimestamps.clear()
+            } else if (isAway) {
+                if (awayStreakStartMs == 0L || (nowMs - awayLastSeenMs) > 45_000L) {
+                    awayStreakStartMs = if (p == trackedFgPkg && trackedFgStartMs > 0L) trackedFgStartMs else nowMs
+                }
+                awayLastSeenMs = nowMs
+            } else if (awayLastSeenMs > 0L && (nowMs - awayLastSeenMs) > 45_000L) {
+                awayStreakStartMs = 0L
+                awayLastSeenMs = 0L
+            }
+
+            recentSwitchTimestamps.removeAll { (nowMs - it) > 90_000L }
+            val dSec = if (isDist && distractionStreakStartMs > 0L) {
+                ((nowMs - distractionStreakStartMs) / 1_000L).toInt().coerceAtLeast(0)
+            } else 0
+            val aSec = if (isAway && awayStreakStartMs > 0L) {
+                ((nowMs - awayStreakStartMs) / 1_000L).toInt().coerceAtLeast(0)
+            } else 0
+
+            FiveTuple(p, sSec, dSec, aSec, recentSwitchTimestamps.size)
+        }
+
+        val isOwn = curPkg == ownPkg
+        val isProtOrSafe = curPkg.isNullOrBlank() ||
+            ScreenTimeHelper.isProtectedSystemPackage(context, curPkg) ||
+            ScreenTimeHelper.isSettingsOrStorePackage(curPkg) ||
+            isEmergencyDialer(curPkg)
+        val isDist = !curPkg.isNullOrBlank() && store.isDistractionPackage(curPkg)
+        val isNonEssential = !curPkg.isNullOrBlank() && !isOwn && !isProtOrSafe && !isEssentialSafePackage(curPkg)
+        val fgName = if (!curPkg.isNullOrBlank()) {
+            ScreenTimeHelper.resolveAppName(context.packageManager, curPkg)
+        } else ""
+
+        return LiveWatchdogSnapshot(
+            fgPkg = curPkg,
+            fgName = fgName,
+            isOwnApp = isOwn,
+            isProtectedOrSafe = isProtOrSafe,
+            isDistraction = isDist,
+            isAnyNonEssentialApp = isNonEssential || isDist,
+            sessionSeconds = sessSec,
+            distractionStreakSeconds = distSec,
+            awayFromCoachSeconds = awaySec,
+            recentAppSwitches90s = switches90s
+        )
+    }
+
+    private data class FiveTuple<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+
+    private fun isEmergencyDialer(pkg: String): Boolean {
+        val l = pkg.lowercase(java.util.Locale.US)
+        return l.contains("dialer") || l.contains("telecom") || l.contains("incallui") || l.contains("emergency")
     }
 
     fun computeRolling7DayAvgMinutes(context: Context, nowMs: Long = System.currentTimeMillis()): Int {
@@ -252,7 +379,14 @@ object CoachTelemetryAnalyzer {
             topDistractionAppName = topDistName,
             topDistractionAppMin = (topDistSec / 60L).toInt(),
             currentSessionSeconds = curSessionSec,
-            distractionStreakSeconds = distStreakSec
+            distractionStreakSeconds = distStreakSec,
+            awayFromCoachSeconds = if (awayStreakStartMs > 0L && curPkg != context.packageName) {
+                ((now - awayStreakStartMs) / 1_000L).toInt().coerceAtLeast(0)
+            } else 0,
+            recentAppSwitches90s = synchronized(lock) {
+                recentSwitchTimestamps.removeAll { (now - it) > 90_000L }
+                recentSwitchTimestamps.size
+            }
         )
     }
 

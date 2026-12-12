@@ -11,6 +11,7 @@ import {
   Flame,
   Globe,
   KeyRound,
+  Layers,
   Lock,
   Search,
   ShieldCheck,
@@ -855,9 +856,16 @@ export const CoachSetupWizard: React.FC<CoachSetupWizardProps> = ({
 
           {[
             {
+              ok: Boolean(perms?.overlay),
+              title: 'Superposition d’écran (Overlays & Appels)',
+              desc: 'Indispensable pour le gel d’écran, les photos/vidéos imposées, les appels et le Petit Diable.',
+              icon: Layers,
+              action: () => runPermAction(() => SentinelNative.requestOverlayPermission()),
+            },
+            {
               ok: Boolean(perms?.accessibilityService),
               title: 'Service d’accessibilité',
-              desc: 'Verrouillage instantané 0 ms des applis et anti-désinstallation.',
+              desc: 'Surveillance 3s en direct, verrouillage 0 ms des applis et Prise en main Live.',
               icon: ShieldCheck,
               action: () => runPermAction(() => SentinelNative.requestAccessibilityPermission()),
             },

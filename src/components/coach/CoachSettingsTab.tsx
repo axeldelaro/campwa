@@ -482,8 +482,8 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
           {(
             [
               {
-                label: 'Service',
-                ok: Boolean(portal?.serviceRunning),
+                label: 'Veille 3s',
+                ok: Boolean(state.liveWatchdogActive && portal?.serviceRunning),
                 fix: () => void SentinelNative.startPortalService().finally(onRefreshPortal),
               },
               {
@@ -723,7 +723,14 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
             type="button"
             onClick={() =>
               void SentinelNative.updateCoachV42Settings({ councilEnabled: !(state.councilEnabled ?? true) })
-                .then(onStateUpdated)
+                .then((next) => {
+                  onStateUpdated(next);
+                  setFeedback({
+                    ok: true,
+                    text: (next.councilEnabled ?? true) ? 'Mode Conseil Privé activé ✓' : 'Mode Solo activé ✓',
+                  });
+                })
+                .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Modification impossible.' }))
             }
             className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
               (state.councilEnabled ?? true)
@@ -963,7 +970,12 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
                 key={m.id}
                 type="button"
                 onClick={() =>
-                  void SentinelNative.updateCoachAdvancedControls({ wallpaperAutoMode: m.id }).then(onStateUpdated)
+                  void SentinelNative.updateCoachAdvancedControls({ wallpaperAutoMode: m.id })
+                    .then((next) => {
+                      onStateUpdated(next);
+                      setFeedback({ ok: true, text: `Fond d’écran auto : ${m.label} ✓` });
+                    })
+                    .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur.' }))
                 }
                 className={`rounded-xl border py-1.5 text-[11px] font-semibold ${
                   (state.wallpaperAutoMode || 'off') === m.id
@@ -987,7 +999,12 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() =>
-                  void SentinelNative.updateCoachAdvancedControls({ wallpaperTarget: t.id }).then(onStateUpdated)
+                  void SentinelNative.updateCoachAdvancedControls({ wallpaperTarget: t.id })
+                    .then((next) => {
+                      onStateUpdated(next);
+                      setFeedback({ ok: true, text: `Cible fond d’écran : ${t.label} ✓` });
+                    })
+                    .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur.' }))
                 }
                 className={`rounded-xl border py-1.5 text-[10.5px] font-semibold ${
                   (state.wallpaperTarget || 'both') === t.id
@@ -1058,7 +1075,12 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
                 key={th.id}
                 type="button"
                 onClick={() =>
-                  void SentinelNative.updateCoachAdvancedControls({ chatTheme: th.id }).then(onStateUpdated)
+                  void SentinelNative.updateCoachAdvancedControls({ chatTheme: th.id })
+                    .then((next) => {
+                      onStateUpdated(next);
+                      setFeedback({ ok: true, text: `Thème chat : ${th.label} ✓` });
+                    })
+                    .catch((err) => setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Erreur.' }))
                 }
                 className={`rounded-xl border py-1.5 text-[10.5px] font-semibold ${
                   (state.chatTheme || 'clean') === th.id

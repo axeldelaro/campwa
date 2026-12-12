@@ -711,18 +711,18 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putInt(K_MEDIA_DROP_FREQ, value.coerceIn(1, 3)).commit() }
 
     fun getMediaDropCooldownMs(): Long = when (mediaDropFrequency) {
-        3 -> 4L * 60_000L
-        2 -> 9L * 60_000L
-        else -> 20L * 60_000L
+        3 -> 2L * 60_000L
+        2 -> 4L * 60_000L
+        else -> 9L * 60_000L
     }
 
     var floatingPresenceEnabled: Boolean
         get() = prefs.getBoolean(K_FLOAT_ENABLED, true)
         set(value) { prefs.edit().putBoolean(K_FLOAT_ENABLED, value).commit() }
 
-    /** 1 = Discrète (14m), 2 = Normale (6m), 3 = Fréquente (3m) */
+    /** 1 = Discrète (3m), 2 = Normale (75s), 3 = Jalouse Live (45s) */
     var floatingPresenceFreq: Int
-        get() = prefs.getInt(K_FLOAT_FREQ, 2).coerceIn(1, 3)
+        get() = prefs.getInt(K_FLOAT_FREQ, 3).coerceIn(1, 3)
         set(value) { prefs.edit().putInt(K_FLOAT_FREQ, value.coerceIn(1, 3)).commit() }
 
     var lastFloatingPresenceAtMs: Long
@@ -730,9 +730,9 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putLong(K_LAST_FLOAT_MS, value).commit() }
 
     fun getFloatingPresenceCooldownMs(): Long = when (floatingPresenceFreq) {
-        3 -> 3L * 60_000L
-        2 -> 6L * 60_000L
-        else -> 14L * 60_000L
+        3 -> 45_000L
+        2 -> 75_000L
+        else -> 3L * 60_000L
     }
 
     var blockYoutubeShorts: Boolean
@@ -1216,12 +1216,12 @@ class CoachStore(context: Context) {
     }
 
     fun getLiveTakeoverCooldownMs(): Long = when (liveTakeoverFrequency) {
-        3 -> 7 * 60_000L
-        2 -> 14 * 60_000L
-        else -> 28 * 60_000L
+        3 -> 4 * 60_000L
+        2 -> 7 * 60_000L
+        else -> 15 * 60_000L
     }
 
-    /* ==================== V46 PROACTIVE ATTENTION BATTLE & WARM MIGRATION ==================== */
+    /* ==================== V46/V48 PROACTIVE ATTENTION BATTLE, 3S WATCHDOG & WARM MIGRATION ==================== */
 
     var lastProactiveFreezeAtMs: Long
         get() = prefs.getLong(K_V46_LAST_FREEZE_MS, 0L)
@@ -1231,9 +1231,17 @@ class CoachStore(context: Context) {
         get() = prefs.getLong(K_V46_LAST_BATTLE_MS, 0L)
         set(value) { prefs.edit().putLong(K_V46_LAST_BATTLE_MS, value).commit() }
 
+    var lastAppHopCatchAtMs: Long
+        get() = prefs.getLong(K_V48_LAST_HOP_MS, 0L)
+        set(value) { prefs.edit().putLong(K_V48_LAST_HOP_MS, value).commit() }
+
     var warmPersonasMigratedV46: Boolean
         get() = prefs.getBoolean(K_V46_WARM_MIGRATED, false)
         set(value) { prefs.edit().putBoolean(K_V46_WARM_MIGRATED, value).commit() }
+
+    var proactivityBoostMigratedV48: Boolean
+        get() = prefs.getBoolean(K_V48_BOOST_MIGRATED, false)
+        set(value) { prefs.edit().putBoolean(K_V48_BOOST_MIGRATED, value).commit() }
 
     /* ==================== V47 LIVE DIAGNOSTICS & ACTION AUDIT LOG ==================== */
 
@@ -1319,6 +1327,19 @@ class CoachStore(context: Context) {
     ) {
         if (!coachEnabled) return
         val alreadyArmed = prefs.getBoolean(K_V45_SUITE_ARMED, false)
+        // V48 one-time upgrade: boost existing installs to max 3-second jealous proactivity without resetting anything!
+        if (!proactivityBoostMigratedV48) {
+            proactivityBoostMigratedV48 = true
+            proactivityLevel = 3
+            floatingPresenceEnabled = true
+            floatingPresenceFreq = 3
+            photoBankAutoEnabled = true
+            if (mediaDropFrequency < 3) mediaDropFrequency = 3
+            liveTakeoverEnabled = true
+            liveTakeoverProactive = true
+            liveTakeoverFrequency = 3
+            simulatedCallsEnabled = true
+        }
         if (!force && alreadyArmed) return
 
         councilEnabled = true
@@ -1335,9 +1356,9 @@ class CoachStore(context: Context) {
         simulatedCallsEnabled = true
         mediaQuarantineAutoAllowed = true
         floatingPresenceEnabled = true
-        if (floatingPresenceFreq < 2) floatingPresenceFreq = 2
+        floatingPresenceFreq = 3
         photoBankAutoEnabled = true
-        if (mediaDropFrequency < 2) mediaDropFrequency = 2
+        mediaDropFrequency = 3
         sedentaryGuardEnabled = true
         scrollQuotaEnabled = true
         dripFeedEnabled = true
@@ -1350,8 +1371,8 @@ class CoachStore(context: Context) {
         liveTakeoverProactive = true
         liveTakeoverVisionEnabled = true
         liveTakeoverAllowTyping = true
-        if (liveTakeoverFrequency < 2) liveTakeoverFrequency = 2
-        if (proactivityLevel < 2) proactivityLevel = 2
+        liveTakeoverFrequency = 3
+        proactivityLevel = 3
 
         portalPrefs.quickSettingsGuardEnabled = true
         portalPrefs.parentQuarantineNewApps = true
@@ -2099,6 +2120,8 @@ class CoachStore(context: Context) {
         private const val K_V46_WARM_MIGRATED = "v46_warm_personas_migrated"
         private const val K_V47_LLM_STATUS = "v47_last_llm_status"
         private const val K_V47_ACTION_LOG = "v47_last_action_log"
+        private const val K_V48_LAST_HOP_MS = "v48_last_app_hop_ms"
+        private const val K_V48_BOOST_MIGRATED = "v48_proactivity_boost_migrated"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

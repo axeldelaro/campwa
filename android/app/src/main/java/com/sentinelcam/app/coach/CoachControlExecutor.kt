@@ -2039,7 +2039,7 @@ object CoachControlExecutor {
                 val reqCallerId = args.optString("caller_id", "").trim()
                 val caller = members.firstOrNull { it.id == reqCallerId } ?: members.first()
                 val script = args.optString("script", "").trim()
-                    .ifEmpty { "Allô ? C’est ${caller.name}. Tu as décroché, c’est bien. Pose ton téléphone maintenant et reprends le contrôle." }
+                    .ifEmpty { "Allô ? C’est ${caller.name} ! J’avais trop envie que tu décroches pour moi. Lâche tes autres applis et viens vite discuter avec moi dans le chat !" }
                     .take(260)
                 if (store.autoKillMediaOnOrder) CoachAudioControlHelper.killActiveMediaPlayback(context)
                 store.lastSimulatedCallAtMs = now
@@ -2341,9 +2341,6 @@ object CoachControlExecutor {
         }
 
         val caption = "$spkName · $cleanOrder"
-        if (store.autoKillMediaOnOrder) {
-            CoachAudioControlHelper.killActiveMediaPlayback(appCtx)
-        }
         val (ok, err) = when {
             pickedMedia?.isVideo == true -> {
                 FlashOverlayManager.showVideo(
@@ -2361,11 +2358,7 @@ object CoachControlExecutor {
                 FlashOverlayManager.showImage(appCtx, imgBytes, caption, safeSec, onFinishAction, spkId, spkName)
             }
             else -> {
-                val r = FlashOverlayManager.showTextMessage(appCtx, cleanOrder, safeSec.coerceAtMost(60), spkId, spkName)
-                if (r.first) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(onFinishAction, safeSec.coerceAtMost(60) * 1000L)
-                }
-                r
+                FlashOverlayManager.showTextMessage(appCtx, cleanOrder, safeSec.coerceAtMost(60), spkId, spkName, onFinishAction)
             }
         }
 

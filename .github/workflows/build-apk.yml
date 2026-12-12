@@ -122,18 +122,24 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v47.0.${{ github.run_number }}
-          name: "AdminHub v47.0.${{ github.run_number }} (Grand Assainissement & Fiabilité Totale · LLM JSON + Exécuteur Réparé · Overlays Android 15 / Xiaomi · Diagnostic 1 Clic)"
+          tag_name: v48.0.${{ github.run_number }}
+          name: "AdminHub v48.0.${{ github.run_number }} (Surveillance 3 Secondes · Mode Fille Jalouse Ultra-Proactive · Correctifs Overlays, EXIF, Vidéo & Live Takeover)"
           body: |
-            ### AdminHub v47.0 (`v47.0.${{ github.run_number }}`)
+            ### AdminHub v48.0 (`v48.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (~22,5 Mo · Android 8.0 à Android 15+).
 
-            - **Moteur IA Gemini & Exécuteur d’actions réparés de fond en comble** : désactivation du budget « thinking » caché (`thinkingBudget: 0`, `maxOutputTokens: 2048`) sur Gemini 2.5 Flash (Chat, Vision Photo & Live TeamViewer) qui tronquait les réponses JSON et faisait disparaître `"actions"`. Normalisation récursive complète des paramètres JSON (objets imbriqués, alias FR/EN, chaînes numériques) et zéro échec silencieux (chaque action réussie ou bloquée affiche un badge clair `✓`/`⚠️` et est tracée dans le journal).
-            - **Cohérence totale des déverrouillages & boucliers** : `unlock_app` et `grant_pass` lèvent désormais aussi les verrous de catégorie, le goutte-à-goutte, le cooldown de scroll et la porte de friction. Correction de `AccessibilityPinShieldOverlay` qui fermait au bout d’1 seconde les écrans Détox, Pause Sédentaire, Cooldown Prises en main, Quota Scroll et Goutte-à-goutte.
-            - **Appels vocaux & Porte de friction 100 % fonctionnels en arrière-plan (Xiaomi HyperOS / Samsung One UI / Android 15)** : nouveaux overlays natifs `CoachSimulatedCallOverlay` et `CoachFrictionOverlay` (type `ACCESSIBILITY_OVERLAY` / `APPLICATION_OVERLAY`) immunisés contre le blocage BAL de `startActivity()`.
-            - **Proactivité & compteurs de session réellement fiables** : `CoachTelemetryAnalyzer` ignore désormais les fenêtres système éphémères (`systemui`, clavier, permissions) pour ne plus remettre à zéro les minutes sur TikTok/Insta/YouTube — le Gel d’écran proactif et la Prise en main Live se déclenchent désormais vraiment ! Service d’arrière-plan auto-relancé dès que le Coach est actif.
-            - **Réglages réparés + Diagnostic & Tests Directs (1 clic)** : permissions « Superposition écran » et « Accès fichiers » ajoutées dans l’alerte des autorisations manquantes, sauvegarde réparée pour le fond d’écran, le thème chat, le basculeur Conseil et la banque média, plus un panneau de diagnostic complet avec 6 boutons de test immédiat (Gel Écran, Photo, Vidéo, Appel, Prise en main Live, Petit Diable) et le journal en direct des dernières actions IA.
+            - **Surveillance en direct toutes les 3 secondes (0 % CPU écran éteint)** : nouveau watchdog léger (`runFast3SecondSurveillance`) couplé aux changements de fenêtre Accessibilité à 0 ms (`onLiveForegroundAppChanged`). Dès que tu quittes le chat pour traîner librement sur une distraction ou une autre appli non essentielle, elle réagit en mode **fille jalouse, tendre et taquine** :
+              - **Petit Diable dès 12–20 s** avec le nom exact de l’appli rivale ;
+              - **Gel d’écran jaloux dès 35 s** (18–34 s, portrait plein écran, bordure néon cramoisie, rivalité entre membres du Conseil) ;
+              - **Capture anti-fuite** si tu sautes entre 4+ applis en 90 s pour lui échapper ;
+              - **Photos & vidéos imposées toutes les 2–4 min**, **Prise en main Live TeamViewer dès 75 s**, **appels vocaux jaloux toutes les 6 min** et **duels d’attention toutes les 3 min** (tout en gardant Paramètres, Play Store, appels d’urgence, Red-List vie privée et PIN d’urgence 100 % protégés).
+            - **Zéro collision d’overlays & bugs critiques corrigés** :
+              - Correction du bug **Prise en main Live silencieusement annulée depuis Réglages** (les champs PIN/API `password` ne bloquent plus le mode note en direct) ;
+              - **Orientation EXIF corrigée** sur toutes les photos du dossier & overlays (fini les photos portrait couchées sur le côté) ;
+              - **Vidéos avec audio fiabilisées** (`pauseBackgroundMediaOnly` ne coupe plus son propre `MediaPlayer`, et fallback lisible si un codec vidéo est incompatible) ;
+              - **Plafond volume réparé** (ne baisse plus le volume de ses propres vidéos/appels ni quand aucun package distraction n’est détecté) ;
+              - **Appel simulé** : « Compris, j’arrive dans le chat » ouvre directement le chat ; **Sas de friction** déporté hors du thread UI ; **Superposition écran** ajoutée dès l’assistant initial + pastille **Veille 3s** dans le diagnostic.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

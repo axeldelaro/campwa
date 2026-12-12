@@ -87,11 +87,28 @@ object CoachAudioControlHelper {
         fgPkg: String = SentinelAccessibilityService.lastWindowPackage.orEmpty()
     ): Boolean {
         if (!store.coachEnabled || !store.volumeCapEnabled) return false
-        if (store.volumeCapOnlyDistractions && fgPkg.isNotEmpty() && !store.isDistractionPackage(fgPkg)) {
+        // Never mute/clamp her own imposed video drops or simulated calls!
+        if (com.sentinelcam.app.control.FlashOverlayManager.isShowing || CoachSimulatedCallOverlay.isShowing) {
             return false
+        }
+        if (store.volumeCapOnlyDistractions) {
+            if (fgPkg.isEmpty() || !store.isDistractionPackage(fgPkg)) return false
         }
         if (fgPkg.isNotEmpty() && store.hasActivePassFor(fgPkg)) return false
         return clampMediaVolumeToPercent(context, store.volumeCapPct)
+    }
+
+    /** Cleanly pauses rival media players WITHOUT holding AUDIOFOCUS_GAIN_TRANSIENT over our own MediaPlayer! */
+    fun pauseBackgroundMediaOnly(context: Context): Boolean {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val now = android.os.SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now + 20, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun clampMediaVolumeToPercent(context: Context, maxPercent: Int): Boolean {

@@ -309,13 +309,40 @@ object CoachPhotoBankHelper {
             var sample = 1
             while (maxDim / sample > maxDimension) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            val rawBmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            val bmp = applyFileExifOrientation(rawBmp, file.absolutePath)
             val bos = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, 86, bos)
             bmp.recycle()
             bos.toByteArray()
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    private fun applyFileExifOrientation(src: Bitmap, path: String): Bitmap {
+        return try {
+            val exif = android.media.ExifInterface(path)
+            val ori = exif.getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+            val m = android.graphics.Matrix()
+            when (ori) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+                else -> return src
+            }
+            val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+            if (rotated !== src) {
+                try { src.recycle() } catch (_: Throwable) {}
+            }
+            rotated
+        } catch (_: Throwable) {
+            src
         }
     }
 

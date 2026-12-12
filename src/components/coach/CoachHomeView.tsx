@@ -204,6 +204,7 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
           state={coachState}
           onNegotiateApp={jumpToNegotiate}
           onStateUpdated={setCoachState}
+          onRefreshPortal={() => void refreshAll()}
         />
       )}
       {tab === 'profile' && (

@@ -30,6 +30,7 @@ interface CoachControlsTabProps {
   state: CoachState;
   onNegotiateApp: (appName: string) => void;
   onStateUpdated?: (next: CoachState) => void;
+  onRefreshPortal?: () => void;
 }
 
 const CAT_LABELS: Record<string, string> = {
@@ -50,19 +51,23 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
   state,
   onNegotiateApp,
   onStateUpdated,
+  onRefreshPortal,
 }) => {
   const [ritualBusy, setRitualBusy] = useState<string | null>(null);
+  const [ritualNotice, setRitualNotice] = useState<string | null>(null);
   const [showNotifList, setShowNotifList] = useState(false);
   const now = Date.now();
   const maxUsage = Math.max(15, ...(state.topUsageToday || []).map((u) => u.usedMinutes));
 
   const validateRitual = async (kind: 'morning' | 'focus' | 'evening') => {
     setRitualBusy(kind);
+    setRitualNotice(null);
     try {
       const next = await SentinelNative.completeCoachRitual({ kind });
       onStateUpdated?.(next);
-    } catch {
-      // ignore if already validated
+      setRitualNotice('Rituel validé (+25 XP · +20 cr) ✓');
+    } catch (err) {
+      setRitualNotice(err instanceof Error ? err.message : 'Rituel déjà validé.');
     } finally {
       setRitualBusy(null);
     }
@@ -72,9 +77,9 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
     {
       icon: Timer,
       color: 'text-rose-500',
-      title: 'Gel d’Écran Intense Proactif & Overlays',
-      detail: 'Cycle actif toutes les 20s · Portrait plein écran, bordure néon, coupure audio & duel d’attention',
-      active: true,
+      title: 'Surveillance 3s · Mode Fille Jalouse',
+      detail: `Vérifie ton appli toutes les 3s · Gels jaloux, Petit Diable dès 12s, photos/vidéos, appels & capture anti-fuite${state.liveWatchedAppName ? ` (vu : ${state.liveWatchedAppName})` : ''}`,
+      active: state.liveWatchdogActive !== false,
     },
     {
       icon: Monitor,
@@ -275,6 +280,9 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
             </button>
           ))}
         </div>
+        {ritualNotice && (
+          <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{ritualNotice}</p>
+        )}
       </div>
 
       {/* Unified Read-Only Live Shields Matrix */}
@@ -367,7 +375,7 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
           ) : (
             <button
               type="button"
-              onClick={() => void SentinelNative.requestNotificationShieldPermission()}
+              onClick={() => void SentinelNative.requestNotificationShieldPermission().finally(() => onRefreshPortal?.())}
               className="rounded-full bg-amber-600 px-2.5 py-0.5 text-[10.5px] font-bold text-white sc-solid-white"
             >
               Autoriser l’accès

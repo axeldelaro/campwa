@@ -67,6 +67,9 @@ class AppLockMonitor(
     private val a11yWindowListener = object : SentinelAccessibilityService.WindowEventListener {
         override fun onWindowChanged(packageName: String) {
             CoachTelemetryAnalyzer.notifyForegroundPackage(packageName)
+            if (coachStore.coachEnabled) {
+                CoachEventEngine.onLiveForegroundAppChanged(appContext, packageName)
+            }
             if (!started || !screenInteractive) return
             handler.removeCallbacks(quotaDeadlineRunnable)
             if (packageName != lastObservedFgPkg || prefs.multiWindowGuardEnabled) {
@@ -618,6 +621,7 @@ class AppLockMonitor(
 
             // #17 Mindful Friction Gate (10-30s breathing + Council justification BEFORE opening an allowed leisure app!)
             if (coachStore.coachEnabled && coachStore.frictionGateEnabled &&
+                !CoachEventEngine.isAnyModalOverlayShowing() &&
                 coachStore.isDistractionPackage(fgPkg) &&
                 !com.sentinelcam.app.coach.CoachFrictionGateActivity.hasActiveGrace(fgPkg, now) &&
                 (now - lastFrictionLaunchMs) > 2_500L

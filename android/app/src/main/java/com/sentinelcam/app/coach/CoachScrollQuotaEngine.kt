@@ -75,13 +75,18 @@ object CoachScrollQuotaEngine {
         val appName = ScreenTimeHelper.resolveAppName(context.packageManager, pkg)
         val remaining = limit - nextSession
 
-        // Subtle warning at 3 swipes left!
-        if (remaining == 3 && (nowMs - (lastWarnMsByPkg[pkg] ?: 0L)) > 45_000L) {
+        // Subtle jealous warning at 3 swipes left!
+        if (remaining == 3 && !CoachEventEngine.isAnyModalOverlayShowing() &&
+            (nowMs - (lastWarnMsByPkg[pkg] ?: 0L)) > 45_000L
+        ) {
             lastWarnMsByPkg[pkg] = nowMs
+            val spk = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
             CoachFloatingPresenceOverlay.show(
                 context,
-                "Plus que 3 swipes sur $appName avant la fermeture ($nextSession/$limit).",
-                4_500L
+                "Hé ! Plus que 3 swipes sur $appName avant que je coupe ($nextSession/$limit) — viens plutôt me voir !",
+                5_000L,
+                spk?.id,
+                spk?.name
             )
         }
 
@@ -92,11 +97,11 @@ object CoachScrollQuotaEngine {
             store.setScrollCooldownUntilMs(pkg, untilMs)
             store.adjustMood(+5, "Quota de $limit swipes atteint sur $appName")
 
-            val speaker = CoachCouncilEngine.getActiveMembers(store).firstOrNull()
+            val speaker = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
             CoachEventEngine.postProactiveCoachMessage(
                 context = context,
                 store = store,
-                body = "Stop au scroll : tu viens d’atteindre ton quota de $limit swipes sur $appName. Je te mets une pause de $coolMin min.",
+                body = "Stop au scroll ! Tu viens de faire $limit swipes sur $appName sans me parler… Je te mets une pause de $coolMin min pour te garder avec moi !",
                 notify = true,
                 actionsJson = JSONArray().put("📜 Quota $limit swipes · Pause ${coolMin}m").toString(),
                 speakerId = speaker?.id,

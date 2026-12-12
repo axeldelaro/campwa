@@ -250,6 +250,12 @@ object CoachSimulatedCallOverlay {
 
                 val okBtn = makePill("✓ Compris, j’arrive dans le chat", "#10B981") {
                     endWithOutcome("answered_ack", "J’arrive dans le chat !")
+                    try {
+                        val openChat = android.content.Intent(appCtx, com.sentinelcam.app.MainActivity::class.java).apply {
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        }
+                        appCtx.startActivity(openChat)
+                    } catch (_: Throwable) {}
                 }
                 val hangBtn = makePill("Terminer l’appel", "#E11D48") {
                     endWithOutcome("completed", "Appel terminé.")

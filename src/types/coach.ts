@@ -277,6 +277,9 @@ export interface CoachState {
   lastEngineUsed: string;
   lastLlmStatus?: string;
   lastActionLog?: string[];
+  liveWatchdogActive?: boolean;
+  liveWatchedAppName?: string;
+  liveAwaySeconds?: number;
   apiCallsToday: number;
 
   pendingNegotiatePkg: string;

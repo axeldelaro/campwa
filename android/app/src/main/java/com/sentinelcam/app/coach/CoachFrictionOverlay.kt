@@ -191,21 +191,23 @@ object CoachFrictionOverlay {
                     }
                     setOnClickListener {
                         dismissImmediateLocked()
-                        try {
-                            val resisted = store.incrementFrictionResistedToday()
-                            store.addDisciplineXp(15)
-                            store.adjustMood(-4, "A préféré nous choisir au lieu de $appName")
-                            store.adjustTrust(+3)
-                            CoachEventEngine.postProactiveCoachMessage(
-                                context = appCtx,
-                                store = store,
-                                body = "Oh j’adore ça ! Tu as refermé $appName rien que pour moi ($resisted× aujourd’hui, +15 XP) !",
-                                notify = false,
-                                actionsJson = JSONArray().put("💗 A choisi $spkName (+15 XP)").toString(),
-                                speakerId = spkId,
-                                speakerName = spkName
-                            )
-                        } catch (_: Throwable) {}
+                        Thread {
+                            try {
+                                val resisted = store.incrementFrictionResistedToday()
+                                store.addDisciplineXp(15)
+                                store.adjustMood(-4, "A préféré nous choisir au lieu de $appName")
+                                store.adjustTrust(+3)
+                                CoachEventEngine.postProactiveCoachMessage(
+                                    context = appCtx,
+                                    store = store,
+                                    body = "Oh j’adore ça ! Tu as refermé $appName rien que pour moi ($resisted× aujourd’hui, +15 XP) !",
+                                    notify = false,
+                                    actionsJson = JSONArray().put("💗 A choisi $spkName (+15 XP)").toString(),
+                                    speakerId = spkId,
+                                    speakerName = spkName
+                                )
+                            } catch (_: Throwable) {}
+                        }.start()
                         SentinelAccessibilityService.requestPressHome()
                     }
                 }
