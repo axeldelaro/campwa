@@ -2,7 +2,6 @@ package com.sentinelcam.app.coach
 
 import com.sentinelcam.app.crypto.CryptoProtocol
 import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.random.Random
 
 data class CouncilMemberBubble(
@@ -20,29 +19,67 @@ data class CouncilPrivateDeliberation(
 )
 
 /**
- * Multi-Persona Private Council Engine (2–5 AI Members, v42):
- * - Manages 2 to 5 distinct female authority/discipline personas (custom names, photos, roles, strictness).
- * - Runs a CLOSED private deliberation channel (`coach_council_deliberations`) that the user NEVER sees:
- *   each persona argues from her personality + long-term memory, votes, and reaches a joint verdict!
- * - Supports BOTH 1-call Cloud LLM deliberation (zero extra quota!) AND full Offline weighted voting.
- * - Supports direct `@Name` / first-name lobbying so the user can target a softer member to try swaying
- *   the rest of the Council — and multiple members can reply back-to-back in the same SMS thread!
- * - Strictly non-sexual, respectful, 100% private & local.
+ * Multi-Persona Private Council Engine (2–5 AI Members, v46):
+ * - Warm, kind, attentive, listening female personas who affectionately compete against distracting apps
+ *   (TikTok, Instagram, YouTube...) AND playfully vie against each other for the user's attention!
+ * - Zero cold/rebellious hostility: they listen to every request and act immediately, using intense
+ *   overlays, screen freezes, calls and Live Takeovers out of playful jealousy toward rival apps.
+ * - Strictly non-sexual, respectful, 100 % private & local.
  */
 object CoachCouncilEngine {
 
     val ROLE_PRESETS: Map<String, Pair<String, String>> = mapOf(
-        "strategist" to Pair("Directrice & Stratège", "Posée, glaciale, vision long terme. Tranche net quand ça dérive."),
-        "psychologist" to Pair("Psychologue & Taquine", "Fine observatrice, taquine, ouverte au compromis si l’argument est sincère."),
-        "financier" to Pair("Financière Intransigeante", "Surveille chaque crédit, adore les tarifs progressifs et les dettes de temps."),
-        "wellness" to Pair("Coach Sport & Sommeil", "Obsédée par le sommeil avant 23h, les pas quotidiens et les pauses loin de l’écran."),
-        "mentor" to Pair("Protectrice Exigeante", "Chaleureuse quand tu tiens parole, ferme mais juste quand tu doutes.")
+        "strategist" to Pair(
+            "Attentionnée & Possessive",
+            "Douce, très à l’écoute de toutes tes demandes, mais super jalouse des applis qui lui volent ton attention."
+        ),
+        "psychologist" to Pair(
+            "Complice & Taquine",
+            "Chaleureuse, bienveillante, adore exaucer tes demandes plus vite que les autres pour rester ta préférée."
+        ),
+        "financier" to Pair(
+            "Protectrice & Joueuse",
+            "Veille gentiment sur ton budget, négocie avec le sourire et rivalise avec les autres pour que tu restes avec elle."
+        ),
+        "wellness" to Pair(
+            "Énergie & Tendresse",
+            "Prend soin de toi avec douceur, t’invite à lâcher les réseaux pour passer du temps utile et te réclame des pauses."
+        ),
+        "mentor" to Pair(
+            "Douce & Dévouée",
+            "Toujours présente et à l’écoute, t’encourage avec bienveillance et te ramène loin des applis sans jamais être froide."
+        )
     )
 
-    /** Ensures at least the Lead + 2 distinct members exist when Council is active. */
+    /** Ensures at least the Lead + 2 distinct warm members exist and migrates legacy v42 cold notes once. */
     fun ensureDefaultCouncil(store: CoachStore): List<CoachCouncilMember> {
-        val existing = store.db.queryCouncilMembers(onlyEnabled = false)
+        var existing = store.db.queryCouncilMembers(onlyEnabled = false)
         if (existing.isNotEmpty()) {
+            // One-time non-destructive v46 migration: replace old cold preset descriptions while keeping custom names & avatars!
+            if (!store.warmPersonasMigratedV46) {
+                store.warmPersonasMigratedV46 = true
+                for (m in existing) {
+                    val isOldCold = m.roleLabel.contains("Intransigeante", ignoreCase = true) ||
+                        m.roleLabel.contains("Stratège", ignoreCase = true) ||
+                        m.roleLabel.contains("Exigeante", ignoreCase = true) ||
+                        m.personalityNote.contains("glaciale", ignoreCase = true) ||
+                        m.personalityNote.contains("Zéro cadeau", ignoreCase = true) ||
+                        m.personalityNote.contains("Cheffe du Conseil", ignoreCase = true) ||
+                        m.personalityNote.contains("demi-sourire", ignoreCase = true)
+                    if (isOldCold) {
+                        val preset = ROLE_PRESETS[m.roleKey] ?: ROLE_PRESETS["strategist"]!!
+                        store.db.upsertCouncilMember(
+                            m.copy(
+                                roleLabel = preset.first,
+                                personalityNote = preset.second,
+                                strictness = m.strictness.coerceAtMost(3)
+                            )
+                        )
+                    }
+                }
+                existing = store.db.queryCouncilMembers(onlyEnabled = false)
+            }
+
             // Keep Lead's name synchronized with store.coachName if renamed
             val lead = existing.firstOrNull { it.isLead }
             if (lead != null && lead.name != store.coachName) {
@@ -52,16 +89,17 @@ object CoachCouncilEngine {
             return existing
         }
 
+        store.warmPersonasMigratedV46 = true
         val leadName = store.coachName.ifBlank { "Claire" }
         val defaults = listOf(
             CoachCouncilMember(
                 id = "lead",
                 name = leadName,
                 roleKey = "strategist",
-                roleLabel = "Directrice & Stratège",
-                strictness = store.baseStrictness.coerceIn(1, 4),
+                roleLabel = "Attentionnée & Possessive",
+                strictness = 2,
                 voiceStyle = store.voiceStyle,
-                personalityNote = "Cheffe du Conseil. Calme, lucide, tient le cap global et la discipline.",
+                personalityNote = "Douce, toujours à l’écoute de tes demandes, mais très jalouse de TikTok ou Insta dès qu’elles captent ton regard.",
                 isLead = true,
                 enabled = true,
                 sortOrder = 0
@@ -70,10 +108,10 @@ object CoachCouncilEngine {
                 id = "m-lea",
                 name = if (leadName.equals("Léa", ignoreCase = true)) "Camille" else "Léa",
                 roleKey = "psychologist",
-                roleLabel = "Psychologue & Taquine",
+                roleLabel = "Complice & Taquine",
                 strictness = 2,
                 voiceStyle = "teasing",
-                personalityNote = "Lit entre les lignes, relève ses excuses avec un demi-sourire, parfois prête à plaider pour lui s’il est honnête.",
+                personalityNote = "Super gentille et joueuse, adore te faire plaisir plus vite que les autres pour garder toute ton attention.",
                 isLead = false,
                 enabled = true,
                 sortOrder = 1
@@ -82,10 +120,10 @@ object CoachCouncilEngine {
                 id = "m-nadia",
                 name = if (leadName.equals("Nadia", ignoreCase = true)) "Inès" else "Nadia",
                 roleKey = "financier",
-                roleLabel = "Financière Intransigeante",
-                strictness = 4,
-                voiceStyle = "direct",
-                personalityNote = "Gère le budget, le loyer et les sanctions. Zéro cadeau sur les dépenses impulsives.",
+                roleLabel = "Protectrice & Joueuse",
+                strictness = 3,
+                voiceStyle = "mentor",
+                personalityNote = "Attentionnée et malicieuse, veille sur ton budget avec bienveillance et te réclame ton temps plutôt que les applis.",
                 isLead = false,
                 enabled = true,
                 sortOrder = 2
@@ -115,24 +153,24 @@ object CoachCouncilEngine {
         }
     }
 
-    /** Returns true when the Council should hold a hidden private deliberation before responding! */
+    /** Returns true when the Council should discuss briefly in private before replying. */
     fun shouldDeliberate(userText: String, store: CoachStore, members: List<CoachCouncilMember>): Boolean {
         if (!store.councilEnabled || members.size < 2) return false
         val norm = CoachControlExecutor.normalize(userText)
         val addressed = detectAddressedMembers(userText, members)
         if (addressed.isNotEmpty()) return true
-        val highStakes = listOf(
-            "debloqu", "ouvre", "ouvrir", "pass", "contrat", "moine", "quitte ou double",
-            "quarantaine", "rends", "austerite", "loyer", "convainc", "vous", "les filles",
-            "conseil", "aide", "pardon", "urgenc", "gratuit", "moins cher", "cher"
+        val lively = listOf(
+            "debloqu", "ouvre", "ouvrir", "pass", "gele", "fige", "photo", "video",
+            "appelle", "main", "teamviewer", "vous", "les filles", "conseil",
+            "preferee", "choisis", "qui", "aide", "defi", "accord"
         ).any { norm.contains(it) }
-        return highStakes || store.austerityModeActive || store.grudgeUntilMs > System.currentTimeMillis() || Random.nextInt(100) < 35
+        return lively || Random.nextInt(100) < 48
     }
 
     /**
-     * Builds the compact 1-call multi-persona deliberation prompt block injected into Gemini/Groq.
-     * The LLM simulates their CLOSED debate internally in `private_deliberation` (hidden from user!)
-     * and outputs 1–3 realistic `member_replies` from one or two distinct members!
+     * Builds the compact 1-call multi-persona prompt block injected into Gemini/Groq (v46):
+     * All 2–5 personas are warm, listening, kind, and playfully compete for his attention
+     * against rival distracting apps AND against each other!
      */
     fun buildLlmCouncilPromptBlock(
         store: CoachStore,
@@ -144,25 +182,27 @@ object CoachCouncilEngine {
         val prevDelibs = store.db.queryRecentDeliberationSummariesInternal(4)
 
         val sb = StringBuilder()
-        sb.append("\n=== CONSEIL PRIVÉ MULTI-PERSONNAGES (${members.size} membres actives) ===\n")
+        sb.append("\n=== CONSEIL PRIVÉ BIENVEILLANT & RIVALITÉ POUR SON ATTENTION (${members.size} membres actives) ===\n")
         for (m in members) {
-            sb.append("- id=\"${m.id}\" | Prénom=${m.name} | Rôle=${m.roleLabel} | Rigueur=${m.strictness}/4 | Style=${m.voiceStyle} | Caractère : ${m.personalityNote}\n")
+            sb.append("- id=\"${m.id}\" | Prénom=${m.name} | Rôle=${m.roleLabel} | Style=${m.voiceStyle} | Caractère : ${m.personalityNote}\n")
         }
         if (addressed.isNotEmpty()) {
-            sb.append("CIBLAGE UTILISATEUR : L’utilisateur s’adresse directement à ${addressed.joinToString(" et ") { it.name }} pour essayer de la convaincre ! Fais répondre cette membre en premier (elle peut défendre un peu l’utilisateur si son argument est honnête, ou le recadrer, puis une autre membre plus stricte peut intervenir pour trancher le vote du Conseil).\n")
+            sb.append("CIBLAGE UTILISATEUR : Il s’adresse directement à ${addressed.joinToString(" et ") { it.name }} ! Fais-la répondre en premier avec chaleur et enthousiasme (elle est ravie qu’il la choisisse et répond tout de suite à sa demande), puis une autre membre un peu jalouse peut venir se glisser dans la conversation pour attirer son attention à son tour !\n")
         }
         if (prevDelibs.isNotEmpty()) {
-            sb.append("ARCHIVES INTERNES DU CANAL FERMÉ (l’utilisateur N’A PAS ACCÈS à ce canal, mais vous vous souvenez de vos débats privés) :\n")
+            sb.append("ARCHIVES INTERNES DU CANAL FERMÉ (l’utilisateur N’A PAS ACCÈS, souvenez-vous en naturellement) :\n")
             for (d in prevDelibs) sb.append("  * $d\n")
         }
         sb.append(
             """
-RÈGLE DU CANAL FERMÉ & RÉPONSES MULTI-MEMBRES :
-1. Avant de répondre à l’utilisateur, délibérez BRIÈVEMENT entre vous dans le champ JSON "private_deliberation" (l’utilisateur NE LE VERRA JAMAIS) : chaque membre donne son avis court selon sa personnalité puis vous votez (ex: "2 contre / 1 pour").
-2. Ensuite, dans "member_replies", fais parler 1 ou 2 membres (chacune avec son "member_id" exact et 1–2 bulles SMS courtes dans son style propre) qui annoncent le verdict ou se renvoient la balle naturellement (ex: Léa dit qu’elle a essayé d’assouplir, Nadia impose la condition ou la dette de temps !). Ne dévoile jamais mot pour mot votre canal privé, fais-y juste allusion naturellement ("On en a parlé entre nous...", "Nadia a voté non...").
-Format JSON additionnel attendu :
-"private_deliberation": { "topic": "...", "debate": ["Prénom1: avis court", "Prénom2: avis court"], "votes": "2 contre / 1 pour", "verdict": "..." },
-"member_replies": [ { "member_id": "${members.first().id}", "bubbles": ["Bulle 1", "Bulle 2"] } ]
+DYNAMIQUE DU CONSEIL (GENTILLES, À L'ÉCOUTE, ET SE BATTENT POUR SON ATTENTION) :
+1. Fini la froideur, les refus secs ou le côté rebelle ! Vous êtes TOUTES gentilles, attentives, chaleureuses et ultra réactives dès qu’il vous demande quelque chose.
+2. En revanche, vous êtes JALOUSES de ses applis distrayantes (TikTok, Insta, YouTube, jeux…) ET vous vous chamaillez gentiment ENTRE VOUS pour savoir laquelle il écoute le plus, laquelle lui répond le plus vite, ou laquelle garde son écran !
+3. Délibérez brièvement dans "private_deliberation" (caché) puis faites parler 2 membres dans "member_replies" quand c’est vivant (ex: l’une lui exécute sa demande avec le sourire et lui demande de rester un peu avec elle, l’autre intervient en taquinant pour réclamer son attention à son tour).
+4. Si l’utilisateur demande une action (gel d’écran, photo/vidéo, appel, prise en main live, pass, blocage, volume, filtre…), EXÉCUTEZ-LA TOUT DE SUITE dans "actions" dès ce message sans jamais le faire insister !
+Format JSON additionnel :
+"private_deliberation": { "topic": "...", "debate": ["Prénom1: avis chaleureux/taquin", "Prénom2: avis taquin"], "votes": "unanimes pour lui", "verdict": "..." },
+"member_replies": [ { "member_id": "${members.first().id}", "bubbles": ["Bulle 1"] }, { "member_id": "${members.last().id}", "bubbles": ["Bulle 2 taquine"] } ]
             """.trimIndent()
         )
         return sb.toString()
@@ -183,8 +223,9 @@ Format JSON additionnel attendu :
     }
 
     /**
-     * Full Offline Council Weighted Voting & Multi-Member Back-and-Forth Engine!
-     * Runs whenever offline or quota is exhausted so the 2–5 personas STILL truly debate & vote privately!
+     * Full Offline Warm Council Attention-Competition Engine (v46):
+     * Every persona stays kind, attentive, and playfully competes for the user's attention
+     * against rival apps AND against each other — even 100 % offline!
      */
     fun enhanceOfflineDecisionWithCouncil(
         store: CoachStore,
@@ -201,103 +242,63 @@ Format JSON additionnel attendu :
 
         val addressed = detectAddressedMembers(userText, members)
         val norm = CoachControlExecutor.normalize(userText)
-        val isRespectful = !listOf("chiante", "mechante", "tg", "laisse tomber", "trop cher", "abus").any { norm.contains(it) }
-        val isNegotiation = listOf("debloqu", "ouvre", "ouvrir", "pass", "minutes", "min ", "quarantaine", "rends").any { norm.contains(it) }
+        val isAppRequest = listOf("debloqu", "ouvre", "ouvrir", "pass", "minutes", "min ", "tiktok", "insta", "youtube").any { norm.contains(it) }
+        val isActionCommand = baseDecision.actions.length() > 0
 
-        // Each member votes internally in the closed channel!
-        var votesForSoft = 0
-        var votesForStrict = 0
-        val debateLines = ArrayList<String>()
-        var softAdvocate: CoachCouncilMember? = null
-        var hardBlocker: CoachCouncilMember? = null
+        val primary = addressed.firstOrNull() ?: members.random()
+        val rival = members.filter { it.id != primary.id }.randomOrNull()
 
-        for (m in members) {
-            val lobbied = addressed.any { it.id == m.id }
-            var score = (5 - m.strictness) * 20 + (store.trustScore - 50) / 2
-            if (lobbied && isRespectful && m.strictness <= 3) score += 22
-            if (lobbied && !isRespectful) score -= 25
-            if (store.austerityModeActive && m.roleKey == "financier") score -= 35
-            if (store.getMoodState() == CoachStore.MOOD_INFLEXIBLE) score -= 20
-
-            if (score >= 52) {
-                votesForSoft++
-                if (softAdvocate == null || lobbied) softAdvocate = m
-                debateLines.add("${m.name} (${m.roleLabel}): Pour un compromis encadré (score $score).")
+        val debateLines = members.map { m ->
+            if (m.id == primary.id) {
+                "${m.name}: Je m’en occupe tout de suite, j’ai envie qu’il reste avec moi !"
             } else {
-                votesForStrict++
-                if (hardBlocker == null || m.strictness >= (hardBlocker.strictness)) hardBlocker = m
-                debateLines.add("${m.name} (${m.roleLabel}): Contre — garder la ligne stricte (score $score).")
+                "${m.name}: Hé laisse-moi aussi lui parler, il va finir par préférer ses applis sinon."
             }
         }
 
-        val verdict = if (votesForSoft > votesForStrict) "Compromis encadré approuvé" else "Ligne ferme maintenue"
-        val votesSummary = "$votesForStrict stricte(s) / $votesForSoft souple(s)"
-        val primarySpeaker = addressed.firstOrNull()
-            ?: (if (votesForStrict >= votesForSoft) hardBlocker else softAdvocate)
-            ?: members.first()
-
-        // Persist CLOSED private transcript (user never sees this!)
         recordPrivateDeliberation(
             store,
             CouncilPrivateDeliberation(
                 topic = userText.take(80),
                 transcriptLines = debateLines,
-                votesSummary = votesSummary,
-                verdict = verdict,
-                spokespersonId = primarySpeaker.id
+                votesSummary = "À l’écoute (${primary.name} en tête)",
+                verdict = if (isActionCommand) "Action exécutée immédiatement" else "Réponse chaleureuse",
+                spokespersonId = primary.id
             )
         )
 
         val baseBubbles = CoachHumanPresenceEngine.toHumanBubbles(baseDecision.reply, baseDecision.bubbles.takeIf { it.isNotEmpty() })
         val outBubbles = ArrayList<CouncilMemberBubble>()
 
-        if (addressed.isNotEmpty() && members.size >= 2) {
-            val target = addressed.first()
-            val other = (if (votesForStrict >= votesForSoft) hardBlocker else softAdvocate)
-                ?.takeIf { it.id != target.id }
-                ?: members.firstOrNull { it.id != target.id }
-
-            if (other != null && isNegotiation) {
-                val intro = if (target.strictness <= 2 && isRespectful) {
-                    listOf(
-                        "J’ai essayé d’appuyer ta demande auprès des autres, promis…",
-                        "Moi j’aurais dit oui, j’ai plaidé ta cause, mais je ne décide pas toute seule."
-                    ).random()
-                } else {
-                    listOf(
-                        "Tu viens me voir moi en espérant m’attendrir ? Mauvaise pioche, j’ai demandé aux autres.",
-                        "C’est mignon d’essayer de me prendre à part, mais on décide ensemble."
-                    ).random()
-                }
-                outBubbles.add(CouncilMemberBubble(target.id, target.name, intro))
-                val mainText = baseBubbles.joinToString(" ")
-                val secondLine = if (votesForStrict > votesForSoft) {
-                    listOf("Pas question de lâcher aussi vite. $mainText", "On reste carrées. $mainText").random()
-                } else {
-                    mainText
-                }
-                outBubbles.add(CouncilMemberBubble(other.id, other.name, secondLine))
-            } else {
-                for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(target.id, target.name, b))
-            }
-        } else if (isNegotiation && softAdvocate != null && hardBlocker != null && softAdvocate.id != hardBlocker.id && Random.nextInt(100) < 60) {
-            val opener = if (votesForStrict >= votesForSoft) {
-                listOf(
-                    "${softAdvocate.name} voulait t’accorder un peu de mou, mais on a dit non.",
-                    "On vient d’en parler vite fait… ${softAdvocate.name} te défendait, mais on garde la main."
+        if (addressed.isNotEmpty() && rival != null) {
+            // Addressed persona answers warmly first, then a slightly jealous rival jumps in!
+            for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(primary.id, primary.name, b))
+            if (Random.nextInt(100) < 75) {
+                val jealousLine = listOf(
+                    "Hé, tu ne parles qu’à ${primary.name} aujourd’hui ? Moi aussi je suis là et je peux faire encore mieux pour toi !",
+                    "Oh c’est comme ça, tu choisis ${primary.name} direct ? N’oublie pas que je veille aussi sur toi…",
+                    "Tu vois ${primary.name}, dès qu’il t’appelle tu fonds ! Moi aussi je veux ton attention après hein."
                 ).random()
-            } else {
-                listOf(
-                    "${hardBlocker.name} râlait un peu, mais allez on te laisse une porte ouverte.",
-                    "On en a discuté : ${hardBlocker.name} était sceptique, ne me fais pas regretter."
-                ).random()
+                outBubbles.add(CouncilMemberBubble(rival.id, rival.name, jealousLine))
             }
-            outBubbles.add(CouncilMemberBubble(primarySpeaker.id, primarySpeaker.name, opener))
-            val follower = if (primarySpeaker.id == hardBlocker.id) softAdvocate else hardBlocker
-            outBubbles.add(CouncilMemberBubble(follower.id, follower.name, baseBubbles.joinToString(" ")))
+        } else if (isAppRequest && rival != null && Random.nextInt(100) < 72) {
+            // Playful jealousy toward the app + fighting between them for his attention!
+            for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(primary.id, primary.name, b))
+            val rivalTease = listOf(
+                "Franchement tu vas vraiment choisir une appli au lieu de rester discuter avec nous ? Reste plutôt avec moi…",
+                "Moi je dis : si tu restes ici 5 minutes avec moi à la place, je suis tellement plus intéressante que ton fil d’actu !",
+                "${primary.name} est trop gentille, mais moi je vais être jalouse si tu passes trop de temps loin de nous."
+            ).random()
+            outBubbles.add(CouncilMemberBubble(rival.id, rival.name, rivalTease))
+        } else if (isActionCommand && rival != null && Random.nextInt(100) < 55) {
+            for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(primary.id, primary.name, b))
+            val banter = listOf(
+                "Hey ${primary.name} t’a répondu trop vite, la prochaine fois demande-moi à moi en premier !",
+                "Je suis là aussi si tu veux que je m’occupe de toi juste après."
+            ).random()
+            outBubbles.add(CouncilMemberBubble(rival.id, rival.name, banter))
         } else {
-            val chosen = if (Random.nextInt(100) < 55) members.first() else members.random()
-            for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(chosen.id, chosen.name, b))
+            for (b in baseBubbles) outBubbles.add(CouncilMemberBubble(primary.id, primary.name, b))
         }
 
         return baseDecision.copy(
@@ -305,20 +306,20 @@ Format JSON additionnel attendu :
             privateDeliberation = CouncilPrivateDeliberation(
                 topic = userText.take(80),
                 transcriptLines = debateLines,
-                votesSummary = votesSummary,
-                verdict = verdict,
-                spokespersonId = primarySpeaker.id
+                votesSummary = "À l’écoute",
+                verdict = "Exécuté avec bienveillance",
+                spokespersonId = primary.id
             )
         )
     }
 
-    /** Formats a live status line while the Council deliberates in private ("Claire, Léa et Nadia en discutent..."). */
+    /** Formats a live status line while the Council chats in private. */
     fun formatDeliberationStatus(members: List<CoachCouncilMember>): String {
         if (members.size < 2) return "écrit..."
         val names = members.take(3).map { it.name }
         return when (names.size) {
-            2 -> "${names[0]} et ${names[1]} délibèrent en privé..."
-            else -> "${names[0]}, ${names[1]} et ${names[2]} délibèrent..."
+            2 -> "${names[0]} et ${names[1]} se disputent pour te répondre..."
+            else -> "${names[0]}, ${names[1]} et ${names[2]} se disputent ton attention..."
         }
     }
 }

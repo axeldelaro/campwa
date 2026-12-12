@@ -1,11 +1,17 @@
 package com.sentinelcam.app.control
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -25,23 +31,24 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.sentinelcam.app.coach.CoachAudioControlHelper
+import com.sentinelcam.app.coach.CoachControlExecutor
+import com.sentinelcam.app.coach.CoachStore
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Bulletproof Triple-Fail-Safe Fullscreen Flash Overlay Manager (v20):
- * - Displays either a crisp white message on a solid black (#000000) screen (default 3s)
- *   OR a parent-selected fullscreen image for X seconds (strictly bounded 1..60s).
- * - Starts immediately at alpha = 1f (never stalls invisible on Android 12–15 WindowManager).
- * - Wakes the screen briefly if off/dim.
- * - Executes WindowManager.addView synchronously so any OEM/permission error is caught and
- *   automatically falls back to FlashOverlayActivity!
- * - Triple fail-safe guarantees ZERO risk of permanent screen freeze or lockup:
- *   1) Primary auto-dismiss timer removes view immediately after durationSec.
- *   2) Secondary hard-watchdog timer (+1.5s) calls removeViewImmediate.
- *   3) Automatic cleanup on service shutdown and non-focusable window flags.
+ * Intense Full-Bleed Triple-Fail-Safe Overlay Manager (v46):
+ * - Edge-to-edge full-screen image (`CENTER_CROP`), looping video (`TextureView` + `MediaPlayer`),
+ *   or bold spotlight text takeover with:
+ *   * 100 % touch absorption (cannot tap through or accidentally dismiss),
+ *   * Pulsing crimson-rose neon perimeter border + brightness boost,
+ *   * Top-left active Council speaker portrait pill + top-right live countdown pill,
+ *   * Smooth shrinking bottom progress bar + high-contrast frosted directive banner,
+ *   * Haptic double-pulse + automatic background media kill (for images/text),
+ *   * Triple fail-safe auto-dismiss (primary timer + +1.5s watchdog + instant cleanup).
  */
 object FlashOverlayManager {
 
@@ -49,6 +56,8 @@ object FlashOverlayManager {
     private var activeView: View? = null
     private var activeWindowManager: WindowManager? = null
     private var activeBitmap: Bitmap? = null
+    private var activeAvatarBitmap: Bitmap? = null
+    private var activeBorderAnim: ObjectAnimator? = null
     private var activeMediaPlayer: MediaPlayer? = null
     private var activeVideoSurface: Surface? = null
     private var primaryDismissRunnable: Runnable? = null
@@ -77,7 +86,9 @@ object FlashOverlayManager {
     fun showTextMessage(
         context: Context,
         message: String,
-        durationSeconds: Int = 3
+        durationSeconds: Int = 4,
+        speakerId: String? = null,
+        speakerName: String? = null
     ): Pair<Boolean, String?> {
         val cleanMsg = message.trim().take(280)
         if (cleanMsg.isEmpty()) return Pair(false, "Message vide.")
@@ -85,6 +96,7 @@ object FlashOverlayManager {
         val appCtx = context.applicationContext
 
         wakeScreenBriefly(appCtx)
+        fireHapticAndOptionalMediaKill(appCtx, killAudio = true)
 
         if (!canShowOverlay(appCtx)) {
             val launched = FlashOverlayActivity.launch(
@@ -104,27 +116,64 @@ object FlashOverlayManager {
 
         val overlayErr = runOnMainBlocking {
             try {
-                dismissImmediateLocked()
+                dismissImmediateLocked(fireCallback = false)
                 val (uiCtx, wm, useA11y) = resolveOverlayHost(appCtx)
                 val density = uiCtx.resources.displayMetrics.density
-                fun dp(v: Int): Int = (v * density).toInt()
+                val dp: (Int) -> Int = { v -> (v * density).toInt() }
 
                 val container = FrameLayout(uiCtx).apply {
-                    setBackgroundColor(Color.BLACK)
+                    setBackgroundColor(Color.parseColor("#07080F"))
                     alpha = 1f
                     visibility = View.VISIBLE
+                    isClickable = true
+                    isFocusable = false
+                    setOnTouchListener { _, _ -> true }
                 }
+
+                val border = createPulsingNeonBorder(uiCtx, dp)
+                container.addView(
+                    border,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    ).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+                )
+
+                val speakerBadge = buildSpeakerHeaderPill(appCtx, uiCtx, dp, speakerId, speakerName)
+                container.addView(
+                    speakerBadge,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.START
+                    ).apply {
+                        topMargin = dp(44)
+                        leftMargin = dp(16)
+                    }
+                )
+
+                val timerPill = buildIntenseTimerPill(uiCtx, dp, formatTimer(safeSec))
+                container.addView(
+                    timerPill,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.END
+                    ).apply {
+                        topMargin = dp(44)
+                        rightMargin = dp(16)
+                    }
+                )
 
                 val tv = TextView(uiCtx).apply {
                     text = cleanMsg
                     setTextColor(Color.WHITE)
-                    textSize = if (cleanMsg.length > 90) 21f else 28f
+                    textSize = if (cleanMsg.length > 90) 21f else 27f
                     setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                     gravity = Gravity.CENTER
-                    setPadding(dp(32), dp(48), dp(32), dp(48))
-                    setLineSpacing(dp(6).toFloat(), 1.12f)
+                    setPadding(dp(30), dp(48), dp(30), dp(48))
+                    setLineSpacing(dp(6).toFloat(), 1.15f)
                 }
-
                 container.addView(
                     tv,
                     FrameLayout.LayoutParams(
@@ -134,17 +183,42 @@ object FlashOverlayManager {
                     )
                 )
 
-                attachWithTripleFailsafe(wm, container, null, safeSec * 1000L, useA11y)
+                val (progTrack, progFill) = buildBottomProgressBar(uiCtx, dp)
+                container.addView(
+                    progTrack,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        dp(6),
+                        Gravity.BOTTOM
+                    ).apply {
+                        leftMargin = dp(18)
+                        rightMargin = dp(18)
+                        bottomMargin = dp(24)
+                    }
+                )
+
+                attachWithTripleFailsafe(
+                    wm = wm,
+                    view = container,
+                    bitmap = null,
+                    durationMs = safeSec * 1000L,
+                    useA11y = useA11y,
+                    timerPill = timerPill,
+                    timerPrefix = "",
+                    progressTrack = progTrack,
+                    progressFill = progFill,
+                    pulsingBorder = border,
+                    onFinished = null
+                )
                 null
             } catch (t: Throwable) {
-                dismissImmediateLocked()
+                dismissImmediateLocked(fireCallback = false)
                 t.message ?: "overlay_error"
             }
         }
 
         if (overlayErr == null) return Pair(true, null)
 
-        // Automatic fallback to dedicated Activity if WindowManager overlay failed on this OEM
         val fallbackOk = FlashOverlayActivity.launch(
             appCtx,
             FlashOverlayActivity.Companion.FlashPayload(
@@ -165,7 +239,9 @@ object FlashOverlayManager {
         imageBytes: ByteArray,
         caption: String = "",
         durationSeconds: Int = 5,
-        onFinished: (() -> Unit)? = null
+        onFinished: (() -> Unit)? = null,
+        speakerId: String? = null,
+        speakerName: String? = null
     ): Pair<Boolean, String?> {
         if (imageBytes.isEmpty()) return Pair(false, "Image vide.")
         val safeSec = durationSeconds.coerceIn(1, 180)
@@ -173,6 +249,7 @@ object FlashOverlayManager {
         val cleanCaption = caption.trim().take(240)
 
         wakeScreenBriefly(appCtx)
+        fireHapticAndOptionalMediaKill(appCtx, killAudio = true)
 
         if (!canShowOverlay(appCtx)) {
             val launched = FlashOverlayActivity.launch(
@@ -197,7 +274,7 @@ object FlashOverlayManager {
             BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
             var sample = 1
-            while (maxDim / sample > 1280) sample *= 2
+            while (maxDim / sample > 1440) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
                 ?: return Pair(false, "Image illisible.")
@@ -210,17 +287,21 @@ object FlashOverlayManager {
                 dismissImmediateLocked(fireCallback = false)
                 val (uiCtx, wm, useA11y) = resolveOverlayHost(appCtx)
                 val density = uiCtx.resources.displayMetrics.density
-                fun dp(v: Int): Int = (v * density).toInt()
+                val dp: (Int) -> Int = { v -> (v * density).toInt() }
 
                 val root = FrameLayout(uiCtx).apply {
                     setBackgroundColor(Color.BLACK)
                     alpha = 1f
                     visibility = View.VISIBLE
+                    isClickable = true
+                    isFocusable = false
+                    setOnTouchListener { _, _ -> true }
                 }
 
+                // Full-bleed edge-to-edge intense presentation!
                 val iv = ImageView(uiCtx).apply {
                     setImageBitmap(decoded)
-                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    scaleType = ImageView.ScaleType.CENTER_CROP
                 }
                 root.addView(
                     iv,
@@ -230,58 +311,105 @@ object FlashOverlayManager {
                     )
                 )
 
-                var timerPill: TextView? = null
-                if (safeSec >= 10) {
-                    timerPill = TextView(uiCtx).apply {
-                        text = formatTimer(safeSec)
-                        setTextColor(Color.WHITE)
-                        textSize = 14f
-                        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                        setPadding(dp(12), dp(6), dp(12), dp(6))
-                        background = GradientDrawable().apply {
-                            setColor(Color.argb(185, 15, 23, 42))
-                            cornerRadius = dp(99).toFloat()
-                            setStroke(dp(1), Color.argb(90, 255, 255, 255))
-                        }
-                    }
-                    root.addView(
-                        timerPill,
-                        FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.WRAP_CONTENT,
-                            FrameLayout.LayoutParams.WRAP_CONTENT,
-                            Gravity.TOP or Gravity.END
-                        ).apply {
-                            topMargin = dp(46)
-                            rightMargin = dp(18)
-                        }
+                // Top dark vignette scrim for crisp speaker & countdown legibility
+                val topScrim = View(uiCtx).apply {
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        intArrayOf(Color.argb(200, 5, 6, 12), Color.TRANSPARENT)
                     )
                 }
+                root.addView(
+                    topScrim,
+                    FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(130), Gravity.TOP)
+                )
 
-                if (cleanCaption.isNotEmpty()) {
-                    val captionBox = LinearLayout(uiCtx).apply {
-                        setBackgroundColor(Color.argb(205, 0, 0, 0))
-                        setPadding(dp(20), dp(16), dp(20), dp(34))
-                        gravity = Gravity.CENTER
+                // Intense pulsing neon crimson border
+                val border = createPulsingNeonBorder(uiCtx, dp)
+                root.addView(
+                    border,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    ).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+                )
+
+                val speakerBadge = buildSpeakerHeaderPill(appCtx, uiCtx, dp, speakerId, speakerName)
+                root.addView(
+                    speakerBadge,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.START
+                    ).apply {
+                        topMargin = dp(44)
+                        leftMargin = dp(16)
                     }
+                )
+
+                val timerPill = buildIntenseTimerPill(uiCtx, dp, formatTimer(safeSec))
+                root.addView(
+                    timerPill,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.END
+                    ).apply {
+                        topMargin = dp(44)
+                        rightMargin = dp(16)
+                    }
+                )
+
+                // Bottom frosted directive container + animated countdown progress bar
+                val bottomWrap = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.BOTTOM_TOP,
+                        intArrayOf(Color.argb(242, 7, 8, 16), Color.argb(195, 10, 11, 20), Color.TRANSPARENT)
+                    )
+                    setPadding(dp(20), dp(26), dp(20), dp(34))
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
+                if (cleanCaption.isNotEmpty()) {
                     val tv = TextView(uiCtx).apply {
                         text = cleanCaption
                         setTextColor(Color.WHITE)
-                        textSize = if (cleanCaption.length > 110) 15.5f else 17.5f
+                        textSize = if (cleanCaption.length > 110) 16f else 18.5f
                         setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                         gravity = Gravity.CENTER
+                        setLineSpacing(dp(3).toFloat(), 1.12f)
                     }
-                    captionBox.addView(tv)
-                    root.addView(
-                        captionBox,
-                        FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.WRAP_CONTENT,
-                            Gravity.BOTTOM
-                        )
-                    )
+                    bottomWrap.addView(tv)
                 }
+                val (progTrack, progFill) = buildBottomProgressBar(uiCtx, dp)
+                bottomWrap.addView(
+                    progTrack,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        dp(6)
+                    ).apply { topMargin = dp(14) }
+                )
+                root.addView(
+                    bottomWrap,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM
+                    )
+                )
 
-                attachWithTripleFailsafe(wm, root, decoded, safeSec * 1000L, useA11y, timerPill, onFinished)
+                attachWithTripleFailsafe(
+                    wm = wm,
+                    view = root,
+                    bitmap = decoded,
+                    durationMs = safeSec * 1000L,
+                    useA11y = useA11y,
+                    timerPill = timerPill,
+                    timerPrefix = "",
+                    progressTrack = progTrack,
+                    progressFill = progFill,
+                    pulsingBorder = border,
+                    onFinished = onFinished
+                )
                 null
             } catch (t: Throwable) {
                 try {
@@ -313,10 +441,9 @@ object FlashOverlayManager {
     }
 
     /**
-     * Fullscreen imposed local video overlay (v41):
-     * Uses TextureView + MediaPlayer so hardware-decoded video renders reliably on top of EVERY app
-     * (Xiaomi HyperOS, Samsung OneUI, Pixel Android 15) with seamless looping, aspect-fit centering,
-     * countdown pill, AI directive banner, and triple-fail-safe auto-dismiss & resource release!
+     * Intense Fullscreen Imposed Local Video Overlay (v46):
+     * Full touch-absorption + pulsing neon border + speaker identity badge + live progress bar +
+     * hardware-decoded TextureView + MediaPlayer + triple fail-safe cleanup!
      */
     fun showVideo(
         context: Context,
@@ -324,7 +451,9 @@ object FlashOverlayManager {
         caption: String = "",
         durationSeconds: Int = 20,
         withAudio: Boolean = true,
-        onFinished: (() -> Unit)? = null
+        onFinished: (() -> Unit)? = null,
+        speakerId: String? = null,
+        speakerName: String? = null
     ): Pair<Boolean, String?> {
         val file = File(videoFilePath)
         if (!file.exists() || !file.isFile || file.length() < 4096L) {
@@ -335,6 +464,7 @@ object FlashOverlayManager {
         val cleanCaption = caption.trim().take(240)
 
         wakeScreenBriefly(appCtx)
+        fireHapticAndOptionalMediaKill(appCtx, killAudio = true)
 
         if (!canShowOverlay(appCtx)) {
             return Pair(false, "Autorisez « Afficher par-dessus les autres applis » pour la vidéo imposée.")
@@ -345,12 +475,15 @@ object FlashOverlayManager {
                 dismissImmediateLocked(fireCallback = false)
                 val (uiCtx, wm, useA11y) = resolveOverlayHost(appCtx)
                 val density = uiCtx.resources.displayMetrics.density
-                fun dp(v: Int): Int = (v * density).toInt()
+                val dp: (Int) -> Int = { v -> (v * density).toInt() }
 
                 val root = FrameLayout(uiCtx).apply {
                     setBackgroundColor(Color.BLACK)
                     alpha = 1f
                     visibility = View.VISIBLE
+                    isClickable = true
+                    isFocusable = false
+                    setOnTouchListener { _, _ -> true }
                 }
 
                 val textureView = TextureView(uiCtx)
@@ -374,14 +507,15 @@ object FlashOverlayManager {
                                     if (vw > 0 && vh > 0 && width > 0 && height > 0) {
                                         val viewRatio = width.toFloat() / height.toFloat()
                                         val videoRatio = vw.toFloat() / vh.toFloat()
+                                        // Full-bleed center-crop video scaling!
                                         val sx: Float
                                         val sy: Float
                                         if (videoRatio > viewRatio) {
-                                            sx = 1f
-                                            sy = viewRatio / videoRatio
-                                        } else {
                                             sx = videoRatio / viewRatio
                                             sy = 1f
+                                        } else {
+                                            sx = 1f
+                                            sy = viewRatio / videoRatio
                                         }
                                         val m = Matrix()
                                         m.setScale(sx, sy, width / 2f, height / 2f)
@@ -415,18 +549,29 @@ object FlashOverlayManager {
                     )
                 )
 
-                val timerPill = TextView(uiCtx).apply {
-                    text = "🎬 ${formatTimer(safeSec)}"
-                    setTextColor(Color.WHITE)
-                    textSize = 14f
-                    setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                    setPadding(dp(12), dp(6), dp(12), dp(6))
-                    background = GradientDrawable().apply {
-                        setColor(Color.argb(185, 15, 23, 42))
-                        cornerRadius = dp(99).toFloat()
-                        setStroke(dp(1), Color.argb(90, 255, 255, 255))
+                val border = createPulsingNeonBorder(uiCtx, dp)
+                root.addView(
+                    border,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    ).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+                )
+
+                val speakerBadge = buildSpeakerHeaderPill(appCtx, uiCtx, dp, speakerId, speakerName)
+                root.addView(
+                    speakerBadge,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.START
+                    ).apply {
+                        topMargin = dp(44)
+                        leftMargin = dp(16)
                     }
-                }
+                )
+
+                val timerPill = buildIntenseTimerPill(uiCtx, dp, "🎬 ${formatTimer(safeSec)}")
                 root.addView(
                     timerPill,
                     FrameLayout.LayoutParams(
@@ -434,36 +579,60 @@ object FlashOverlayManager {
                         FrameLayout.LayoutParams.WRAP_CONTENT,
                         Gravity.TOP or Gravity.END
                     ).apply {
-                        topMargin = dp(46)
-                        rightMargin = dp(18)
+                        topMargin = dp(44)
+                        rightMargin = dp(16)
                     }
                 )
 
+                val bottomWrap = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.BOTTOM_TOP,
+                        intArrayOf(Color.argb(242, 7, 8, 16), Color.argb(190, 10, 11, 20), Color.TRANSPARENT)
+                    )
+                    setPadding(dp(20), dp(24), dp(20), dp(34))
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
                 if (cleanCaption.isNotEmpty()) {
-                    val captionBox = LinearLayout(uiCtx).apply {
-                        setBackgroundColor(Color.argb(205, 0, 0, 0))
-                        setPadding(dp(20), dp(16), dp(20), dp(34))
-                        gravity = Gravity.CENTER
-                    }
                     val tv = TextView(uiCtx).apply {
                         text = cleanCaption
                         setTextColor(Color.WHITE)
-                        textSize = if (cleanCaption.length > 110) 15.5f else 17.5f
+                        textSize = if (cleanCaption.length > 110) 16f else 18.5f
                         setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                         gravity = Gravity.CENTER
                     }
-                    captionBox.addView(tv)
-                    root.addView(
-                        captionBox,
-                        FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.WRAP_CONTENT,
-                            Gravity.BOTTOM
-                        )
-                    )
+                    bottomWrap.addView(tv)
                 }
+                val (progTrack, progFill) = buildBottomProgressBar(uiCtx, dp)
+                bottomWrap.addView(
+                    progTrack,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        dp(6)
+                    ).apply { topMargin = dp(14) }
+                )
+                root.addView(
+                    bottomWrap,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM
+                    )
+                )
 
-                attachWithTripleFailsafe(wm, root, null, safeSec * 1000L, useA11y, timerPill, onFinished)
+                attachWithTripleFailsafe(
+                    wm = wm,
+                    view = root,
+                    bitmap = null,
+                    durationMs = safeSec * 1000L,
+                    useA11y = useA11y,
+                    timerPill = timerPill,
+                    timerPrefix = "🎬 ",
+                    progressTrack = progTrack,
+                    progressFill = progFill,
+                    pulsingBorder = border,
+                    onFinished = onFinished
+                )
                 null
             } catch (t: Throwable) {
                 dismissImmediateLocked(fireCallback = false)
@@ -481,6 +650,140 @@ object FlashOverlayManager {
     fun dismissNow() {
         mainHandler.post {
             dismissImmediateLocked()
+        }
+    }
+
+    private fun fireHapticAndOptionalMediaKill(appCtx: Context, killAudio: Boolean) {
+        try {
+            CoachControlExecutor.vibratePattern(appCtx, "strict_double")
+            if (killAudio) {
+                val store = CoachStore(appCtx)
+                if (store.autoKillMediaOnOrder) {
+                    CoachAudioControlHelper.killActiveMediaPlayback(appCtx)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun createPulsingNeonBorder(uiCtx: Context, dp: (Int) -> Int): View {
+        return View(uiCtx).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(4), Color.parseColor("#F43F5E"))
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+    }
+
+    private fun buildSpeakerHeaderPill(
+        appCtx: Context,
+        uiCtx: Context,
+        dp: (Int) -> Int,
+        speakerId: String?,
+        speakerName: String?
+    ): View {
+        val store = CoachStore(appCtx)
+        val name = speakerName?.trim().orEmpty().ifEmpty { store.coachName }
+        val row = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(215, 15, 18, 30))
+                cornerRadius = 999f
+                setStroke(dp(1), Color.argb(180, 244, 63, 94))
+            }
+        }
+        val avSize = dp(26)
+        val bytes = if (!speakerId.isNullOrBlank() && speakerId != "lead") {
+            store.getCouncilAvatarBytes(speakerId) ?: store.getAvatarBytes()
+        } else {
+            store.getAvatarBytes()
+        }
+        val circ = bytes?.let { buildCircularMiniAvatar(it, avSize) }
+        if (circ != null) {
+            activeAvatarBitmap = circ
+            val iv = ImageView(uiCtx).apply {
+                setImageBitmap(circ)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
+            row.addView(iv, LinearLayout.LayoutParams(avSize, avSize))
+        } else {
+            val dot = TextView(uiCtx).apply {
+                text = name.take(1).uppercase()
+                setTextColor(Color.WHITE)
+                textSize = 11f
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#E11D48"))
+                }
+            }
+            row.addView(dot, LinearLayout.LayoutParams(avSize, avSize))
+        }
+        val lbl = TextView(uiCtx).apply {
+            text = "  $name · Regarde-moi"
+            setTextColor(Color.WHITE)
+            textSize = 12.5f
+            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        row.addView(lbl)
+        return row
+    }
+
+    private fun buildIntenseTimerPill(uiCtx: Context, dp: (Int) -> Int, initialText: String): TextView {
+        return TextView(uiCtx).apply {
+            text = initialText
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(dp(13), dp(7), dp(13), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(230, 225, 29, 72))
+                cornerRadius = dp(99).toFloat()
+                setStroke(dp(1), Color.argb(170, 255, 255, 255))
+            }
+        }
+    }
+
+    private fun buildBottomProgressBar(uiCtx: Context, dp: (Int) -> Int): Pair<FrameLayout, View> {
+        val track = FrameLayout(uiCtx).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(70, 255, 255, 255))
+                cornerRadius = 999f
+            }
+        }
+        val fill = View(uiCtx).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F43F5E"))
+                cornerRadius = 999f
+            }
+        }
+        track.addView(fill, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(6)))
+        return Pair(track, fill)
+    }
+
+    private fun buildCircularMiniAvatar(bytes: ByteArray, sizePx: Int): Bitmap? {
+        return try {
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val side = minOf(raw.width, raw.height).coerceAtLeast(1)
+            val sq = Bitmap.createBitmap(raw, (raw.width - side) / 2, (raw.height - side) / 2, side, side)
+            val scaled = Bitmap.createScaledBitmap(sq, sizePx.coerceAtLeast(24), sizePx.coerceAtLeast(24), true)
+            if (sq !== raw) sq.recycle()
+            raw.recycle()
+            val out = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
+            val r = scaled.width / 2f
+            canvas.drawCircle(r, r, r, paint)
+            scaled.recycle()
+            out
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -527,6 +830,10 @@ object FlashOverlayManager {
         durationMs: Long,
         useA11y: Boolean = false,
         timerPill: TextView? = null,
+        timerPrefix: String = "",
+        progressTrack: View? = null,
+        progressFill: View? = null,
+        pulsingBorder: View? = null,
         onFinished: (() -> Unit)? = null
     ) {
         val type = when {
@@ -537,7 +844,8 @@ object FlashOverlayManager {
 
         @Suppress("DEPRECATION")
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
             WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
             WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
@@ -550,6 +858,10 @@ object FlashOverlayManager {
             PixelFormat.OPAQUE
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            screenBrightness = 0.85f
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
 
         wm.addView(view, params)
@@ -558,21 +870,39 @@ object FlashOverlayManager {
         activeBitmap = bitmap
         pendingOnFinished = onFinished
 
-        if (timerPill != null) {
-            val endsAt = System.currentTimeMillis() + durationMs
-            val tick = object : Runnable {
-                override fun run() {
-                    if (activeView !== view) return
-                    val remSec = (((endsAt - System.currentTimeMillis()) + 500L) / 1000L).toInt().coerceAtLeast(0)
-                    timerPill.text = formatTimer(remSec)
-                    if (remSec > 0) {
-                        mainHandler.postDelayed(this, 1_000L)
+        if (pulsingBorder != null) {
+            activeBorderAnim = ObjectAnimator.ofFloat(pulsingBorder, "alpha", 1f, 0.30f).apply {
+                duration = 700L
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
+        }
+
+        val startedAt = System.currentTimeMillis()
+        val endsAt = startedAt + durationMs
+        val tick = object : Runnable {
+            override fun run() {
+                if (activeView !== view) return
+                val remMs = (endsAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                val remSec = ((remMs + 499L) / 1000L).toInt().coerceAtLeast(0)
+                timerPill?.text = "$timerPrefix${formatTimer(remSec)}"
+                if (progressTrack != null && progressFill != null && progressTrack.width > 0) {
+                    val frac = (remMs.toFloat() / durationMs.coerceAtLeast(1_000L).toFloat()).coerceIn(0f, 1f)
+                    val lp = progressFill.layoutParams
+                    val targetW = (progressTrack.width * frac).toInt().coerceAtLeast(0)
+                    if (lp.width != targetW) {
+                        lp.width = targetW
+                        progressFill.layoutParams = lp
                     }
                 }
+                if (remMs > 0L) {
+                    mainHandler.postDelayed(this, 200L)
+                }
             }
-            countdownTickRunnable = tick
-            mainHandler.postDelayed(tick, 1_000L)
         }
+        countdownTickRunnable = tick
+        mainHandler.postDelayed(tick, 180L)
 
         // 1. Primary deterministic dismiss timer (no stuck fade animation!)
         val primary = Runnable {
@@ -618,6 +948,10 @@ object FlashOverlayManager {
 
     private fun dismissImmediateLocked(fireCallback: Boolean = false) {
         releaseVideoPlayerLocked()
+        try {
+            activeBorderAnim?.cancel()
+        } catch (_: Throwable) {}
+        activeBorderAnim = null
         primaryDismissRunnable?.let { mainHandler.removeCallbacks(it) }
         hardWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         countdownTickRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -647,6 +981,15 @@ object FlashOverlayManager {
         if (bmp != null) {
             try {
                 if (!bmp.isRecycled) bmp.recycle()
+            } catch (_: Throwable) {
+            }
+        }
+
+        val avBmp = activeAvatarBitmap
+        activeAvatarBitmap = null
+        if (avBmp != null) {
+            try {
+                if (!avBmp.isRecycled) avBmp.recycle()
             } catch (_: Throwable) {
             }
         }

@@ -339,25 +339,209 @@ object CoachControlExecutor {
     }
 
     /**
-     * V45 Reply-to-Action Consistency Enforcer:
-     * Guarantees that if the LLM explicitly declares a fine (e.g. "je te colle 25€ d'amende", "-30 cr"),
-     * a purchase freeze, or muting media in its French prose WITHOUT emitting the JSON action,
-     * Kotlin executes it immediately so her words ALWAYS match real consequences!
+     * V46 Reply-to-Action & Direct-User-Intent Consistency Enforcer:
+     * Guarantees ZERO having to insist:
+     * 1) If the user explicitly asked for a real phone action (freeze screen, photo/video overlay,
+     *    live takeover, simulated call, mute/kill media, tint filter, flash LED, ring, voice speak,
+     *    pause device, floating presence, wallpaper, brightness, sedentary break) and the LLM forgot
+     *    to include it in `actions[]`, Kotlin executes it IMMEDIATELY on the very first message!
+     * 2) If her French reply declares a fine, freeze, mute, or screen freeze without the JSON tool,
+     *    Kotlin executes it automatically so her words ALWAYS match real actions!
      */
     fun enforceReplyTextConsistency(
         context: Context,
         replyText: String,
         alreadyExecuted: List<ExecutedCoachAction>,
         store: CoachStore = CoachStore(context),
-        prefs: PortalPreferences = PortalPreferences(context)
+        prefs: PortalPreferences = PortalPreferences(context),
+        userText: String = "",
+        speakerId: String? = null,
+        speakerName: String? = null
     ): List<ExecutedCoachAction> {
         val extra = JSONArray()
         val norm = normalize(replyText)
-        val alreadyFined = alreadyExecuted.any { it.op == "charge_fine" && it.ok }
-        val alreadyFroze = alreadyExecuted.any { it.op == "freeze_spending" && it.ok }
-        val alreadyMuted = alreadyExecuted.any { it.op in setOf("mute_media", "set_volume_cap", "kill_media") && it.ok }
+        val uNorm = normalize(userText)
+        val doneOps = alreadyExecuted.filter { it.ok }.map { it.op }.toSet()
 
-        // 1. Detect unapplied announced fine!
+        val alreadyFined = "charge_fine" in doneOps
+        val alreadyFrozeSpend = "freeze_spending" in doneOps
+        val alreadyMuted = doneOps.any { it in setOf("mute_media", "set_volume_cap", "kill_media") }
+        val alreadyFrozeScreen = doneOps.any { it in setOf("freeze_screen_readonly", "impose_cooldown_freeze", "unfreeze_screen_readonly") }
+        val alreadyMediaOverlay = doneOps.any { it in setOf("trigger_photo_order", "trigger_video_order", "trigger_media_order", "send_flash_message") }
+        val alreadyTakeover = "start_live_takeover" in doneOps
+        val alreadyCall = "trigger_simulated_call" in doneOps
+        val alreadyTint = "set_screen_tint_filter" in doneOps
+        val alreadyFloat = "show_floating_presence" in doneOps
+        val alreadyTorch = "flash_torch_signal" in doneOps
+        val alreadyRing = "ring_alert_short" in doneOps
+        val alreadyVoice = "speak_voice_announcement" in doneOps
+        val alreadyPause = doneOps.any { it in setOf("pause_device", "unpause_device") }
+        val alreadyWall = "change_device_wallpaper" in doneOps
+        val alreadySteps = "trigger_sedentary_break" in doneOps
+
+        val isNegUser = matchesAnyText(uNorm, "ne gele pas", "pas de gel", "arrete pas", "ne coupe pas", "sans gel", "enleve", "desactive", "retire")
+
+        // A. DIRECT USER-REQUESTED ACTION GUARANTEE (Never make the user insist!)
+        if (uNorm.isNotEmpty()) {
+            // A1. Screen Freeze ("gèle mon écran", "fige l'écran", "freeze", "bloque mon écran")
+            if (!alreadyFrozeScreen && !isNegUser &&
+                matchesAnyText(uNorm, "gele mon ecran", "gele l'ecran", "gele l ecran", "fige mon ecran", "fige l'ecran", "fige l ecran", "gel d'ecran", "gel decran", "freeze", "bloque mon ecran", "bloque l'ecran")
+            ) {
+                val sec = extractSecFromText(uNorm) ?: 25
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_schedules_and_modes")
+                    put("op", "freeze_screen_readonly")
+                    put("seconds", sec)
+                    if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
+                    if (!speakerName.isNullOrBlank()) put("speaker_name", speakerName)
+                    put("message", "Tu me l’as demandé : je garde ton écran rien que pour moi pendant ${sec}s…")
+                })
+            } else if (!alreadyFrozeScreen && matchesAnyText(uNorm, "degele", "defige", "enleve le gel", "libere l'ecran")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_schedules_and_modes")
+                    put("op", "unfreeze_screen_readonly")
+                })
+            }
+
+            // A2. Photo / Video Intense Overlay ("envoie une photo", "mets une video", "overlay", "superposition")
+            if (!alreadyMediaOverlay && !isNegUser) {
+                val wantsVid = matchesAnyText(uNorm, "envoie une video", "mets une video", "impose une video", "montre une video", "lance une video", "overlay video")
+                val wantsPic = matchesAnyText(uNorm, "envoie une photo", "mets une photo", "impose une photo", "montre une photo", "affiche une photo", "balance une photo", "superposition", "un overlay", "fais un overlay")
+                if (wantsVid || wantsPic) {
+                    val sec = extractSecFromText(uNorm) ?: store.pickRandomOrderDurationSec()
+                    extra.put(JSONObject().apply {
+                        put("tool", "manage_nudges_and_presence")
+                        put("op", if (wantsVid) "trigger_video_order" else "trigger_photo_order")
+                        put("duration_sec", sec)
+                        if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
+                        if (!speakerName.isNullOrBlank()) put("speaker_name", speakerName)
+                        put("order_text", CoachOfflineBrain.pickPhotoOrderDirective(store))
+                        put("reward_credits", 35)
+                    })
+                }
+            }
+
+            // A3. Live Screen Takeover ("prends la main", "teamviewer", "ecris sur mon ecran")
+            if (!alreadyTakeover && !isNegUser &&
+                matchesAnyText(uNorm, "prends la main", "prend la main", "teamviewer", "controle mon ecran", "ecris sur mon ecran", "regarde mon ecran")
+            ) {
+                val isWrite = matchesAnyText(uNorm, "ecris", "note", "message")
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "start_live_takeover")
+                    put("mode", if (isWrite) CoachLiveTakeoverAgent.MODE_WRITE_NOTE else CoachLiveTakeoverAgent.MODE_FREE_PILOT)
+                    if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
+                })
+            }
+
+            // A4. Simulated Incoming Call ("appelle moi", "coup de fil")
+            if (!alreadyCall && !isNegUser &&
+                matchesAnyText(uNorm, "appelle moi", "appelle-moi", "passe moi un coup de fil", "fais un appel", "parle moi a la voix")
+            ) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "trigger_simulated_call")
+                    if (!speakerId.isNullOrBlank()) put("caller_id", speakerId)
+                    put("script", "Allô ? C’est ${speakerName ?: store.coachName} ! Tu m’as demandé de t’appeler, me voilà rien que pour toi.")
+                })
+            }
+
+            // A5. Kill media / Mute ("coupe la musique", "coupe le son")
+            if (!alreadyMuted && !isNegUser &&
+                matchesAnyText(uNorm, "coupe la musique", "arrete la musique", "coupe le son", "mute", "kill media")
+            ) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "kill_media")
+                })
+            }
+
+            // A6. Screen tint filter
+            if (!alreadyTint && matchesAnyText(uNorm, "filtre gris", "voile gris", "filtre ambre", "filtre nuit", "enleve le filtre", "coupe le filtre")) {
+                val mode = when {
+                    matchesAnyText(uNorm, "enleve", "coupe", "desactive", "retire") -> "off"
+                    matchesAnyText(uNorm, "ambre", "nuit") -> "amber_night"
+                    else -> "dim_gray"
+                }
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "set_screen_tint_filter")
+                    put("mode", mode)
+                })
+            }
+
+            // A7. Floating presence / Torch / Ring / Voice / Wallpaper / Pause / Sedentary
+            if (!alreadyFloat && matchesAnyText(uNorm, "petit diable", "apparais", "presence flottante")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_nudges_and_presence")
+                    put("op", "show_floating_presence")
+                    if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
+                    if (!speakerName.isNullOrBlank()) put("speaker_name", speakerName)
+                    put("message", "Coucou ! Me voilà juste au-dessus de ton écran.")
+                })
+            }
+            if (!alreadyTorch && matchesAnyText(uNorm, "flash", "lampe torche", "clignote", "allume la lampe")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "flash_torch_signal")
+                    put("blinks", 3)
+                })
+            }
+            if (!alreadyRing && matchesAnyText(uNorm, "fais sonner", "sonnerie", "sonne")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "ring_alert_short")
+                    put("seconds", 5)
+                })
+            }
+            if (!alreadyVoice && matchesAnyText(uNorm, "annonce vocale", "parle fort", "dis a voix haute")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "speak_voice_announcement")
+                    put("text", "Coucou, c’est ${speakerName ?: store.coachName} ! Je suis là avec toi.")
+                })
+            }
+            if (!alreadyPause && !isNegUser && matchesAnyText(uNorm, "pause totale", "mets le tel en pause", "mets mon telephone en pause")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_schedules_and_modes")
+                    put("op", "pause_device")
+                    put("duration_min", 10)
+                })
+            }
+            if (!alreadyWall && matchesAnyText(uNorm, "change mon fond", "fond d'ecran", "fond decran", "wallpaper")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "change_device_wallpaper")
+                    put("target", store.wallpaperTarget)
+                })
+            }
+            if (!alreadySteps && matchesAnyText(uNorm, "fais moi bouger", "fais-moi bouger", "fais moi marcher")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "trigger_sedentary_break")
+                    put("steps", 120)
+                })
+            }
+        }
+
+        // B. REPLY-TEXT CONSISTENCY ENFORCER (if her reply promises an action, execute it!)
+        // B1. Unapplied announced screen freeze!
+        if (!alreadyFrozeScreen && extra.length() == 0 &&
+            !matchesAnyText(norm, "pas de gel", "degele", "si tu ") &&
+            matchesAnyText(norm, "je gele ton ecran", "je fige ton ecran", "ecran gele", "je bloque ton ecran")
+        ) {
+            val sec = extractSecFromText(norm) ?: 25
+            extra.put(JSONObject().apply {
+                put("tool", "manage_schedules_and_modes")
+                put("op", "freeze_screen_readonly")
+                put("seconds", sec)
+                if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
+                if (!speakerName.isNullOrBlank()) put("speaker_name", speakerName)
+                put("message", replyText.take(160))
+            })
+        }
+
+        // B2. Detect unapplied announced fine!
         if (!alreadyFined && !matchesAnyText(norm, "pas d'amende", "sans amende", "j'annule l'amende", "si tu ", "sinon ", "option ")) {
             val finePatterns = listOf(
                 Regex("(?:amende|penalite|sanction)\\s+(?:de\\s+)?(\\d{1,3})\\b"),
@@ -380,13 +564,13 @@ object CoachControlExecutor {
                     put("tool", "manage_wallet")
                     put("op", "charge_fine")
                     put("amount", detectedAmt)
-                    put("reason", "Sanction décidée par le Conseil")
+                    put("reason", "Décidé dans le chat")
                 })
             }
         }
 
-        // 2. Detect unapplied purchase freeze!
-        if (!alreadyFroze && !matchesAnyText(norm, "pas de gel", "degele", "si tu ") &&
+        // B3. Detect unapplied purchase freeze!
+        if (!alreadyFrozeSpend && !matchesAnyText(norm, "pas de gel", "degele", "si tu ") &&
             matchesAnyText(norm, "je gele tes achats", "achats geles", "tes achats sont geles")
         ) {
             extra.put(JSONObject().apply {
@@ -396,7 +580,7 @@ object CoachControlExecutor {
             })
         }
 
-        // 3. Detect unapplied audio mute!
+        // B4. Detect unapplied audio mute!
         if (!alreadyMuted && matchesAnyText(norm, "je te coupe le son", "je coupe ton son", "mute force")) {
             extra.put(JSONObject().apply {
                 put("tool", "manage_device_discipline")
@@ -409,6 +593,18 @@ object CoachControlExecutor {
 
         if (extra.length() == 0) return emptyList()
         return executeActionList(context, extra, store, prefs)
+    }
+
+    private fun extractSecFromText(norm: String): Int? {
+        Regex("(\\d{1,3})\\s*(?:s|sec|seconde|secondes)\\b").find(norm)?.let { m ->
+            val v = m.groupValues[1].toIntOrNull()
+            if (v != null && v in 10..180) return v
+        }
+        Regex("(\\d)\\s*(?:min|mn|minute|minutes)\\b").find(norm)?.let { m ->
+            val v = m.groupValues[1].toIntOrNull()
+            if (v != null && v in 1..3) return v * 60
+        }
+        return null
     }
 
     private fun matchesAnyText(norm: String, vararg phrases: String): Boolean =
@@ -801,11 +997,29 @@ object CoachControlExecutor {
             }
 
             "freeze_screen_readonly" -> {
-                val sec = args.optInt("seconds", 30).coerceIn(10, 120)
+                val sec = args.optInt("seconds", 25).coerceIn(10, 180)
                 val until = now + sec * 1_000L
+                val members = CoachCouncilEngine.getActiveMembers(store)
+                val reqSpkId = args.optString("speaker_id", "").trim()
+                val reqSpkName = args.optString("speaker_name", "").trim()
+                val resolvedSpk = members.firstOrNull { it.id == reqSpkId }
+                    ?: members.firstOrNull { it.name.equals(reqSpkName, ignoreCase = true) }
+                    ?: members.randomOrNull()
+                val spkId = resolvedSpk?.id ?: "lead"
+                val spkName = reqSpkName.ifEmpty { resolvedSpk?.name ?: store.coachName }
+                val freezeMsg = args.optString("message", "").trim()
+                    .ifEmpty { "Reste avec moi ${sec} secondes… Oublie tes autres applis un instant." }
+                val rivalApp = args.optString("rival_app", "").trim().takeIf { it.isNotEmpty() }
                 prefs.readOnlyUntilMs = until
-                ReadOnlyScreenOverlay.syncWithUntilMs(context, until)
-                ExecutedCoachAction("manage_schedules_and_modes", op, true, "🧊 Écran figé (${sec}s)", "Écran gelé en lecture seule pendant ${sec} secondes.")
+                ReadOnlyScreenOverlay.showIntenseFreeze(
+                    context = context,
+                    untilMs = until,
+                    speakerId = spkId,
+                    speakerName = spkName,
+                    message = freezeMsg,
+                    rivalAppName = rivalApp
+                )
+                ExecutedCoachAction("manage_schedules_and_modes", op, true, "🧊 Écran gelé par $spkName (${sec}s)", "Écran gelé intensément pendant ${sec} secondes.")
             }
 
             "unfreeze_screen_readonly" -> {
@@ -1111,12 +1325,16 @@ object CoachControlExecutor {
             "send_flash_message" -> {
                 val msg = args.optString("message", "").trim().take(180)
                 if (msg.isEmpty()) return ExecutedCoachAction("manage_nudges_and_presence", op, false, "", "Message vide")
-                val sec = args.optInt("duration_sec", 4).coerceIn(2, 10)
-                val avatarBytes = store.getAvatarBytes()
+                val sec = args.optInt("duration_sec", 6).coerceIn(3, 25)
+                val members = CoachCouncilEngine.getActiveMembers(store)
+                val spk = members.firstOrNull { it.id == args.optString("speaker_id", "") } ?: members.randomOrNull()
+                val spkId = spk?.id ?: "lead"
+                val spkName = args.optString("speaker_name", "").ifBlank { spk?.name ?: store.coachName }
+                val avatarBytes = if (spkId != "lead") store.getCouncilAvatarBytes(spkId) ?: store.getAvatarBytes() else store.getAvatarBytes()
                 if (avatarBytes != null) {
-                    FlashOverlayManager.showImage(context, avatarBytes, "${store.coachName} : $msg", sec)
+                    FlashOverlayManager.showImage(context, avatarBytes, "$spkName · $msg", sec, null, spkId, spkName)
                 } else {
-                    FlashOverlayManager.showTextMessage(context, "${store.coachName}\n\n$msg", sec)
+                    FlashOverlayManager.showTextMessage(context, msg, sec, spkId, spkName)
                 }
                 ExecutedCoachAction("manage_nudges_and_presence", op, true, "⚡ Rappel plein écran (${sec}s)", msg)
             }
@@ -1137,6 +1355,8 @@ object CoachControlExecutor {
                     "trigger_photo_order" -> false
                     else -> null
                 }
+                val spkId = args.optString("speaker_id", "").trim().takeIf { it.isNotEmpty() }
+                val spkName = args.optString("speaker_name", "").trim().takeIf { it.isNotEmpty() }
                 triggerPhotoBankOrderNow(
                     context = context,
                     orderText = orderText,
@@ -1145,13 +1365,17 @@ object CoachControlExecutor {
                     requireAck = requireAck,
                     store = store,
                     prefs = prefs,
-                    preferVideo = preferVideo
+                    preferVideo = preferVideo,
+                    speakerId = spkId,
+                    speakerName = spkName
                 )
             }
 
             "show_floating_presence" -> {
-                val msg = args.optString("message", "Je te garde à l’œil.").trim().take(120)
-                val ok = CoachFloatingPresenceOverlay.show(context, msg, 9_000L)
+                val msg = args.optString("message", "Coucou ! Viens me voir plutôt que tes applis.").trim().take(120)
+                val spkId = args.optString("speaker_id", "").trim().takeIf { it.isNotEmpty() }
+                val spkName = args.optString("speaker_name", "").trim().takeIf { it.isNotEmpty() }
+                val ok = CoachFloatingPresenceOverlay.show(context, msg, 9_500L, spkId, spkName)
                 ExecutedCoachAction("manage_nudges_and_presence", op, ok, if (ok) "👁 Présence flottante" else "", msg)
             }
 
@@ -1351,14 +1575,23 @@ object CoachControlExecutor {
             }
 
             "impose_cooldown_freeze" -> {
-                val sec = args.optInt("seconds", 25).coerceIn(10, 90)
-                val msg = args.optString("message", "Pose le téléphone quelques secondes et respire.").trim().take(160)
+                val sec = args.optInt("seconds", 25).coerceIn(10, 120)
+                val msg = args.optString("message", "Pose ce téléphone quelques secondes et reste avec moi…").trim().take(160)
                 val until = now + sec * 1_000L
+                val members = CoachCouncilEngine.getActiveMembers(store)
+                val spk = members.firstOrNull { it.id == args.optString("speaker_id", "") } ?: members.randomOrNull()
+                val spkName = args.optString("speaker_name", "").ifBlank { spk?.name ?: store.coachName }
                 if (store.autoKillMediaOnOrder) CoachAudioControlHelper.killActiveMediaPlayback(context)
                 prefs.readOnlyUntilMs = until
-                ReadOnlyScreenOverlay.syncWithUntilMs(context, until)
-                FlashOverlayManager.showTextMessage(context, "${store.coachName}\n\n$msg", sec.coerceAtMost(12))
-                ExecutedCoachAction("manage_device_discipline", op, true, "🧊 Recadrage (${sec}s)", msg)
+                ReadOnlyScreenOverlay.showIntenseFreeze(
+                    context = context,
+                    untilMs = until,
+                    speakerId = spk?.id,
+                    speakerName = spkName,
+                    message = msg,
+                    rivalAppName = args.optString("rival_app", "").trim().takeIf { it.isNotEmpty() }
+                )
+                ExecutedCoachAction("manage_device_discipline", op, true, "🧊 Gel intense · $spkName (${sec}s)", msg)
             }
 
             "update_trust" -> {
@@ -1824,15 +2057,25 @@ object CoachControlExecutor {
         store: CoachStore = CoachStore(context),
         prefs: PortalPreferences = PortalPreferences(context),
         postFollowUpChat: Boolean = false,
-        preferVideo: Boolean? = null
+        preferVideo: Boolean? = null,
+        speakerId: String? = null,
+        speakerName: String? = null
     ): ExecutedCoachAction {
         val appCtx = context.applicationContext
         val now = System.currentTimeMillis()
         val safeSec = durationSec.coerceIn(10, 180)
         val cleanOrder = orderText.trim().ifEmpty { CoachOfflineBrain.pickPhotoOrderDirective(store) }.take(220)
         val cur = store.currencyLabel
+        val members = CoachCouncilEngine.getActiveMembers(store)
+        val chosenMember = members.firstOrNull { it.id == speakerId }
+            ?: members.firstOrNull { !speakerName.isNullOrBlank() && it.name.equals(speakerName, ignoreCase = true) }
+            ?: members.randomOrNull()
+        val spkId = speakerId ?: chosenMember?.id ?: "lead"
+        val spkName = speakerName?.takeIf { it.isNotBlank() } ?: chosenMember?.name ?: store.coachName
+
         val pickedMedia = CoachPhotoBankHelper.pickRandomMedia(appCtx, store, preferVideo = preferVideo)
-        val imgBytes = pickedMedia?.imageBytes ?: if (pickedMedia?.isVideo != true) store.getAvatarBytes() else null
+        val fallbackAvatar = if (spkId != "lead") store.getCouncilAvatarBytes(spkId) ?: store.getAvatarBytes() else store.getAvatarBytes()
+        val imgBytes = pickedMedia?.imageBytes ?: if (pickedMedia?.isVideo != true) fallbackAvatar else null
 
         // Create an interactive active directive card right away so user can validate execution right after!
         val orderId = "ord-${CryptoProtocol.randomHex(5)}"
@@ -1842,7 +2085,7 @@ object CoachControlExecutor {
                 id = orderId,
                 timestamp = now,
                 expiresAt = now + 2L * 3600_000L,
-                title = "Ordre de ${store.coachName}",
+                title = "Défi de $spkName",
                 description = cleanOrder,
                 category = "order",
                 durationMin = 15,
@@ -1859,22 +2102,24 @@ object CoachControlExecutor {
         val onFinishAction: () -> Unit = {
             try {
                 if (requireAck) {
-                    prefs.setMandatoryMessage("Ordre de ${store.coachName} :\n$cleanOrder")
+                    prefs.setMandatoryMessage("Demande de $spkName :\n$cleanOrder")
                     CameraForegroundService.syncAccessChannels(appCtx)
                 }
                 if (postFollowUpChat) {
                     CoachEventEngine.postProactiveCoachMessage(
                         context = appCtx,
                         store = store,
-                        body = "Maintenant exécute mon ordre : $cleanOrder (envoie une preuve 📸 ou valide dans le chat pour +$safeReward $cur).",
+                        body = "Tu as bien regardé ? Fais ça pour moi maintenant : $cleanOrder (valide ou envoie une preuve 📸 pour +$safeReward $cur !)",
                         notify = true,
-                        actionsJson = JSONArray().put("$mediaEmoji Superposition terminée (${formatSec(safeSec)})").toString(),
-                        challengeId = orderId
+                        actionsJson = JSONArray().put("$mediaEmoji Superposition $spkName (${formatSec(safeSec)})").toString(),
+                        challengeId = orderId,
+                        speakerId = spkId,
+                        speakerName = spkName
                     )
                 } else {
                     CoachNotificationHelper.showCoachMessageNotification(
                         appCtx,
-                        "Ordre à faire maintenant : $cleanOrder",
+                        "$spkName t’attend : $cleanOrder",
                         System.currentTimeMillis()
                     )
                     CoachEventEngine.notifyCoachStateChanged()
@@ -1883,7 +2128,7 @@ object CoachControlExecutor {
             }
         }
 
-        val caption = "${store.coachName} · $cleanOrder"
+        val caption = "$spkName · $cleanOrder"
         if (store.autoKillMediaOnOrder) {
             CoachAudioControlHelper.killActiveMediaPlayback(appCtx)
         }
@@ -1895,14 +2140,16 @@ object CoachControlExecutor {
                     caption = caption,
                     durationSeconds = safeSec,
                     withAudio = store.photoBankVideoAudioEnabled,
-                    onFinished = onFinishAction
+                    onFinished = onFinishAction,
+                    speakerId = spkId,
+                    speakerName = spkName
                 )
             }
             imgBytes != null -> {
-                FlashOverlayManager.showImage(appCtx, imgBytes, caption, safeSec, onFinishAction)
+                FlashOverlayManager.showImage(appCtx, imgBytes, caption, safeSec, onFinishAction, spkId, spkName)
             }
             else -> {
-                val r = FlashOverlayManager.showTextMessage(appCtx, "${store.coachName}\n\n$cleanOrder", safeSec.coerceAtMost(60))
+                val r = FlashOverlayManager.showTextMessage(appCtx, cleanOrder, safeSec.coerceAtMost(60), spkId, spkName)
                 if (r.first) {
                     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(onFinishAction, safeSec.coerceAtMost(60) * 1000L)
                 }

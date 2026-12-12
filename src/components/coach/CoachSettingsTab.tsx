@@ -528,7 +528,7 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
           </button>
         </div>
         <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-          Elles <strong>délibèrent entre elles à huis clos</strong> (canal fermé inaccessible) avant chaque décision, votent selon leur caractère et peuvent toutes te répondre dans le chat. Tape <code>@Prénom</code> pour tenter d’en convaincre une !
+          Elles sont <strong>gentilles, chaleureuses et ultra à l’écoute</strong>, mais jalouses de tes applis et se disputent ton attention entre elles ! Tape <code>@Prénom</code> pour t’adresser directement à celle que tu veux.
         </p>
 
         <input
@@ -634,11 +634,11 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
                   onChange={(e) => setNewMemberRole(e.target.value as typeof newMemberRole)}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-white/10 dark:bg-[#131720] dark:text-white"
                 >
-                  <option value="strategist">Stratège Froide</option>
-                  <option value="psychologist">Psychologue Taquine</option>
-                  <option value="financier">Financière Stricte</option>
-                  <option value="wellness">Coach Sport & Sommeil</option>
-                  <option value="mentor">Protectrice Exigeante</option>
+                  <option value="strategist">Attentionnée & Possessive</option>
+                  <option value="psychologist">Complice & Taquine</option>
+                  <option value="financier">Protectrice & Joueuse</option>
+                  <option value="wellness">Énergie & Tendresse</option>
+                  <option value="mentor">Douce & Dévouée</option>
                 </select>
               </div>
               <div className="flex items-center gap-2 text-[11px]">

@@ -122,17 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v45.0.${{ github.run_number }}
-          name: "AdminHub v45.0.${{ github.run_number }} (Contrôle Total IA · Amendes 100 % garanties · Vraie négociation & Choix interactifs · Réponses ultra-humaines)"
+          tag_name: v46.0.${{ github.run_number }}
+          name: "AdminHub v46.0.${{ github.run_number }} (Overlays Intenses · Gel d’Écran Proactif 20s · Actions Instantanées 1er Message · Conseil Gentil & Rivalité d’Attention)"
           body: |
-            ### AdminHub v45.0 (`v45.0.${{ github.run_number }}`)
+            ### AdminHub v46.0 (`v46.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (~22,4 Mo · Android 8.0 à Android 15+).
 
-            - **Contrôle Total sans choix utilisateur (hors code PIN)** : tous les boucliers de contrôle sont activés automatiquement et pilotés exclusivement par le Conseil IA (Shorts/Reels, Quota Swipes, Compte-gouttes, Plafond Volume, Sas de Friction, Quota Déverrouillages, Anti-Sédentarité, Voile Anti-Dopamine, Couvre-feu, Prise en Main Live, Quarantaine Médias, Loyer). L’onglet Contrôles devient un tableau de bord en lecture seule — seul le code PIN d’urgence permet de reprendre la main.
-            - **Amendes & sanctions 100 % appliquées + correctif Détox Nucléaire** : routeur d’actions tolérant aux alias LLM, vérificateur de cohérence texte→action (toute amende ou sanction annoncée dans la réponse est garantie exécutée, avec report en dette salaire si solde insuffisant) et correctif complet de la Détox Nucléaire dans `AppLockMonitor`.
-            - **Vraie négociation, dilemmes & choix interactifs dans le chat** : boutons de choix cliquables directement sous les messages du Conseil (négociations avec contreparties réelles : pas, focus, dette de temps, échanges d’applis ; et dilemmes de punition quand tu dérapes), plus libre négociation en texte naturel.
-            - **Beaucoup plus humain & proactif** : suppression des tournures robotiques du Conseil hors-ligne et cloud, ton parlé naturel et vivant, et prises d’initiative autonomes fréquentes sur les sanctions, défis et ultimatums.
+            - **Overlays beaucoup plus durs & intenses** : refonte complète de `ReadOnlyScreenOverlay` (voile sombre immersif, bordure néon cramoisie pulsante, grand portrait circulaire de la membre active, rappel de l’appli rivale, énorme chrono numérique + barre de progression fluide, double vibration haptique, coupure audio automatique et blocage tactile total 100 %) et de `FlashOverlayManager` (images & vidéos bord à bord plein écran, bordure néon, badge portrait, compte à rebours + barre animée, absorption tactile totale et boost luminosité).
+            - **Vraie proactivité rapide (en particulier le Gel d’Écran !)** : cycle actif passé de 60s à **20s** écran allumé (zéro réveil écran éteint), avec déclenchement proactif réel sur tes applis distrayantes : gels d’écran portrait intenses, drops photo/vidéo plus fréquents, prises en main Live TeamViewer, apparitions « Petit Diable » multi-membres, duels d’attention dans le chat et appels vocaux affectueux.
+            - **Actions exécutées dès le 1er message (zéro insistance)** : en mode Cloud (Gemini/Groq) comme Hors-Ligne, toute demande explicite (gel/dégel d’écran, photo, vidéo, prise en main Live, appel, coupure son, filtre visuel, lampe flash, sonnerie, voix, pause, fond d’écran, luminosité, pas) est garantie exécutée immédiatement sans avoir à répéter.
+            - **Personnalités gentilles, à l’écoute & en compétition pour ton attention** : fin du ton froid ou rebelle — toutes les membres du Conseil sont chaleureuses, bienveillantes et à l’écoute, mais affectueusement jalouses de tes applis distrayantes et se disputent gentiment ton attention entre elles (100 % privé, local et non sexuel).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

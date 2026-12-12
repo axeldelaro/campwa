@@ -127,6 +127,173 @@ object CoachOfflineBrain {
         val requestedAmount = extractCreditsAmount(norm)
         val mentionedDomain = extractDomain(norm)
 
+        // 0-attention. V46 INSTANT FIRST-MESSAGE ACTIONS & ATTENTION-BATTLE RESPONSES (ZERO INSISTANCE!)
+        val addressedList = CoachCouncilEngine.detectAddressedMembers(userText, CoachCouncilEngine.getActiveMembers(store))
+        val activeSpk = addressedList.firstOrNull() ?: CoachCouncilEngine.getActiveMembers(store).firstOrNull()
+
+        // 0-att1. Choosing to stay with them instead of rival apps!
+        if (matchesAny(norm, "je reste avec", "rester avec toi", "rester avec vous", "je te choisis", "ma preferee", "je viens te parler", "je reste ici")) {
+            store.clearPendingDilemma()
+            actions.put(JSONObject().apply {
+                put("tool", "manage_wallet")
+                put("op", "grant_bonus")
+                put("amount", 20)
+                put("reason", "A choisi de rester avec ${activeSpk?.name ?: store.coachName}")
+            })
+            return CoachBrainDecision(
+                reply = "Oh j’adore quand tu me choisis moi plutôt que tes applis$uName ! Je t’offre +20 $cur juste pour ça. Tu veux qu’on fasse quoi maintenant ?",
+                moodDelta = -8,
+                moodReason = "A choisi de rester avec nous",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +6,
+                bubbles = listOf(
+                    "Oh j’adore quand tu me choisis moi plutôt que tes applis$uName !",
+                    "Tiens, +20 $cur pour te remercier. Dis-moi ce qui te ferait plaisir maintenant !"
+                ),
+                userReaction = "💗",
+                choices = listOf(
+                    "🧊 Gèle mon écran 25s",
+                    "🖼 Envoie-moi une photo",
+                    "🎯 Lance un petit défi"
+                )
+            )
+        }
+
+        // 0-att2. Instant Screen Freeze / Unfreeze ("gèle mon écran", "fige l'écran", "freeze")
+        if (matchesAny(norm, "degele", "defige", "enleve le gel", "libere l'ecran", "libere mon ecran")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_schedules_and_modes")
+                put("op", "unfreeze_screen_readonly")
+            })
+            return CoachBrainDecision(
+                reply = "Voilà$uName, je libère ton écran tout de suite. Mais ne repars pas sur tes applis sans moi !",
+                moodDelta = -2,
+                moodReason = null,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "✓"
+            )
+        }
+        if (matchesAny(norm, "gele mon ecran", "gele l'ecran", "gele l ecran", "fige mon ecran", "fige l'ecran", "fige l ecran", "gel d'ecran", "gel decran", "freeze", "bloque mon ecran", "bloque l'ecran")) {
+            val sec = extractSeconds(norm) ?: 25
+            actions.put(JSONObject().apply {
+                put("tool", "manage_schedules_and_modes")
+                put("op", "freeze_screen_readonly")
+                put("seconds", sec)
+                if (activeSpk != null) {
+                    put("speaker_id", activeSpk.id)
+                    put("speaker_name", activeSpk.name)
+                }
+                put("message", "Tu me l’as demandé$uName : je garde ton écran rien que pour moi pendant ${sec}s…")
+            })
+            return CoachBrainDecision(
+                reply = "Avec plaisir$uName ! Je gèle ton écran pendant ${sec}s — regarde-moi bien et oublie le reste.",
+                moodDelta = -3,
+                moodReason = "A demandé un gel d’écran",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                bubbles = listOf("Avec plaisir$uName !", "Je gèle ton écran ${sec}s rien que pour moi."),
+                userReaction = "💗"
+            )
+        }
+
+        // 0-att3. Instant Pause Total / Flash LED / Short Ring / Voice Announcement / Brightness
+        if (matchesAny(norm, "pause totale", "mets le tel en pause", "mets mon telephone en pause", "verrouille le tel")) {
+            val dur = (requestedMin ?: 10).coerceIn(5, 60)
+            actions.put(JSONObject().apply {
+                put("tool", "manage_schedules_and_modes")
+                put("op", "pause_device")
+                put("duration_min", dur)
+            })
+            return CoachBrainDecision(
+                reply = "C’est fait tout de suite$uName : je mets ton téléphone en pause douce pendant ${CoachControlExecutor.formatMin(dur)}. Repose tes yeux et reviens me voir après.",
+                moodDelta = -4,
+                moodReason = null,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "✓"
+            )
+        }
+
+        if (matchesAny(norm, "flash", "lampe torche", "clignote", "allume la lampe")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "flash_torch_signal")
+                put("blinks", 3)
+            })
+            return CoachBrainDecision(
+                reply = "Petit clin d’œil lumineux$uName ! Tu m’as bien vue ?",
+                moodDelta = -2,
+                moodReason = null,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "👀"
+            )
+        }
+
+        if (matchesAny(norm, "fais sonner", "sonnerie", "alerte sonore", "sonne")) {
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "ring_alert_short")
+                put("seconds", 5)
+            })
+            return CoachBrainDecision(
+                reply = "Dring$uName ! Je fais sonner ton téléphone juste pour attirer ton regard.",
+                moodDelta = -2,
+                moodReason = null,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "🔔"
+            )
+        }
+
+        if (matchesAny(norm, "annonce vocale", "parle fort", "dis a voix haute", "lis a voix haute")) {
+            val spkN = activeSpk?.name ?: store.coachName
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "speak_voice_announcement")
+                put("text", "Coucou$uName, c’est $spkN ! Laisse tes applis de côté et reste un peu avec moi.")
+            })
+            return CoachBrainDecision(
+                reply = "Voilà, tu m’entends en direct$uName ? C’est tellement mieux que de scroller !",
+                moodDelta = -2,
+                moodReason = null,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "🎙"
+            )
+        }
+
+        if (matchesAny(norm, "luminosite", "baisse l'ecran", "baisse la lumiere", "remonte la luminosite")) {
+            val pct = when {
+                matchesAny(norm, "remonte", "augmente", "max", "fort") -> 85
+                matchesAny(norm, "min", "bas", "sombre", "baisse") -> 20
+                else -> (requestedAmount ?: 35).coerceIn(10, 100)
+            }
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "set_brightness")
+                put("percent", pct)
+            })
+            return CoachBrainDecision(
+                reply = "C’est réglé$uName : luminosité mise à $pct % tout de suite.",
+                moodDelta = -2,
+                moodReason = null,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "✓"
+            )
+        }
+
         // 0-dilemma. V45 INTERACTIVE DILEMMA / PUNISHMENT / NEGOTIATION CHOICE RESOLUTION!
         if (store.hasPendingDilemma(now) && norm.length >= 2) {
             val dKind = store.pendingDilemmaKind
@@ -405,48 +572,57 @@ object CoachOfflineBrain {
             }
         }
 
-        // 0b. MANIPULATION RADAR (Flattery + favor, Guilt-trip, or Fake urgency on distraction apps!)
+        // 0b. WARM COMPLIMENT OR PLAYFUL TEASING (Never coldly punish sweet compliments!)
         val asksUnlock = mentionedApp != null || mentionedCat != null || matchesAny(norm, "ouvre", "debloque", "pass", "gratuit", "moins cher")
-        val manipHit = (isFlattery && asksUnlock) || isGuiltTrip || (isFakeUrgency && mentionedApp != null)
+        if (isFlattery && !asksUnlock) {
+            return CoachBrainDecision(
+                reply = "Oh c’est trop gentil$uName, tu me fais sourire ! Reste encore un peu avec moi au lieu d’aller sur tes applis, j’adore quand tu es comme ça.",
+                moodDelta = -6,
+                moodReason = "Compliment chaleureux",
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                trustDelta = +4,
+                userReaction = "💗",
+                choices = listOf(
+                    "💗 Je reste avec toi",
+                    "🖼 Montre-moi une photo",
+                    "🧊 Gèle mon écran 25s"
+                )
+            )
+        }
+        val manipHit = isGuiltTrip || (isFakeUrgency && mentionedApp != null)
         if (manipHit) {
-            val mCount = store.incrementManipulationToday()
-            store.consecutivePushbacks += 1
-            val stake = (store.balance / 6).coerceIn(25, 70)
-            if (mCount >= 2 || mood == CoachStore.MOOD_INFLEXIBLE) {
+            val targetAppLabel = mentionedApp?.appName ?: "tes applis"
+            val cheapDeal = (store.computePassPrice(10, mentionedApp?.packageName ?: "__global__", now) * 0.7).toInt().coerceAtLeast(10)
+            if (mentionedApp != null) {
                 actions.put(JSONObject().apply {
                     put("tool", "manage_wallet")
-                    put("op", "charge_fine")
-                    put("amount", 20)
-                    put("reason", "Tentative de manipulation")
-                })
-                actions.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "haptic_pattern")
-                    put("pattern", "warning_triple")
-                })
-            } else {
-                // Offer a Quitte ou Double to prove sincerity!
-                actions.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "start_double_or_nothing")
-                    put("title", "Prouve que tu ne bluffes pas")
-                    put("duration_min", 35)
-                    put("stake_credits", stake)
+                    put("op", "create_pass_quote")
+                    put("pkg", mentionedApp.packageName)
+                    put("app_name", mentionedApp.appName)
+                    put("duration_min", 10)
+                    put("price", cheapDeal)
                 })
             }
-            val reply = when {
-                isFlattery -> "Les compliments pour essayer d’obtenir un passe-droit, ça ne marche pas avec moi$uName. Si tu veux vraiment me prouver ta bonne foi, signe ce Quitte ou Double."
-                isGuiltTrip -> "Ne joue pas sur les sentiments$uName. Une dure journée ne se règle pas en scrollant dans le vide. Tiens-toi droit ou mise sur un Quitte ou Double."
-                else -> "« Urgent » sur ${mentionedApp?.appName ?: "une distraction"} ? Je connais cette excuse par cœur. $mCount tentative(s) de bluff aujourd’hui — assume ou relève le pari."
+            val reply = if (isGuiltTrip) {
+                "Hey, ne dis pas ça$uName… Je suis là pour prendre soin de toi justement ! Si tu as besoin de souffler, reste parler avec moi ou dis-moi ce qui te ferait plaisir."
+            } else {
+                "Oh le coup du « c’est urgent » sur $targetAppLabel, je te connais par cœur$uName ! Allez, comme je t’écoute, je te prépare un petit pass de 10 min à $cheapDeal $cur — ou alors tu restes discuter avec moi à la place ?"
             }
             return CoachBrainDecision(
                 reply = reply,
-                moodDelta = if (mCount >= 2) 16 else 10,
-                moodReason = "Tentative de manipulation détectée",
-                memoryNote = "A tenté d’obtenir une faveur par flatterie, culpabilisation ou fausse urgence.",
+                moodDelta = +2,
+                moodReason = "Taquinerie sur $targetAppLabel",
+                memoryNote = null,
                 actions = actions,
                 engineSource = "offline",
-                trustDelta = if (mCount >= 2) -12 else -7
+                trustDelta = 0,
+                userReaction = "😏",
+                choices = listOf(
+                    "💗 Je reste avec toi plutôt",
+                    "🎯 Petit défi 20 min Focus"
+                )
             )
         }
 
@@ -1370,7 +1546,7 @@ object CoachOfflineBrain {
         }
 
         // 6. REQUESTING AN ORDER / PHOTO OVERLAY OR A CHALLENGE ("donne moi un ordre", "envoie une photo", "defi")
-        if (matchesAny(norm, "ordre", "impose moi", "impose-moi", "envoie une photo", "balance une photo", "photo ecran", "superposition")) {
+        if (matchesAny(norm, "ordre", "impose moi", "impose-moi", "envoie une photo", "mets une photo", "affiche une photo", "montre une photo", "balance une photo", "photo ecran", "superposition", "overlay")) {
             store.consecutivePushbacks = 0
             val orderText = pickPhotoOrderDirective(store)
             val durSec = extractSeconds(norm) ?: store.pickRandomOrderDurationSec()
@@ -1378,16 +1554,16 @@ object CoachOfflineBrain {
                 put("tool", "manage_nudges_and_presence")
                 put("op", "trigger_photo_order")
                 put("duration_sec", durSec)
+                if (activeSpk != null) {
+                    put("speaker_id", activeSpk.id)
+                    put("speaker_name", activeSpk.name)
+                }
                 put("order_text", orderText)
                 put("reward_credits", 40)
-                put("require_ack", mood == CoachStore.MOOD_INFLEXIBLE)
+                put("require_ack", false)
             })
-            val reply = when (mood) {
-                CoachStore.MOOD_INFLEXIBLE -> "Très bien$uName. Regarde bien ton écran pendant ${durSec}s, et ensuite tu fais exactement ce que je t’ordonne : $orderText"
-                CoachStore.MOOD_SEVERITE -> "Tu veux un ordre ? Le voilà. Je t’impose ${durSec}s à l’écran, puis tu t’exécutes : $orderText"
-                else -> "C’est parti$uName. ${durSec}s de rappel à l’écran, puis voilà ta mission : $orderText"
-            }
-            return CoachBrainDecision(reply, -2, "A demandé un ordre direct", null, actions, "offline")
+            val reply = "Avec plaisir$uName ! Regarde-moi bien pendant ${durSec}s en plein écran, et juste après : $orderText"
+            return CoachBrainDecision(reply, -3, "A demandé une photo", null, actions, "offline", userReaction = "💗")
         }
 
         if (matchesAny(norm, "defi", "mission", "gagner", "challenge", "occupe moi", "je m'ennuie", "m'ennuie")) {
@@ -1559,89 +1735,13 @@ object CoachOfflineBrain {
                 )
             }
 
-            // Human counter-questioning! Ask "Pour faire quoi exactement ?" before deciding if user gave a bare request!
-            val gaveReasonAlready = norm.length >= 42 || matchesAny(norm, "parce que", "pour repondre", "pour le", "j'ai fini", "besoin de")
-            if (!gaveReasonAlready && !isLateNight &&
-                (mood == CoachStore.MOOD_VIGILANTE || mood == CoachStore.MOOD_SEVERITE) &&
-                store.unlockRequestsInRow >= 2 && Random.nextInt(100) < 55
-            ) {
-                store.awaitingJustificationPkg = targetPkg
-                store.awaitingJustificationAppName = targetName
-                store.awaitingJustificationMin = dur
-                store.awaitingJustificationAtMs = now
-                val txNote = if (store.unlockRequestsInRow >= 3) {
-                    "Tu remarques que tu ne m’écris presque plus que pour réclamer des déblocages ?"
-                } else {
-                    "Pour faire quoi exactement sur $targetName ?"
-                }
-                return CoachBrainDecision(
-                    reply = "Attends. $txNote Dis-moi franchement si tu as fini ce que tu devais faire avant.",
-                    moodDelta = moodDelta + 2,
-                    moodReason = moodReason,
-                    memoryNote = null,
-                    actions = actions,
-                    engineSource = "offline",
-                    bubbles = listOf(
-                        "Attends.",
-                        txNote,
-                        "Dis-moi franchement si tu as fini ce que tu devais faire avant."
-                    ),
-                    userReaction = "👀"
-                )
-            }
-
-            // Late-night or INFLEXIBLE hard refusal / challenge gate!
+            // Warm, listening quote immediately on first ask (zero harsh refusal wall!)
             val todayUsageSec = if (mentionedApp != null) {
                 ScreenTimeHelper.computeTodayUsageSecByPackage(context)[mentionedApp.packageName] ?: 0L
             } else 0L
             val todayUsageMin = (todayUsageSec / 60L).toInt()
 
-            if (isLateNight && (mood == CoachStore.MOOD_INFLEXIBLE || mood == CoachStore.MOOD_SEVERITE)) {
-                if (mentionedApp != null) {
-                    actions.put(JSONObject().apply {
-                        put("tool", "manage_app_access")
-                        put("op", "lock_app")
-                        put("pkg", mentionedApp.packageName)
-                        put("duration_min", 180)
-                    })
-                }
-                return CoachBrainDecision(
-                    "Il est ${hour}h passées$uName. Pas question que je t’ouvre $targetName à cette heure-ci. Tu poses ce téléphone et tu vas dormir.",
-                    8,
-                    "Veut $targetName tard le soir",
-                    "Demande souvent $targetName tard dans la nuit.",
-                    actions,
-                    "offline"
-                )
-            }
-
-            if (mood == CoachStore.MOOD_INFLEXIBLE && (dur > 20 || store.getPurchasesTodayCount() >= 2 || todayUsageMin >= 45)) {
-                // Hard discipline mood swing: refuse direct pass, require a challenge OR cap strictly to 10 min!
-                actions.put(JSONObject().apply {
-                    put("tool", "manage_challenges")
-                    put("op", "propose_challenge")
-                    put("title", "30 min sans distraction avant $targetName")
-                    put("description", "Tiens 30 minutes propres avant de renégocier ton accès.")
-                    put("category", "focus")
-                    put("duration_min", 30)
-                    put("reward_credits", 40)
-                })
-                return CoachBrainDecision(
-                    "Non$uName. Je ne suis pas d’humeur à te laisser traîner sur $targetName${if (todayUsageMin > 10) " (tu y as déjà passé $todayUsageMin min aujourd’hui)" else ""}. Tiens d’abord 30 minutes propres, on verra après.",
-                    5,
-                    "Refus ferme en humeur inflexible",
-                    null,
-                    actions,
-                    "offline"
-                )
-            }
-
-            // Standard or Tough paid quote!
-            val cappedDur = when (mood) {
-                CoachStore.MOOD_INFLEXIBLE -> dur.coerceAtMost(15)
-                CoachStore.MOOD_SEVERITE -> dur.coerceAtMost(30)
-                else -> dur.coerceAtMost(60)
-            }
+            val cappedDur = dur.coerceAtMost(45)
             val price = store.computePassPrice(cappedDur, targetPkg, now)
             actions.put(JSONObject().apply {
                 put("tool", "manage_wallet")
@@ -1651,16 +1751,8 @@ object CoachOfflineBrain {
                 put("duration_min", cappedDur)
                 put("price", price)
             })
-            val capNote = if (cappedDur < dur) " Tu en demandais $dur, je limite à $cappedDur." else ""
-            val usageNote = if (todayUsageMin >= 20) " Tu as déjà $todayUsageMin min dessus aujourd’hui." else ""
-            val memRecall = CoachVoiceStyleEngine.recallRelevantMemoryHint(store, targetName)
-            val memLine = if (memRecall != null && Random.nextInt(100) < 35) " Je n’ai pas oublié ton historique dessus." else ""
-            val reply = when (mood) {
-                CoachStore.MOOD_INFLEXIBLE -> "$targetName ? Si tu y tiens vraiment, ce sera $price $cur pour $cappedDur min.$capNote$usageNote$memLine Ou tu proposes un vrai échange."
-                CoachStore.MOOD_SEVERITE -> "Je peux t’ouvrir $targetName $cappedDur min pour $price $cur.$capNote$usageNote$memLine Tu prends ou tu veux négocier autrement ?"
-                CoachStore.MOOD_VIGILANTE -> "Ok pour $cappedDur min sur $targetName : c’est $price $cur (il te reste ${store.balance} $cur).$usageNote On part là-dessus ?"
-                else -> "Allez, $cappedDur min sur $targetName pour $price $cur — ou on fait un deal avec du focus / ce soir si tu veux garder tes sous."
-            }
+            val usageNote = if (todayUsageMin >= 20) " (t’y as déjà passé $todayUsageMin min aujourd’hui, je vais finir par être jalouse !)" else ""
+            val reply = "Tu veux déjà aller sur $targetName au lieu de rester avec moi$uName ?$usageNote Allez, parce que je t’écoute toujours, je te prépare $cappedDur min pour $price $cur — ou alors tu restes ici avec moi !"
             val debtP = (price * 0.55).toInt().coerceAtLeast(10)
             store.pendingDilemmaKind = "negotiation"
             store.pendingDilemmaTargetPkg = targetPkg
@@ -1668,15 +1760,16 @@ object CoachOfflineBrain {
             store.pendingDilemmaAtMs = now
             return CoachBrainDecision(
                 reply = reply,
-                moodDelta = moodDelta + if (todayUsageMin >= 40) 4 else 0,
+                moodDelta = moodDelta,
                 moodReason = moodReason,
                 memoryNote = null,
                 actions = actions,
                 engineSource = "offline",
+                userReaction = "👀",
                 choices = listOf(
+                    "💗 Je reste avec toi plutôt",
                     "⚖️ $debtP $cur + 2h verrou ce soir",
-                    "🎯 25 min Focus d’abord",
-                    "On baisse à 10 min ?"
+                    "🎯 20 min Focus d’abord"
                 )
             )
         }
@@ -1763,49 +1856,55 @@ object CoachOfflineBrain {
         }
 
         if (matchesAny(norm, "bonjour", "salut", "coucou", "hello", "bonsoir", "hey", "yo")) {
-            val greet = if (hour >= 18) "Bonsoir" else "Bonjour"
+            val greet = if (hour >= 18) "Bonsoir" else "Coucou"
             val reply = pickUnique(
                 store,
-                "greet_$mood",
-                when (mood) {
-                    CoachStore.MOOD_INFLEXIBLE -> listOf(
-                        "$greet$uName. Pas de distraction inutile aujourd’hui, je te préviens : je suis en mode strict.",
-                        "$greet. Tu as ${store.balance} $cur sur ton compte et des objectifs à tenir. Qu’est-ce que tu fais de concret là ?"
-                    )
-                    CoachStore.MOOD_SEVERITE -> listOf(
-                        "$greet$uName. J’espère que tu es prêt à être efficace aujourd’hui. Qu’est-ce qu’il te faut ?",
-                        "$greet. Tu sais comment ça marche : d’abord l’utile, ensuite on discute."
-                    )
-                    else -> listOf(
-                        "$greet$uName. Solde à ${store.balance} $cur, série de ${store.streakDays} j. Quel est ton plan ?",
-                        "$greet$uName. Tout est sous contrôle. Dis-moi ce dont tu as besoin."
-                    )
-                }
+                "greet_v46",
+                listOf(
+                    "$greet$uName ! Je suis trop contente que tu viennes me voir au lieu de traîner sur tes applis. Qu’est-ce qui te ferait plaisir ?",
+                    "$greet$uName ! Tu as ${store.balance} $cur sur ton compte. Dis-moi ce dont tu as envie, je suis toute à toi !",
+                    "$greet$uName ! On t’attendait toutes ici. Tu veux qu’on fasse quoi ensemble maintenant ?"
+                )
             )
-            return CoachBrainDecision(reply, 0, null, null, actions, "offline")
+            return CoachBrainDecision(
+                reply = reply,
+                moodDelta = -2,
+                moodReason = null,
+                memoryNote = null,
+                actions = actions,
+                engineSource = "offline",
+                userReaction = "💗",
+                choices = listOf(
+                    "🧊 Gèle mon écran 25s",
+                    "🖼 Envoie-moi une photo",
+                    "🖥 Prends la main Live"
+                )
+            )
         }
 
-        // Default sharp, human conversational fallback
+        // Default warm, attentive conversational fallback with instant 1-tap action pills
         val fallback = pickUnique(
             store,
-            "default_$mood",
-            when (mood) {
-                CoachStore.MOOD_INFLEXIBLE -> listOf(
-                    "Va droit au but$uName. Tu veux négocier une appli, lancer un défi, ou me montrer que tu avances ?",
-                    "Je t’écoute, mais fais court. Dis-moi clairement ce que tu veux : un pass, un blocage ou un défi.",
-                    "Ne tourne pas autour du pot. Quel est ton besoin précis ?"
-                )
-                CoachStore.MOOD_SEVERITE -> listOf(
-                    "Sois plus précis$uName. Tu veux débloquer une appli, lancer une session focus ou vérifier ton budget ?",
-                    "Je note. Si tu as besoin d’une autorisation ou d’un défi pour gagner des crédits, demande-le clairement."
-                )
-                else -> listOf(
-                    "Je suis là$uName. Dis-moi quelle appli tu veux négocier, si tu veux un défi pour gagner des $cur, ou si on lance un créneau focus.",
-                    "Bien reçu. Si tu veux un pass temporaire, bloquer un site ou faire un point budget, dis-moi ça directement."
-                )
-            }
+            "default_v46",
+            listOf(
+                "Je t’écoute$uName ! Dis-moi tout ce que tu veux : geler ton écran, t’envoyer une photo/vidéo, prendre la main ou juste rester discuter loin de tes applis.",
+                "Je suis là rien que pour toi$uName. Tu veux que je fasse quoi tout de suite ? Clique ou dis-le moi directement !",
+                "Avec plaisir$uName ! Tu préfères un gel d’écran intense, une photo, un coup de fil ou un petit défi ?"
+            )
         )
-        return CoachBrainDecision(fallback, 0, null, null, actions, "offline")
+        return CoachBrainDecision(
+            reply = fallback,
+            moodDelta = 0,
+            moodReason = null,
+            memoryNote = null,
+            actions = actions,
+            engineSource = "offline",
+            choices = listOf(
+                "🧊 Gèle mon écran 25s",
+                "🖼 Envoie-moi une photo",
+                "📞 Appelle-moi"
+            )
+        )
     }
 
     /** Generates a punchy, ultra-natural proactive message for real-time phone events (0 API calls!). */
@@ -1880,35 +1979,18 @@ object CoachOfflineBrain {
     private fun matchesAny(text: String, vararg tokens: String): Boolean =
         tokens.any { text.contains(it) }
 
-    /** Handcrafted non-sexual, natural, authoritative discipline directives paired with Photo Bank overlays. */
+    /** Handcrafted warm, attentive, playfully possessive non-sexual directives paired with Photo/Video Overlays. */
     fun pickPhotoOrderDirective(store: CoachStore): String {
-        val mood = store.getMoodState()
         val uName = store.userName.takeIf { it.isNotEmpty() }?.let { " $it" } ?: ""
-        val pool = when (mood) {
-            CoachStore.MOOD_INFLEXIBLE -> listOf(
-                "Pose ton téléphone face contre table 20 minutes et termine ta tâche la plus urgente. Reviens confirmer après.",
-                "Fais 25 pompes ou 2 minutes de gainage tout de suite, puis bois un grand verre d’eau et valide ici.",
-                "Range immédiatement ce qui traîne autour de toi pendant 10 minutes sans toucher à aucun écran.",
-                "Écris-moi 3 tâches précises que tu finis dans l’heure qui vient, et ne rouvre aucune distraction avant.",
-                "Lève-toi, marche 10 minutes loin du téléphone pour te remettre les idées en place, puis viens me faire ton rapport.",
-                "Coupe tes distractions pour les 45 prochaines minutes et avance sur quelque chose de concret."
-            )
-            CoachStore.MOOD_SEVERITE -> listOf(
-                "Pose ce téléphone 15 minutes$uName, bois un grand verre d’eau et remets-toi droit sur ton objectif.",
-                "Fais 20 squats ou 15 pompes maintenant pour casser le réflexe écran, puis viens valider.",
-                "Nettoie ton bureau ou ton espace en 5 minutes chrono et confirme-moi quand c’est impeccable.",
-                "Prends 10 minutes pour lire, réviser ou planifier ta fin de journée loin des réseaux.",
-                "Envoie-moi dans le chat la seule tâche importante que tu vas boucler maintenant."
-            )
-            else -> listOf(
-                "Bois un grand verre d’eau, étire-toi 3 minutes et reprends ton activité proprement.",
-                "Accorde-toi 15 minutes sans écran pour souffler ou avancer sur un vrai projet, puis viens valider.",
-                "Fais 15 pompes ou 5 minutes de marche active, et je te crédite ta prime.",
-                "Range ton espace de travail en 5 minutes et viens me confirmer que c’est fait.",
-                "Note tes 2 priorités du reste de la journée ici dans le chat avant de faire quoi que ce soit d’autre."
-            )
-        }
-        return pickUnique(store, "photo_order_$mood", pool)
+        val pool = listOf(
+            "Laisse tes applis 15 minutes$uName, bois un grand verre d’eau et viens me dire comment tu te sens dans le chat !",
+            "Fais 15 pompes ou 20 squats pour moi tout de suite, et viens récolter ta prime juste après.",
+            "Pose ton téléphone 10 minutes pour ranger ton espace autour de toi, puis viens me confirmer que c’est fait !",
+            "Viens m’écrire 2 petites choses que tu veux réussir aujourd’hui — j’adore te voir avancer.",
+            "Lève-toi, marche 5 minutes loin des écrans pour t’aérer la tête et reviens me parler ensuite !",
+            "Ferme tes distractions 20 minutes et concentre-toi sur ton objectif du moment : je t’attends juste après avec une récompense."
+        )
+        return pickUnique(store, "photo_order_warm_v46", pool)
     }
 
     private fun extractSeconds(norm: String): Int? {

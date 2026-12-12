@@ -223,10 +223,10 @@ class CoachStore(context: Context) {
     }
 
     fun getMoodLabelFr(score: Int = moodScore): String = when (getMoodState(score)) {
-        MOOD_SATISFAITE -> "Calme · Satisfaite"
-        MOOD_VIGILANTE -> "Vigilante · Ferme"
-        MOOD_SEVERITE -> "Sévère · Exigeante"
-        else -> "Inflexible · Contrôle dur"
+        MOOD_SATISFAITE -> "Douce · Complices"
+        MOOD_VIGILANTE -> "Attentionnée · Jalouse des applis"
+        MOOD_SEVERITE -> "Possessive · Réclame ton attention"
+        else -> "Intense · Veut tout ton temps"
     }
 
     fun adjustMood(delta: Int, reason: String? = null): Int {
@@ -711,16 +711,16 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putInt(K_MEDIA_DROP_FREQ, value.coerceIn(1, 3)).commit() }
 
     fun getMediaDropCooldownMs(): Long = when (mediaDropFrequency) {
-        3 -> 7L * 60_000L
-        2 -> 16L * 60_000L
-        else -> 40L * 60_000L
+        3 -> 4L * 60_000L
+        2 -> 9L * 60_000L
+        else -> 20L * 60_000L
     }
 
     var floatingPresenceEnabled: Boolean
         get() = prefs.getBoolean(K_FLOAT_ENABLED, true)
         set(value) { prefs.edit().putBoolean(K_FLOAT_ENABLED, value).commit() }
 
-    /** 1 = Discrète (25m), 2 = Normale (11m), 3 = Fréquente (5m) */
+    /** 1 = Discrète (14m), 2 = Normale (6m), 3 = Fréquente (3m) */
     var floatingPresenceFreq: Int
         get() = prefs.getInt(K_FLOAT_FREQ, 2).coerceIn(1, 3)
         set(value) { prefs.edit().putInt(K_FLOAT_FREQ, value.coerceIn(1, 3)).commit() }
@@ -730,9 +730,9 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putLong(K_LAST_FLOAT_MS, value).commit() }
 
     fun getFloatingPresenceCooldownMs(): Long = when (floatingPresenceFreq) {
-        3 -> 5L * 60_000L
-        2 -> 11L * 60_000L
-        else -> 25L * 60_000L
+        3 -> 3L * 60_000L
+        2 -> 6L * 60_000L
+        else -> 14L * 60_000L
     }
 
     var blockYoutubeShorts: Boolean
@@ -1216,10 +1216,24 @@ class CoachStore(context: Context) {
     }
 
     fun getLiveTakeoverCooldownMs(): Long = when (liveTakeoverFrequency) {
-        3 -> 12 * 60_000L
-        2 -> 25 * 60_000L
-        else -> 55 * 60_000L
+        3 -> 7 * 60_000L
+        2 -> 14 * 60_000L
+        else -> 28 * 60_000L
     }
+
+    /* ==================== V46 PROACTIVE ATTENTION BATTLE & WARM MIGRATION ==================== */
+
+    var lastProactiveFreezeAtMs: Long
+        get() = prefs.getLong(K_V46_LAST_FREEZE_MS, 0L)
+        set(value) { prefs.edit().putLong(K_V46_LAST_FREEZE_MS, value).commit() }
+
+    var lastAttentionBattleAtMs: Long
+        get() = prefs.getLong(K_V46_LAST_BATTLE_MS, 0L)
+        set(value) { prefs.edit().putLong(K_V46_LAST_BATTLE_MS, value).commit() }
+
+    var warmPersonasMigratedV46: Boolean
+        get() = prefs.getBoolean(K_V46_WARM_MIGRATED, false)
+        set(value) { prefs.edit().putBoolean(K_V46_WARM_MIGRATED, value).commit() }
 
     /* ==================== V45 TOTAL AUTONOMOUS CONTROL & INTERACTIVE DILEMMAS ==================== */
 
@@ -2046,6 +2060,9 @@ class CoachStore(context: Context) {
         private const val K_DILEMMA_FINE = "v45_dilemma_fine"
         private const val K_DILEMMA_AT = "v45_dilemma_at"
         private const val K_LAST_PROACTIVE_SANC = "v45_last_proactive_sanc"
+        private const val K_V46_LAST_FREEZE_MS = "v46_last_proactive_freeze_ms"
+        private const val K_V46_LAST_BATTLE_MS = "v46_last_attention_battle_ms"
+        private const val K_V46_WARM_MIGRATED = "v46_warm_personas_migrated"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

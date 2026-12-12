@@ -52,13 +52,16 @@ object CoachFloatingPresenceOverlay {
     fun show(
         context: Context,
         message: String,
-        durationMs: Long = 9_000L
+        durationMs: Long = 9_000L,
+        speakerId: String? = null,
+        speakerName: String? = null
     ): Boolean {
         val appCtx = context.applicationContext
         if (!canShow(appCtx)) return false
         val store = CoachStore(appCtx)
         val cleanText = message.trim().take(120)
         if (cleanText.isEmpty()) return false
+        val activeName = speakerName?.trim().orEmpty().ifEmpty { store.coachName }
 
         mainHandler.post {
             try {
@@ -69,31 +72,30 @@ object CoachFloatingPresenceOverlay {
                 val uiCtx = if (useA11y) a11yCtx!! else appCtx
                 val wm = if (useA11y) a11yWm!! else appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 val density = uiCtx.resources.displayMetrics.density
-                fun dp(v: Int): Int = (v * density).toInt()
+                val dp: (Int) -> Int = { v -> (v * density).toInt() }
 
-                val moodColor = when (store.getMoodState()) {
-                    CoachStore.MOOD_INFLEXIBLE -> Color.parseColor("#E11D48")
-                    CoachStore.MOOD_SEVERITE -> Color.parseColor("#F59E0B")
-                    CoachStore.MOOD_VIGILANTE -> Color.parseColor("#3B82F6")
-                    else -> Color.parseColor("#10B981")
-                }
+                val moodColor = Color.parseColor("#F43F5E")
 
                 val root = LinearLayout(uiCtx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(8), dp(8), dp(12), dp(8))
                     background = GradientDrawable().apply {
-                        setColor(Color.argb(238, 15, 20, 32))
+                        setColor(Color.argb(244, 15, 18, 30))
                         cornerRadius = dp(28).toFloat()
                         setStroke(dp(2), moodColor)
                     }
-                    elevation = dp(10).toFloat()
+                    elevation = dp(12).toFloat()
                     alpha = 0f
                 }
 
-                // Circular portrait avatar (or crisp initial badge)
-                val avatarSize = dp(44)
-                val avatarBytes = store.getAvatarBytes()
+                // Circular portrait avatar of the speaking Council member!
+                val avatarSize = dp(46)
+                val avatarBytes = if (!speakerId.isNullOrBlank() && speakerId != "lead") {
+                    store.getCouncilAvatarBytes(speakerId) ?: store.getAvatarBytes()
+                } else {
+                    store.getAvatarBytes()
+                }
                 val circBmp = avatarBytes?.let { buildCircularAvatar(it, avatarSize) }
                 if (circBmp != null) {
                     activeBmp = circBmp
@@ -104,7 +106,7 @@ object CoachFloatingPresenceOverlay {
                     root.addView(iv, LinearLayout.LayoutParams(avatarSize, avatarSize))
                 } else {
                     val badge = TextView(uiCtx).apply {
-                        text = store.coachName.take(1).uppercase()
+                        text = activeName.take(1).uppercase()
                         setTextColor(Color.WHITE)
                         textSize = 16f
                         setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -123,9 +125,9 @@ object CoachFloatingPresenceOverlay {
                     setPadding(dp(10), 0, dp(8), 0)
                 }
                 val titleTv = TextView(uiCtx).apply {
-                    text = "${store.coachName} · ${store.getMoodLabelFr()}"
-                    setTextColor(moodColor)
-                    textSize = 11f
+                    text = "💗 $activeName · Viens me voir"
+                    setTextColor(Color.parseColor("#FDA4AF"))
+                    textSize = 11.5f
                     setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 }
                 val bodyTv = TextView(uiCtx).apply {

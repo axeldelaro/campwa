@@ -70,6 +70,13 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
 
   const activeShieldRows = [
     {
+      icon: Timer,
+      color: 'text-rose-500',
+      title: 'Gel d’Écran Intense Proactif & Overlays',
+      detail: 'Cycle actif toutes les 20s · Portrait plein écran, bordure néon, coupure audio & duel d’attention',
+      active: true,
+    },
+    {
       icon: Monitor,
       color: 'text-rose-500',
       title: 'Prise en Main Live (TeamViewer IA)',

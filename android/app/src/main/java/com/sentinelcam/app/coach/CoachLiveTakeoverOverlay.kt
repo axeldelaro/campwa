@@ -111,11 +111,11 @@ object CoachLiveTakeoverOverlay {
                 curX = dm.widthPixels * 0.5f
                 curY = dm.heightPixels * 0.45f
 
-                // Root FrameLayout: glowing perimeter border + touch freeze
+                // Root FrameLayout: intense glowing crimson perimeter border + touch freeze
                 val root = FrameLayout(uiCtx).apply {
                     background = GradientDrawable().apply {
-                        setColor(Color.argb(14, 15, 23, 42))
-                        setStroke(dp(3), Color.argb(215, 225, 29, 72))
+                        setColor(Color.argb(46, 12, 10, 22))
+                        setStroke(dp(5), Color.argb(245, 244, 63, 94))
                     }
                     isClickable = true
                     isFocusable = false
