@@ -1158,6 +1158,29 @@ class SentinelAccessibilityService : AccessibilityService() {
         fun onContentChanged() {}
     }
 
+    data class LiveUiElement(
+        val idx: Int,
+        val label: String,
+        val centerXNorm: Int,
+        val centerYNorm: Int,
+        val centerXPx: Float,
+        val centerYPx: Float,
+        val clickable: Boolean,
+        val editable: Boolean,
+        val scrollable: Boolean
+    )
+
+    data class LiveUiSnapshot(
+        val packageName: String,
+        val appName: String,
+        val screenWidthPx: Int,
+        val screenHeightPx: Int,
+        val redListReason: String?,
+        val hasPasswordField: Boolean,
+        val elements: List<LiveUiElement>,
+        val readableLines: List<String>
+    )
+
     companion object {
         @Volatile
         private var activeInstance: SentinelAccessibilityService? = null
@@ -1443,9 +1466,273 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
         }
 
+        /**
+         * Safely reads the active window UI tree for Live Screen Takeover (v44):
+         * - Hard-enforces Red-List packages & password nodes (immediately flags if sensitive!).
+         * - Excludes any node whose label/desc/id matches a sending, payment, or destructive button.
+         */
+        fun extractStructuredUiSnapshot(): LiveUiSnapshot? {
+            val svc = activeInstance ?: return null
+            val dm = svc.resources.displayMetrics
+            val sw = dm.widthPixels.coerceAtLeast(360)
+            val sh = dm.heightPixels.coerceAtLeast(640)
+            val root = try { svc.rootInActiveWindow } catch (_: Throwable) { null } ?: return null
+            return try {
+                val pkg = root.packageName?.toString()?.trim().orEmpty().ifEmpty { lastWindowPackage.orEmpty() }
+                val appName = if (pkg.isNotEmpty()) ScreenTimeHelper.resolveAppName(svc.packageManager, pkg) else "Écran"
+                val redReason = com.sentinelcam.app.coach.CoachLiveTakeoverRedList.getRedListReason(pkg)
+                if (redReason != null) {
+                    return LiveUiSnapshot(pkg, appName, sw, sh, redReason, false, emptyList(), emptyList())
+                }
+
+                var hasPassword = false
+                val elements = ArrayList<LiveUiElement>()
+                val lines = LinkedHashSet<String>()
+                val queue = ArrayDeque<AccessibilityNodeInfo>()
+                queue.add(root)
+                var visited = 0
+                val rect = android.graphics.Rect()
+
+                while (queue.isNotEmpty() && visited < 110) {
+                    val node = queue.removeFirst()
+                    visited++
+                    try {
+                        if (node.isPassword) {
+                            hasPassword = true
+                            break
+                        }
+                        val txt = node.text?.toString()?.trim().orEmpty()
+                        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                        val vid = node.viewIdResourceName?.toString().orEmpty()
+                        val label = when {
+                            txt.isNotEmpty() -> txt
+                            desc.isNotEmpty() -> desc
+                            else -> ""
+                        }
+                        if (label.length in 2..120) {
+                            lines.add(label)
+                        }
+
+                        val forbidden = com.sentinelcam.app.coach.CoachLiveTakeoverRedList.isForbiddenButtonLabel(txt, desc, vid)
+                        if (!forbidden && (node.isClickable || node.isEditable || node.isScrollable) && elements.size < 28) {
+                            node.getBoundsInScreen(rect)
+                            if (rect.width() >= 24 && rect.height() >= 24 && rect.centerY() in (sh / 14)..(sh * 13 / 14)) {
+                                val cx = rect.centerX().toFloat().coerceIn(20f, sw - 20f)
+                                val cy = rect.centerY().toFloat().coerceIn(80f, sh - 80f)
+                                val safeLbl = label.take(48).ifEmpty {
+                                    when {
+                                        node.isEditable -> "[Champ texte]"
+                                        node.isScrollable -> "[Liste scrollable]"
+                                        else -> "[Bouton]"
+                                    }
+                                }
+                                elements.add(
+                                    LiveUiElement(
+                                        idx = elements.size,
+                                        label = safeLbl,
+                                        centerXNorm = ((cx / sw) * 1000f).toInt().coerceIn(0, 1000),
+                                        centerYNorm = ((cy / sh) * 1000f).toInt().coerceIn(0, 1000),
+                                        centerXPx = cx,
+                                        centerYPx = cy,
+                                        clickable = node.isClickable,
+                                        editable = node.isEditable,
+                                        scrollable = node.isScrollable
+                                    )
+                                )
+                            }
+                        }
+
+                        val childCount = node.childCount.coerceAtMost(24)
+                        for (i in 0 until childCount) {
+                            val ch = node.getChild(i)
+                            if (ch != null) queue.add(ch)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                LiveUiSnapshot(
+                    packageName = pkg,
+                    appName = appName,
+                    screenWidthPx = sw,
+                    screenHeightPx = sh,
+                    redListReason = null,
+                    hasPasswordField = hasPassword,
+                    elements = if (hasPassword) emptyList() else elements,
+                    readableLines = if (hasPassword) emptyList() else lines.take(20)
+                )
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        /** Executes a safe synthetic tap gesture at (xPx, yPx), blocked on Red-List packages. */
+        fun dispatchSafeTap(xPx: Float, yPx: Float): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+            val svc = activeInstance ?: return false
+            val curPkg = lastWindowPackage.orEmpty()
+            if (com.sentinelcam.app.coach.CoachLiveTakeoverRedList.isRedListedPackage(curPkg)) return false
+
+            val dm = svc.resources.displayMetrics
+            val safeX = xPx.coerceIn(24f, (dm.widthPixels - 24).coerceAtLeast(30).toFloat())
+            val safeY = yPx.coerceIn(90f, (dm.heightPixels - 90).coerceAtLeast(100).toFloat())
+
+            val path = android.graphics.Path().apply { moveTo(safeX, safeY) }
+            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 65L)
+            val gesture = android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build()
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var ok = false
+            svc.mainHandler.post {
+                try {
+                    val dispatched = svc.dispatchGesture(
+                        gesture,
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                                ok = true
+                                latch.countDown()
+                            }
+                            override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                                ok = false
+                                latch.countDown()
+                            }
+                        },
+                        null
+                    )
+                    if (!dispatched) latch.countDown()
+                } catch (_: Throwable) {
+                    latch.countDown()
+                }
+            }
+            try { latch.await(1_200L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
+            return ok
+        }
+
+        /** Executes a safe synthetic swipe/scroll gesture, blocked on Red-List packages. */
+        fun dispatchSafeSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 380L): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+            val svc = activeInstance ?: return false
+            val curPkg = lastWindowPackage.orEmpty()
+            if (com.sentinelcam.app.coach.CoachLiveTakeoverRedList.isRedListedPackage(curPkg)) return false
+
+            val dm = svc.resources.displayMetrics
+            val maxW = (dm.widthPixels - 24).coerceAtLeast(40).toFloat()
+            val maxH = (dm.heightPixels - 90).coerceAtLeast(120).toFloat()
+            val sx1 = x1.coerceIn(24f, maxW)
+            val sy1 = y1.coerceIn(90f, maxH)
+            val sx2 = x2.coerceIn(24f, maxW)
+            val sy2 = y2.coerceIn(90f, maxH)
+
+            val path = android.graphics.Path().apply {
+                moveTo(sx1, sy1)
+                lineTo(sx2, sy2)
+            }
+            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(
+                path,
+                0L,
+                durationMs.coerceIn(180L, 700L)
+            )
+            val gesture = android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build()
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var ok = false
+            svc.mainHandler.post {
+                try {
+                    val dispatched = svc.dispatchGesture(
+                        gesture,
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                                ok = true
+                                latch.countDown()
+                            }
+                            override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                                ok = false
+                                latch.countDown()
+                            }
+                        },
+                        null
+                    )
+                    if (!dispatched) latch.countDown()
+                } catch (_: Throwable) {
+                    latch.countDown()
+                }
+            }
+            try { latch.await(1_600L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
+            return ok
+        }
+
+        /**
+         * Types text progressively into an editable field ONLY inside explicitly safe Notes / To-Do apps!
+         * Physically refuses to type inside messaging, email, banking, password, or browser login fields.
+         */
+        fun performSafeTypeIntoEditableField(text: String, shouldContinue: () -> Boolean): Boolean {
+            val svc = activeInstance ?: return false
+            val root = try { svc.rootInActiveWindow } catch (_: Throwable) { null } ?: return false
+            val pkg = root.packageName?.toString()?.trim().orEmpty()
+            if (!com.sentinelcam.app.coach.CoachLiveTakeoverRedList.isSafeWritingPackage(pkg)) return false
+
+            // Find a non-password editable node
+            var target: AccessibilityNodeInfo? = null
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 80) {
+                val n = queue.removeFirst()
+                visited++
+                try {
+                    if (n.isPassword) return false
+                    if (n.isEditable && target == null) {
+                        target = n
+                    }
+                    for (i in 0 until n.childCount.coerceAtMost(20)) {
+                        n.getChild(i)?.let { queue.add(it) }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            val editNode = target ?: return false
+            try {
+                editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                editNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } catch (_: Throwable) {
+            }
+
+            val existing = editNode.text?.toString().orEmpty()
+            val prefix = if (existing.isNotBlank() && !existing.endsWith("\n")) "$existing\n\n" else existing
+            val clean = text.trim().take(360)
+            // Progressive chunk typing (looks live & natural inside the Notes app!)
+            var i = 0
+            val chunkSize = 3
+            while (i < clean.length && shouldContinue()) {
+                val nextEnd = (i + chunkSize).coerceAtMost(clean.length)
+                val args = android.os.Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        prefix + clean.substring(0, nextEnd)
+                    )
+                }
+                val setOk = try {
+                    editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!setOk) return false
+                i = nextEnd
+                try { Thread.sleep(75L) } catch (_: Throwable) { break }
+            }
+            return true
+        }
+
+        fun performSafeGlobalAction(action: Int): Boolean {
+            val svc = activeInstance ?: return false
+            return try {
+                svc.performGlobalAction(action)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         fun disableServiceOnUnpair() {
             ReadOnlyScreenOverlay.hide()
             AccessibilityPinShieldOverlay.hide()
+            com.sentinelcam.app.coach.CoachLiveTakeoverOverlay.hide()
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     activeInstance?.disableSelf()

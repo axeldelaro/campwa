@@ -243,6 +243,21 @@ export interface SentinelNativePluginContract {
     clearPickupCooldownNow?: boolean;
   }): Promise<CoachState>;
   killCoachMediaNow(): Promise<CoachState>;
+  updateCoachLiveTakeoverSettings(options: {
+    liveTakeoverEnabled?: boolean;
+    liveTakeoverProactive?: boolean;
+    liveTakeoverFrequency?: number;
+    liveTakeoverVisionEnabled?: boolean;
+    liveTakeoverAllowTyping?: boolean;
+    liveTakeoverVoiceEnabled?: boolean;
+  }): Promise<CoachState>;
+  triggerCoachLiveTakeoverNow(options?: {
+    mode?: 'audit_screen' | 'inspect_and_close' | 'write_note' | 'free_pilot';
+    goal?: string;
+    noteText?: string;
+    delaySec?: number;
+  }): Promise<CoachState>;
+  abortCoachLiveTakeoverNow(): Promise<CoachState>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void

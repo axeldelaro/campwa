@@ -71,6 +71,7 @@ object CoachEventEngine {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     CoachTelemetryAnalyzer.notifyScreenOff()
+                    CoachLiveTakeoverAgent.abortNow("screen_off")
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     scope.launch {
@@ -201,6 +202,7 @@ object CoachEventEngine {
         CoachNightMotionGuard.stop()
         CoachScreenTintOverlay.hide()
         CoachFloatingPresenceOverlay.dismissNow()
+        CoachLiveTakeoverAgent.abortNow("coach_stopped")
         CoachFrictionGateActivity.clearAllGrace()
         CoachScrollQuotaEngine.resetAllSessions()
         mainHandler.removeCallbacks(heartbeatRunnable)
@@ -1115,6 +1117,51 @@ object CoachEventEngine {
             }
         }
 
+        // 4c-v44. FULLY PROACTIVE LIVE SCREEN TAKEOVER ("TeamViewer IA" + Gemini Vision!)
+        if (store.liveTakeoverEnabled && store.liveTakeoverProactive &&
+            !CoachLiveTakeoverAgent.isRunning && !isOwnAppFg &&
+            !fgPkgEarly.isNullOrEmpty() && !CoachLiveTakeoverRedList.isRedListedPackage(fgPkgEarly) &&
+            hour in 8..23 && (now - store.lastLiveTakeoverAtMs) >= store.getLiveTakeoverCooldownMs()
+        ) {
+            val isOnDistraction = store.isDistractionPackage(fgPkgEarly)
+            val minSessionTrigger = when (store.liveTakeoverFrequency) {
+                3 -> 5
+                2 -> 9
+                else -> 14
+            }
+            val caughtRedHanded = isOnDistraction && (
+                telemetry.currentSessionMinutes >= minSessionTrigger ||
+                    hour >= 22 ||
+                    telemetry.deltaVsAvgPct >= 20
+                )
+            val surpriseChance = when (store.liveTakeoverFrequency) {
+                3 -> 32
+                2 -> 18
+                else -> 8
+            }
+            if (caughtRedHanded) {
+                CoachLiveTakeoverAgent.startSession(
+                    context = context,
+                    mode = CoachLiveTakeoverAgent.MODE_INSPECT_AND_CLOSE,
+                    goal = "L'utilisateur est sur ${telemetry.currentFgName} depuis ${telemetry.currentSessionMinutes} min. Regarde ce qu'il fait, commente précisément, puis ferme l'appli et laisse une consigne ferme.",
+                    maxSteps = 4,
+                    maxDurationSec = 32
+                )
+            } else if (Random.nextInt(100) < surpriseChance) {
+                val chosenMode = if (Random.nextInt(100) < 35) {
+                    CoachLiveTakeoverAgent.MODE_WRITE_NOTE
+                } else {
+                    CoachLiveTakeoverAgent.MODE_AUDIT_SCREEN
+                }
+                CoachLiveTakeoverAgent.startSession(
+                    context = context,
+                    mode = chosenMode,
+                    maxSteps = 3,
+                    maxDurationSec = 26
+                )
+            }
+        }
+
         // 4c-sexies. V41 Optional Live Procrastination Micro-Tax (-5 cr / 5 min over daily global cap on distraction!)
         if (store.procrastinationTaxEnabled && prefs.globalDailyLimitMinutes > 0 &&
             telemetry.todayTotalMinutes > prefs.globalDailyLimitMinutes &&
@@ -1807,6 +1854,18 @@ object CoachEventEngine {
             put("pickupCooldownMin", store.pickupCooldownMin)
             put("pickupsThisHour", store.getPickupsThisHour(now))
             put("pickupCooldownUntilMs", store.pickupCooldownUntilMs.takeIf { it > now } ?: 0L)
+
+            // V44 Live Screen Takeover ("TeamViewer IA")
+            put("liveTakeoverEnabled", store.liveTakeoverEnabled)
+            put("liveTakeoverProactive", store.liveTakeoverProactive)
+            put("liveTakeoverFrequency", store.liveTakeoverFrequency)
+            put("liveTakeoverVisionEnabled", store.liveTakeoverVisionEnabled)
+            put("liveTakeoverAllowTyping", store.liveTakeoverAllowTyping)
+            put("liveTakeoverVoiceEnabled", store.liveTakeoverVoiceEnabled)
+            put("liveTakeoverRunning", CoachLiveTakeoverAgent.isRunning)
+            put("liveTakeoverCountToday", store.getLiveTakeoverCountToday())
+            put("lastLiveTakeoverSummary", store.lastLiveTakeoverSummary)
+            put("canCaptureScreenLive", com.sentinelcam.app.control.SentinelAccessibilityService.canCaptureAutonomously())
 
             put("managedPackages", JSONArray(store.getManagedDistractionPackages().toList()))
             put("blockedCategories", JSONArray(prefs.getBlockedAppCategories().toList()))

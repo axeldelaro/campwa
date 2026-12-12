@@ -122,19 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v43.0.${{ github.run_number }}
-          name: "AdminHub v43.0.${{ github.run_number }} (Anti-Sédentarité · Quota Swipes universel · Compte-gouttes · Plafond Volume & Kill Media · Sas de Friction · Quota Déverrouillages)"
+          tag_name: v44.0.${{ github.run_number }}
+          name: "AdminHub v44.0.${{ github.run_number }} (Prise en Main Live TeamViewer IA · Curseur animé · Vision écran Gemini · Frappe en direct · Liste rouge blindée)"
           body: |
-            ### AdminHub v43.0 (`v43.0.${{ github.run_number }}`)
+            ### AdminHub v44.0 (`v44.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (~22,3 Mo · Android 8.0 à Android 15+).
+            Téléchargez et installez **`SentinelCam.apk`** (~22,4 Mo · Android 8.0 à Android 15+).
 
-            - **#3 Anti-Sédentarité (« Bouge pour débloquer »)** : après X min d’écran actif sans bouger (< 30 pas), verrouille les distractions jusqu’à ce que tu fasses 100 à 200 pas réels mesurés par le podomètre matériel (déblocage auto + récompense XP/crédits).
-            - **#7 Quota de Swipes / Scrolls universel (en plus du bloqueur Reels/Shorts)** : compte les scrolls sur tous les flux sociaux (Insta, TikTok, X, Reddit, YouTube, Facebook, Threads, Snapchat…), alerte flottante à 3 swipes de la fin puis pause automatique.
-            - **#12 Mode Compte-gouttes (Drip-Feed)** : distribue tes distractions par tranches courtes (ex. 5 min max toutes les 2 h) avec fermeture précise à la seconde.
-            - **#14 Plafond de volume / Mute forcé persistant & #15 Coupure nette de lecture (Kill Media)** : bride ou coupe le son média en temps réel (impossible de remonter le volume tant que le plafond est actif) + bouton & action IA de mise en pause immédiate de Spotify/YouTube/podcasts (déclenchée aussi automatiquement sur appel simulé ou ordre urgent).
-            - **#17 Sas de Friction (10–30 s)** : écran de respiration + justification obligatoire au Conseil avant d’ouvrir une distraction, avec bouton immédiat *« Finalement je ferme (+15 XP) »* pour briser les ouvertures réflexes.
-            - **#18 Quota de Déverrouillages (Pickups) avec Cooldown auto** : compte tes ouvertures par heure glissante et par jour, et impose un cooldown automatique en cas de déverrouillages compulsifs.
+            - **Prise en Main Live (« TeamViewer IA ») 100 % proactive** : une membre du Conseil IA peut prendre la main sur ton écran en direct pendant 15 à 45 s (gel tactile + halo visuel + **curseur animé** qui se déplace, scrolle et clique sous tes yeux).
+            - **Vision Écran Gemini + Lecture UI temps réel** : comprend visuellement ce que tu regardes (Android 11+ `takeScreenshot` natif + clé Gemini Vision gratuite, ou lecture intelligente de l’arbre UI 100 % hors-ligne), commente en direct, ferme tes distractions et mémorise ce qu’elle a vu.
+            - **Frappe en direct (« effet fantôme »)** : tape lettre par lettre ses ordres, recadrages ou plans d’action soit directement dans ton appli de Notes sûre (Google Keep, Samsung Notes, Notion, Obsidian…), soit dans une feuille flottante superposée à l’écran.
+            - **Liste rouge matérielle en Kotlin + bouton « ✕ Reprendre » instantané** : interdiction absolue de capturer, cliquer ou écrire dans les banques, paiements, mots de passe, SMS, WhatsApp, mails, Play Store ou Paramètres Android, avec reprise de contrôle immédiate en 1 tap à tout moment.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

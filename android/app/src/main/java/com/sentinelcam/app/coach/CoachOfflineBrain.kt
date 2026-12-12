@@ -698,6 +698,34 @@ object CoachOfflineBrain {
             return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline")
         }
 
+        // 0c-quinquies. V44 LIVE SCREEN TAKEOVER ("TeamViewer IA")
+        if (matchesAny(norm, "prends la main", "prend la main", "regarde mon ecran", "controle mon ecran", "teamviewer", "ecris sur mon ecran", "ecris moi une note", "prise en main")) {
+            val isWrite = matchesAny(norm, "ecris", "note", "consigne")
+            val disable = matchesAny(norm, "desactive", "coupe", "arrete la prise en main")
+            if (disable) {
+                actions.put(JSONObject().apply {
+                    put("tool", "manage_device_discipline")
+                    put("op", "configure_live_takeover")
+                    put("enabled", false)
+                })
+                return CoachBrainDecision("Prise en main en direct désactivée$uName.", moodDelta, moodReason, null, actions, "offline")
+            }
+            actions.put(JSONObject().apply {
+                put("tool", "manage_device_discipline")
+                put("op", "start_live_takeover")
+                put("mode", if (isWrite) CoachLiveTakeoverAgent.MODE_WRITE_NOTE else CoachLiveTakeoverAgent.MODE_FREE_PILOT)
+                if (isWrite) {
+                    put("note_text", "Consignes en direct :\n1. Coupe toutes les distractions inutiles.\n2. Avance 30 min sur ta priorité n°1.\n3. Fais-moi un retour propre ensuite.")
+                }
+            })
+            val txt = if (isWrite) {
+                "Ne touche plus à ton écran$uName, je prends la main pour t’écrire tes consignes en direct."
+            } else {
+                "Très bien$uName, lâche ton téléphone 2 secondes : je prends la main sur ton écran maintenant."
+            }
+            return CoachBrainDecision(txt, moodDelta, moodReason, null, actions, "offline", userReaction = "👀")
+        }
+
         if (matchesAny(norm, "mode examen", "liste blanche", "exam mode")) {
             val dur = (requestedMin ?: 60).coerceIn(20, 180)
             actions.put(JSONObject().apply {

@@ -1169,6 +1169,58 @@ class CoachStore(context: Context) {
         return count
     }
 
+    /* ==================== V44 LIVE SCREEN TAKEOVER ("TEAMVIEWER IA") ==================== */
+
+    var liveTakeoverEnabled: Boolean
+        get() = prefs.getBoolean(K_TAKEOVER_ENABLED, true)
+        set(value) { prefs.edit().putBoolean(K_TAKEOVER_ENABLED, value).commit() }
+
+    var liveTakeoverProactive: Boolean
+        get() = prefs.getBoolean(K_TAKEOVER_PROACTIVE, true)
+        set(value) { prefs.edit().putBoolean(K_TAKEOVER_PROACTIVE, value).commit() }
+
+    /** 1 = Discret (~55 min), 2 = Actif (~25 min), 3 = Intense (~12 min) */
+    var liveTakeoverFrequency: Int
+        get() = prefs.getInt(K_TAKEOVER_FREQ, 2).coerceIn(1, 3)
+        set(value) { prefs.edit().putInt(K_TAKEOVER_FREQ, value.coerceIn(1, 3)).commit() }
+
+    var liveTakeoverVisionEnabled: Boolean
+        get() = prefs.getBoolean(K_TAKEOVER_VISION, true)
+        set(value) { prefs.edit().putBoolean(K_TAKEOVER_VISION, value).commit() }
+
+    var liveTakeoverAllowTyping: Boolean
+        get() = prefs.getBoolean(K_TAKEOVER_TYPING, true)
+        set(value) { prefs.edit().putBoolean(K_TAKEOVER_TYPING, value).commit() }
+
+    var liveTakeoverVoiceEnabled: Boolean
+        get() = prefs.getBoolean(K_TAKEOVER_VOICE, false)
+        set(value) { prefs.edit().putBoolean(K_TAKEOVER_VOICE, value).commit() }
+
+    var lastLiveTakeoverAtMs: Long
+        get() = prefs.getLong(K_LAST_TAKEOVER_MS, 0L)
+        set(value) { prefs.edit().putLong(K_LAST_TAKEOVER_MS, value).commit() }
+
+    var lastLiveTakeoverSummary: String
+        get() = prefs.getString(K_LAST_TAKEOVER_SUM, "") ?: ""
+        set(value) { prefs.edit().putString(K_LAST_TAKEOVER_SUM, value.take(220)).commit() }
+
+    fun getLiveTakeoverCountToday(): Int {
+        if (prefs.getString(K_TAKEOVER_DAY, "") != todayDateKey()) return 0
+        return prefs.getInt(K_TAKEOVER_CNT, 0).coerceAtLeast(0)
+    }
+
+    fun incrementLiveTakeoverCountToday(): Int {
+        val next = getLiveTakeoverCountToday() + 1
+        prefs.edit().putString(K_TAKEOVER_DAY, todayDateKey()).putInt(K_TAKEOVER_CNT, next).commit()
+        return next
+    }
+
+    fun getLiveTakeoverCooldownMs(): Long = when (liveTakeoverFrequency) {
+        3 -> 12 * 60_000L
+        2 -> 25 * 60_000L
+        else -> 55 * 60_000L
+    }
+
     private fun councilAvatarFile(memberId: String): java.io.File {
         val safe = memberId.replace(Regex("[^a-zA-Z0-9_-]"), "")
         val dir = java.io.File(appContext.filesDir, "council_avatars")
@@ -1877,6 +1929,16 @@ class CoachStore(context: Context) {
         private const val K_PICKUP_COOL_MIN = "v43_pickup_cool_min"
         private const val K_PICKUP_COOL_UNTIL = "v43_pickup_cool_until"
         private const val K_PICKUP_HR_TS = "v43_pickup_hr_ts"
+        private const val K_TAKEOVER_ENABLED = "v44_takeover_enabled"
+        private const val K_TAKEOVER_PROACTIVE = "v44_takeover_proactive"
+        private const val K_TAKEOVER_FREQ = "v44_takeover_freq"
+        private const val K_TAKEOVER_VISION = "v44_takeover_vision"
+        private const val K_TAKEOVER_TYPING = "v44_takeover_typing"
+        private const val K_TAKEOVER_VOICE = "v44_takeover_voice"
+        private const val K_LAST_TAKEOVER_MS = "v44_last_takeover_ms"
+        private const val K_LAST_TAKEOVER_SUM = "v44_last_takeover_sum"
+        private const val K_TAKEOVER_DAY = "v44_takeover_day"
+        private const val K_TAKEOVER_CNT = "v44_takeover_cnt"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

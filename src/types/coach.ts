@@ -366,6 +366,18 @@ export interface CoachState {
   pickupsThisHour?: number;
   pickupCooldownUntilMs?: number;
 
+  // V44 Live Screen Takeover ("TeamViewer IA")
+  liveTakeoverEnabled?: boolean;
+  liveTakeoverProactive?: boolean;
+  liveTakeoverFrequency?: number;
+  liveTakeoverVisionEnabled?: boolean;
+  liveTakeoverAllowTyping?: boolean;
+  liveTakeoverVoiceEnabled?: boolean;
+  liveTakeoverRunning?: boolean;
+  liveTakeoverCountToday?: number;
+  lastLiveTakeoverSummary?: string;
+  canCaptureScreenLive?: boolean;
+
   managedPackages: string[];
   blockedCategories: string[];
   dnsCategories: string[];

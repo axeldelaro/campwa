@@ -1575,6 +1575,44 @@ object CoachControlExecutor {
                 ExecutedCoachAction("manage_device_discipline", op, true, badge, "Quota déverrouillages configuré.")
             }
 
+            "start_live_takeover" -> {
+                val mode = args.optString("mode", CoachLiveTakeoverAgent.MODE_FREE_PILOT).trim().lowercase(Locale.US)
+                    .let {
+                        if (it in setOf(
+                                CoachLiveTakeoverAgent.MODE_AUDIT_SCREEN,
+                                CoachLiveTakeoverAgent.MODE_INSPECT_AND_CLOSE,
+                                CoachLiveTakeoverAgent.MODE_WRITE_NOTE,
+                                CoachLiveTakeoverAgent.MODE_FREE_PILOT
+                            )
+                        ) it else CoachLiveTakeoverAgent.MODE_FREE_PILOT
+                    }
+                val goal = args.optString("goal", "").trim().take(240)
+                val noteText = args.optString("note_text", "").trim().take(420)
+                val durSec = args.optInt("duration_sec", 30).coerceIn(15, 45)
+                val spkId = args.optString("speaker_id", "").trim().takeIf { it.isNotEmpty() }
+                val (ok, msg) = CoachLiveTakeoverAgent.startSession(
+                    context = context,
+                    mode = mode,
+                    goal = goal,
+                    initialNoteText = noteText,
+                    speakerId = spkId,
+                    maxSteps = 4,
+                    maxDurationSec = durSec,
+                    delayStartMs = 1_500L
+                )
+                ExecutedCoachAction("manage_device_discipline", op, ok, if (ok) "🖥 Prise en main Live lancée" else "", msg)
+            }
+
+            "configure_live_takeover" -> {
+                if (args.has("enabled")) store.liveTakeoverEnabled = args.optBoolean("enabled", true)
+                if (args.has("proactive")) store.liveTakeoverProactive = args.optBoolean("proactive", true)
+                if (args.has("frequency")) store.liveTakeoverFrequency = args.optInt("frequency", 2).coerceIn(1, 3)
+                if (args.has("vision")) store.liveTakeoverVisionEnabled = args.optBoolean("vision", true)
+                if (args.has("voice")) store.liveTakeoverVoiceEnabled = args.optBoolean("voice", false)
+                val badge = if (store.liveTakeoverEnabled) "🖥 Prise en main Live ON (niv. ${store.liveTakeoverFrequency})" else "Prise en main Live OFF"
+                ExecutedCoachAction("manage_device_discipline", op, true, badge, "Réglages Prise en main Live mis à jour.")
+            }
+
             else -> ExecutedCoachAction("manage_device_discipline", op, false, "", "Opération discipline inconnue : $op")
         }
     }

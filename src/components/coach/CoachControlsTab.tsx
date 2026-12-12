@@ -6,12 +6,15 @@ import {
   CheckCircle2,
   Clock,
   Droplets,
+  Eye,
   Footprints,
   Globe,
   Lock,
   MessageSquare,
+  Monitor,
   Moon,
   PauseCircle,
+  PenLine,
   Plus,
   Scissors,
   ScrollText,
@@ -86,6 +89,17 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
       // ignore
     }
   };
+
+  const patchV44 = async (patch: Parameters<typeof SentinelNative.updateCoachLiveTakeoverSettings>[0]) => {
+    try {
+      const next = await SentinelNative.updateCoachLiveTakeoverSettings(patch);
+      onStateUpdated?.(next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const [takeoverNotice, setTakeoverNotice] = useState<string | null>(null);
 
   const validateRitual = async (kind: 'morning' | 'focus' | 'evening') => {
     setRitualBusy(kind);
@@ -205,6 +219,168 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* V44 Live Screen Takeover ("TeamViewer IA" + Gemini Vision + Animated Cursor + Ghost Typing) */}
+      <div className="sc-card p-4 space-y-3 border border-rose-200/80 dark:border-rose-500/25">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <Monitor className="h-4 w-4 text-rose-600" />
+            <span>Prise en Main Live (TeamViewer IA)</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void patchV44({ liveTakeoverEnabled: !(state.liveTakeoverEnabled ?? true) })}
+            className={`shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+              (state.liveTakeoverEnabled ?? true)
+                ? 'bg-rose-600 text-white sc-solid-white'
+                : 'bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+            }`}
+          >
+            {(state.liveTakeoverEnabled ?? true) ? 'Actif' : 'OFF'}
+          </button>
+        </div>
+
+        <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+          Le Conseil gèle tes touches, fait apparaître un <strong>curseur animé</strong>, regarde ton écran (Vision Gemini + UI), scrolle, ferme les distractions ou <strong>écrit en direct</strong> dans tes Notes / sur l’écran.
+        </p>
+
+        {(state.liveTakeoverEnabled ?? true) && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => void patchV44({ liveTakeoverProactive: !(state.liveTakeoverProactive ?? true) })}
+                className={`rounded-xl border px-2.5 py-2 text-[11px] font-semibold text-left ${
+                  (state.liveTakeoverProactive ?? true)
+                    ? 'border-rose-500/40 bg-rose-50 text-rose-800 dark:bg-rose-500/15 dark:text-rose-200'
+                    : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400'
+                }`}
+              >
+                ⚡ Proactive : {(state.liveTakeoverProactive ?? true) ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void patchV44({ liveTakeoverVisionEnabled: !(state.liveTakeoverVisionEnabled ?? true) })}
+                className={`rounded-xl border px-2.5 py-2 text-[11px] font-semibold text-left ${
+                  (state.liveTakeoverVisionEnabled ?? true)
+                    ? 'border-indigo-500/40 bg-indigo-50 text-indigo-800 dark:bg-indigo-500/15 dark:text-indigo-200'
+                    : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400'
+                }`}
+              >
+                👁 Vision écran : {(state.liveTakeoverVisionEnabled ?? true) ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void patchV44({ liveTakeoverAllowTyping: !(state.liveTakeoverAllowTyping ?? true) })}
+                className={`rounded-xl border px-2.5 py-2 text-[11px] font-semibold text-left ${
+                  (state.liveTakeoverAllowTyping ?? true)
+                    ? 'border-emerald-500/40 bg-emerald-50 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200'
+                    : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400'
+                }`}
+              >
+                ✍️ Frappe live : {(state.liveTakeoverAllowTyping ?? true) ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void patchV44({ liveTakeoverVoiceEnabled: !state.liveTakeoverVoiceEnabled })}
+                className={`rounded-xl border px-2.5 py-2 text-[11px] font-semibold text-left ${
+                  state.liveTakeoverVoiceEnabled
+                    ? 'border-amber-500/40 bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-200'
+                    : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400'
+                }`}
+              >
+                🔊 Voix live : {state.liveTakeoverVoiceEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                Fréquence proactive ({state.liveTakeoverCountToday || 0}× aujourd’hui)
+              </p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: 1, label: 'Discret (~55m)' },
+                  { id: 2, label: 'Actif (~25m)' },
+                  { id: 3, label: 'Intense (~12m)' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => void patchV44({ liveTakeoverFrequency: f.id })}
+                    className={`rounded-xl border py-1.5 text-[10.5px] font-bold ${
+                      (state.liveTakeoverFrequency || 2) === f.id
+                        ? 'border-rose-600 bg-rose-600 text-white sc-solid-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  setTakeoverNotice('Prise en main dans 2s — tu peux changer d’appli ou regarder ici…');
+                  try {
+                    const next = await SentinelNative.triggerCoachLiveTakeoverNow({ mode: 'free_pilot', delaySec: 2 });
+                    onStateUpdated?.(next);
+                  } catch (e: unknown) {
+                    setTakeoverNotice(e instanceof Error ? e.message : 'Service d’accessibilité requis.');
+                  }
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2.5 text-[11px] font-bold text-white sc-solid-white dark:bg-rose-600"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>Piloter mon écran</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setTakeoverNotice('Elle prend la main pour écrire ses consignes…');
+                  try {
+                    const next = await SentinelNative.triggerCoachLiveTakeoverNow({ mode: 'write_note', delaySec: 1 });
+                    onStateUpdated?.(next);
+                  } catch (e: unknown) {
+                    setTakeoverNotice(e instanceof Error ? e.message : 'Service d’accessibilité requis.');
+                  }
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 py-2.5 text-[11px] font-bold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200"
+              >
+                <PenLine className="h-3.5 w-3.5" />
+                <span>Écrire note live</span>
+              </button>
+            </div>
+
+            {state.liveTakeoverRunning && (
+              <button
+                type="button"
+                onClick={() => void SentinelNative.abortCoachLiveTakeoverNow().then((n) => onStateUpdated?.(n)).catch(() => {})}
+                className="w-full rounded-xl bg-rose-600 py-2 text-xs font-bold text-white sc-solid-white"
+              >
+                ✕ Reprendre la main immédiatement
+              </button>
+            )}
+
+            {takeoverNotice && (
+              <p className="text-[11px] font-medium text-rose-600 dark:text-rose-300">{takeoverNotice}</p>
+            )}
+
+            {state.lastLiveTakeoverSummary && (
+              <div className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600 dark:bg-white/[0.04] dark:text-slate-300">
+                <span className="font-bold text-slate-800 dark:text-slate-100">Dernière intervention : </span>
+                {state.lastLiveTakeoverSummary}
+              </div>
+            )}
+
+            <p className="text-[10px] leading-snug text-slate-400 dark:text-slate-500">
+              🛡 Liste rouge blindée en dur : aucune capture ni clic dans banques, SMS/WhatsApp, mails, mots de passe, Play Store ou Paramètres. Bouton « ✕ Reprendre » toujours actif.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* V41 Surgical In-App Anti-Dopamine & Search Keyword Guard */}

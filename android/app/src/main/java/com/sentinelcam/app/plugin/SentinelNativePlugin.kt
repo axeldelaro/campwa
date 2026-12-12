@@ -2341,6 +2341,7 @@ class SentinelNativePlugin : Plugin() {
                 com.sentinelcam.app.coach.CoachNightMotionGuard.stop()
                 com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.dismissNow()
                 com.sentinelcam.app.coach.CoachAudioControlHelper.stopObserver()
+                com.sentinelcam.app.coach.CoachLiveTakeoverAgent.abortNow("pin_pause")
                 com.sentinelcam.app.coach.CoachFrictionGateActivity.clearAllGrace()
                 com.sentinelcam.app.coach.CoachScrollQuotaEngine.resetAllSessions()
                 store.pauseWithoutReset(now)
@@ -2432,6 +2433,7 @@ class SentinelNativePlugin : Plugin() {
                 com.sentinelcam.app.coach.CoachNightMotionGuard.stop()
                 com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.dismissNow()
                 com.sentinelcam.app.coach.CoachAudioControlHelper.stopObserver()
+                com.sentinelcam.app.coach.CoachLiveTakeoverAgent.abortNow("pin_pause")
                 com.sentinelcam.app.coach.CoachFrictionGateActivity.clearAllGrace()
                 com.sentinelcam.app.coach.CoachScrollQuotaEngine.resetAllSessions()
                 store.deactivateAndResetAll()
@@ -2781,6 +2783,59 @@ class SentinelNativePlugin : Plugin() {
             } catch (t: Throwable) {
                 call.reject(t.message ?: "Coupure média impossible.")
             }
+        }.start()
+    }
+
+    /* ==================== V44 LIVE SCREEN TAKEOVER ("TEAMVIEWER IA") ==================== */
+
+    @PluginMethod
+    fun updateCoachLiveTakeoverSettings(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                call.getBoolean("liveTakeoverEnabled")?.let {
+                    store.liveTakeoverEnabled = it
+                    if (!it) com.sentinelcam.app.coach.CoachLiveTakeoverAgent.abortNow("disabled")
+                }
+                call.getBoolean("liveTakeoverProactive")?.let { store.liveTakeoverProactive = it }
+                call.getInt("liveTakeoverFrequency")?.let { store.liveTakeoverFrequency = it.coerceIn(1, 3) }
+                call.getBoolean("liveTakeoverVisionEnabled")?.let { store.liveTakeoverVisionEnabled = it }
+                call.getBoolean("liveTakeoverAllowTyping")?.let { store.liveTakeoverAllowTyping = it }
+                call.getBoolean("liveTakeoverVoiceEnabled")?.let { store.liveTakeoverVoiceEnabled = it }
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Mise à jour Prise en main Live impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun triggerCoachLiveTakeoverNow(call: PluginCall) {
+        val mode = call.getString("mode", com.sentinelcam.app.coach.CoachLiveTakeoverAgent.MODE_FREE_PILOT)?.trim().orEmpty()
+        val goal = call.getString("goal", "")?.trim().orEmpty()
+        val noteText = call.getString("noteText", "")?.trim().orEmpty()
+        val delaySec = (call.getInt("delaySec") ?: 2).coerceIn(0, 8)
+        Thread {
+            val (ok, msg) = com.sentinelcam.app.coach.CoachLiveTakeoverAgent.startSession(
+                context = context,
+                mode = mode.ifEmpty { com.sentinelcam.app.coach.CoachLiveTakeoverAgent.MODE_FREE_PILOT },
+                goal = goal,
+                initialNoteText = noteText,
+                maxSteps = 4,
+                maxDurationSec = 36,
+                delayStartMs = delaySec * 1_000L
+            )
+            if (ok) resolveCoachState(call) else call.reject(msg)
+        }.start()
+    }
+
+    @PluginMethod
+    fun abortCoachLiveTakeoverNow(call: PluginCall) {
+        Thread {
+            com.sentinelcam.app.coach.CoachLiveTakeoverAgent.abortNow("manual_ui")
+            CoachEventEngine.notifyCoachStateChanged()
+            resolveCoachState(call)
         }.start()
     }
 
