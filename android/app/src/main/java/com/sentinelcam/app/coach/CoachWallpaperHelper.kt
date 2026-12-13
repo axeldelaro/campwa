@@ -34,6 +34,23 @@ object CoachWallpaperHelper {
         }
     }
 
+    fun applyFromFilePath(
+        context: Context,
+        filePath: String,
+        target: String = "both"
+    ): Pair<Boolean, String> {
+        val f = File(filePath)
+        if (!f.exists() || !f.isFile) {
+            return Pair(false, "Fichier introuvable pour le fond d’écran.")
+        }
+        val ok = applyBitmapFromFile(context, f, target)
+        return if (ok) {
+            Pair(true, "Fond d’écran appliqué (${f.name}) ✓")
+        } else {
+            Pair(false, "Impossible d’appliquer ce fond d’écran.")
+        }
+    }
+
     fun applyFromDataUrl(
         context: Context,
         dataUrl: String,

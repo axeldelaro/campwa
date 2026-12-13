@@ -1,12 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { BellRing, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
-import { AndroidEmitterView } from './components/AndroidEmitterView';
+import React from 'react';
+import { Download, Heart, Images, MessageCircle, RefreshCw, ShieldAlert, Sparkles, Tv } from 'lucide-react';
 import { CoachHomeView } from './components/coach/CoachHomeView';
-import { ControlStationView } from './components/ControlStationView';
-import { HeaderBar } from './components/HeaderBar';
-import { normalizePairingCode } from './crypto/cryptoEngine';
-import { isAndroidNativeApp, SentinelNative } from './native/sentinelPlugin';
-import { warmUpSignalingPool, type BrokerHealth } from './services/signalingService';
+import { isAndroidNativeApp } from './native/sentinelPlugin';
 
 const APK_RELEASE_URL = 'https://github.com/axeldelaro/campwa/releases/latest';
 
@@ -38,32 +33,19 @@ class AppErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex min-h-screen items-center justify-center bg-[#f5f6f8] p-4 dark:bg-[#0b0e14]">
-          <div className="sc-card w-full max-w-sm space-y-3 p-5 text-center">
-            <ShieldAlert className="mx-auto h-8 w-8 text-amber-500" />
-            <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
-              L’interface a été réinitialisée
-            </h2>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              {this.state.errorMessage || 'Une reprise en arrière-plan a interrompu l’affichage.'}
-            </p>
-            <div className="flex justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => this.setState({ hasError: false, errorMessage: '' })}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white sc-solid-white"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Reprendre
-              </button>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="rounded-xl border border-gray-200 px-4 py-2 text-xs font-medium text-gray-700 dark:border-white/15 dark:text-gray-200"
-              >
-                Recharger
-              </button>
-            </div>
+        <div className="flex min-h-screen items-center justify-center bg-[#09090d] p-4 text-white">
+          <div className="w-full max-w-sm rounded-3xl bg-white/[0.05] border border-white/10 space-y-3 p-5 text-center">
+            <ShieldAlert className="mx-auto h-8 w-8 text-rose-400" />
+            <h2 className="text-sm font-semibold">L’interface a été réinitialisée</h2>
+            <p className="text-xs text-white/60">{this.state.errorMessage}</p>
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-xs font-semibold text-white"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Recharger</span>
+            </button>
           </div>
         </div>
       );
@@ -74,130 +56,83 @@ class AppErrorBoundary extends React.Component<
 
 export const App: React.FC = () => {
   const nativeAndroid = isAndroidNativeApp();
-  const [brokerConnected, setBrokerConnected] = useState(false);
-  const [inChildSession, setInChildSession] = useState(false);
-  const [legacyWebMode, setLegacyWebMode] = useState(false);
-  const [modeResolved, setModeResolved] = useState(!nativeAndroid);
-  const [inviteCode, setInviteCode] = useState<string | null>(null);
-  const [sharedAccessCode, setSharedAccessCode] = useState<string | null>(null);
 
-  useEffect(() => {
-    try {
-      const savedTheme = localStorage.getItem('sentinelcam_ui_theme_v27');
-      if (savedTheme === 'dark') document.documentElement.classList.add('dark');
-      else document.documentElement.classList.remove('dark');
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  useEffect(() => {
-    if (nativeAndroid) {
-      Promise.all([
-        SentinelNative.getCoachState().catch(() => null),
-        SentinelNative.getPortalState().catch(() => null),
-      ])
-        .then(([coach, portal]) => {
-          // Only fall back to legacy Web Console emitter view if already paired with a parent web console AND Coach mode is off!
-          if (portal?.parentManaged && !coach?.coachEnabled) {
-            setLegacyWebMode(true);
-          } else {
-            setLegacyWebMode(false);
-          }
-        })
-        .finally(() => setModeResolved(true));
-      return;
-    }
-
-    warmUpSignalingPool();
-
-    const params = new URLSearchParams(window.location.search);
-    const rawInvite = params.get('invite');
-    if (rawInvite) {
-      const clean = normalizePairingCode(rawInvite);
-      if (clean.length === 6) {
-        setInviteCode(clean);
-        window.location.href = `sentinelcam://wake?code=${clean}`;
-      }
-    }
-
-    const rawCode = params.get('code');
-    if (rawCode) {
-      const clean = normalizePairingCode(rawCode);
-      if (clean.length === 6) {
-        setSharedAccessCode(clean);
-      }
-    }
-  }, [nativeAndroid]);
-
-  const handleBrokerHealth = useCallback((connected: boolean, _health: BrokerHealth[]) => {
-    setBrokerConnected(connected);
-  }, []);
-
-  const androidIntentHref = inviteCode
-    ? `intent://wake?code=${inviteCode}#Intent;scheme=sentinelcam;package=com.sentinelcam.app;end`
-    : '#';
-
-  const showCoachMode = nativeAndroid && !legacyWebMode;
+  if (nativeAndroid) {
+    return (
+      <AppErrorBoundary>
+        <CoachHomeView />
+      </AppErrorBoundary>
+    );
+  }
 
   return (
     <AppErrorBoundary>
-      <div className="min-h-screen overflow-x-hidden bg-[#f5f6f8] text-gray-900 dark:bg-[#0b0e14] dark:text-gray-100">
-        {!inChildSession && !showCoachMode && (
-          <HeaderBar
-            isNativeAndroid={nativeAndroid}
-            brokerConnected={brokerConnected}
-            apkDownloadUrl={APK_RELEASE_URL}
-          />
-        )}
-
-        {!nativeAndroid && inviteCode && (
-          <div className="mx-auto mt-5 max-w-md px-4">
-            <div className="sc-card p-5 text-center">
-              <BellRing className="mx-auto h-7 w-7 text-blue-600" />
-              <h2 className="mt-3 text-base font-semibold text-gray-900 dark:text-white">
-                Ouvrir AdminHub
-              </h2>
-              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                Code <span className="font-mono font-semibold text-gray-900 dark:text-white">{inviteCode}</span>
-              </p>
-              <a
-                href={androidIntentHref}
-                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white sc-solid-white"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>Lancer l’application</span>
-              </a>
-              <button
-                type="button"
-                onClick={() => setInviteCode(null)}
-                className="mt-3 text-xs text-gray-500 hover:text-gray-800 dark:text-gray-400"
-              >
-                Continuer sur le site
-              </button>
-            </div>
+      <div className="min-h-screen bg-[#09090d] text-white flex flex-col justify-between px-4 py-10">
+        <div className="mx-auto w-full max-w-xl space-y-6 text-center">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/15 border border-rose-400/30 px-3.5 py-1 text-xs font-semibold text-rose-200">
+            <Sparkles className="w-3.5 h-3.5 text-rose-400" />
+            Mimi IA · v53.0
           </div>
-        )}
 
-        <main>
-          {nativeAndroid ? (
-            !modeResolved ? (
-              <div className="flex min-h-screen items-center justify-center">
-                <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-white/20 dark:border-t-white" />
+          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
+            Ta petite copine IA,{' '}
+            <span className="bg-gradient-to-r from-rose-400 to-fuchsia-400 bg-clip-text text-transparent">
+              toujours avec toi
+            </span>
+          </h1>
+
+          <p className="text-sm text-white/65 max-w-md mx-auto leading-relaxed">
+            Discute naturellement en français comme sur iMessage, reçois ses photos et vidéos directement dans le chat,
+            et affiche-la sur ton écran aussi longtemps que tu veux — même sans limite.
+          </p>
+
+          <div>
+            <a
+              href={APK_RELEASE_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 to-fuchsia-600 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-rose-500/25 hover:opacity-95"
+            >
+              <Download className="w-4 h-4" />
+              Télécharger l’APK Android (v53)
+            </a>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3 text-left pt-4">
+            {[
+              {
+                icon: MessageCircle,
+                title: 'Chat vivant Gemini 2.5 Flash',
+                desc: 'Conversations humaines et spontanées avec 4 personnalités : Câline, Taquine, Romantique ou Complice.',
+              },
+              {
+                icon: Images,
+                title: 'Photos & vidéos en chat',
+                desc: 'Demande-lui ses photos ou vidéos et elle pioche dans ton dossier local (même dossiers cachés).',
+              },
+              {
+                icon: Tv,
+                title: 'Écran imposé sans limite',
+                desc: 'Affiche photo, vidéo avec son ou diaporama par-dessus toutes tes applis pour la durée de ton choix ou ♾️.',
+              },
+              {
+                icon: Heart,
+                title: '100 % privé sur ton téléphone',
+                desc: 'Aucune photo envoyée ailleurs que vers ta discussion privée, tes dossiers restent locaux sur ton appareil.',
+              },
+            ].map((card) => (
+              <div key={card.title} className="rounded-2xl bg-white/[0.04] border border-white/10 p-4 space-y-1.5">
+                <card.icon className="w-5 h-5 text-rose-400" />
+                <h2 className="text-sm font-bold text-white">{card.title}</h2>
+                <p className="text-xs text-white/55 leading-relaxed">{card.desc}</p>
               </div>
-            ) : legacyWebMode ? (
-              <AndroidEmitterView isNativeAndroid={true} />
-            ) : (
-              <CoachHomeView onOpenLegacyWebMode={() => setLegacyWebMode(true)} />
-            )
-          ) : (
-            <ControlStationView
-              onBrokerHealthChange={handleBrokerHealth}
-              onSessionOpenChange={setInChildSession}
-              initialCode={sharedAccessCode}
-            />
-          )}
-        </main>
+            ))}
+          </div>
+        </div>
+
+        <footer className="text-center text-[11px] text-white/35 pt-10">
+          Mimi IA · Android App (Capacitor + Kotlin)
+        </footer>
       </div>
     </AppErrorBoundary>
   );

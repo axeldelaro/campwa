@@ -96,6 +96,8 @@ jobs:
 
       - name: Compile Signed Release APK with Gradle
         working-directory: ./android
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           chmod +x ./gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
@@ -122,18 +124,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v52.0.${{ github.run_number }}
-          name: "AdminHub v52.0.${{ github.run_number }} (Refonte Humaine du Contrôle & Restrictions · Gouverneur Adaptatif · Jokers · Négociation 1-Tap · Désescalade)"
+          tag_name: v53.0.${{ github.run_number }}
+          name: "Mimi IA v53.0.${{ github.run_number }} (Petite Copine IA Mimico · Partage Photos/Vidéos en Chat · Overlays Sans Limite)"
           body: |
-            ### AdminHub v52.0 (`v52.0.${{ github.run_number }}`) — Refonte Humaine du Contrôle & Restrictions
+            ### Mimi IA v53.0 (`v53.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (~22,5 Mo · Android 8.0 à Android 15+).
+            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Gouverneur Humain de Restrictions (`CoachRestrictionGovernor`)** : remplace les coupures automatiques robotiques par une vraie décision humaine fondée sur ta confiance, ton humeur, ta série et l’heure (*Détendue / Juste / Ferme / Sévère*).
-            - **Avertissement + Fenêtre de Grâce + Jokers quotidiens** : avant de couper une session, le compte-gouttes ou le quota de scroll, elle prévient par bulle flottante avec 3 choix directs (`Je finis`, `Je ferme`, `⏱ +5 min ?`) et distribue des jokers les bons jours.
-            - **Négociation 1-Tap sur l’écran de blocage (`CoachAppBlockOverlay`)** : bouton `⏱ Demander +5 min` directement sur l’écran de pause (joker offert ou pass à tarif réduit instantané sans changer d’application).
-            - **Protection des Applis Utiles & Budget Coups Durs/h** : Messages, GPS, Banques, Appels et vrai travail productif ne sont jamais coupés ni harcelés ; les actions dures sont rationnées chaque heure pour éviter toute accumulation punitive.
-            - **Désescalade Organique & Carte « Climat de Contrôle Humain »** : les bonnes journées font naturellement redescendre les paliers et scores d’addiction (`relaxProfilesOnGoodBehavior`), et la console affiche en direct la tolérance, les jokers et le temps de liberté.
+            - **Petite Copine IA Style Mimico (`Gemini 2.5 Flash`)** : conversations naturelles et affectueuses en français avec 4 personnalités (*Câline*, *Taquine*, *Romantique*, *Complice*).
+            - **Photos & Vidéos du dossier dans le Chat** : demandez-lui ses photos ou vidéos et elle les envoie directement dans le fil de discussion.
+            - **Écran Imposé Sans Limite (`♾️ Sans limite` ou durée personnalisée)** : affichez ses photos, vidéos avec son ou diaporamas sur votre écran pour 30s, 15 min, 2h ou sans limite jusqu’à fermeture.
+            - **Onglet Galerie dédiée & Vision IA** : parcourez tous vos médias (même dossiers cachés) et envoyez vos propres photos.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

@@ -25,7 +25,9 @@ data class CoachMessage(
     val speakerName: String? = null,
     val choicesJson: String = "[]",
     val voiceNoteText: String? = null,
-    val isRetracted: Boolean = false
+    val isRetracted: Boolean = false,
+    val mediaPath: String? = null,
+    val mediaType: String? = null
 )
 
 data class CoachTransaction(
@@ -327,7 +329,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 speaker_name TEXT,
                 choices_json TEXT NOT NULL DEFAULT '[]',
                 voice_note_text TEXT,
-                is_retracted INTEGER NOT NULL DEFAULT 0
+                is_retracted INTEGER NOT NULL DEFAULT 0,
+                media_path TEXT,
+                media_type TEXT
             )
             """.trimIndent()
         )
@@ -721,6 +725,10 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN voice_note_text TEXT") } catch (_: Throwable) {}
             try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN is_retracted INTEGER NOT NULL DEFAULT 0") } catch (_: Throwable) {}
         }
+        if (oldVersion < 9) {
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN media_path TEXT") } catch (_: Throwable) {}
+            try { db.execSQL("ALTER TABLE chat_messages ADD COLUMN media_type TEXT") } catch (_: Throwable) {}
+        }
     }
 
     /* ==================== CHAT MESSAGES ==================== */
@@ -748,6 +756,8 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 put("choices_json", msg.choicesJson)
                 if (msg.voiceNoteText != null) put("voice_note_text", msg.voiceNoteText.take(600)) else putNull("voice_note_text")
                 put("is_retracted", if (msg.isRetracted) 1 else 0)
+                if (msg.mediaPath != null) put("media_path", msg.mediaPath.take(500)) else putNull("media_path")
+                if (msg.mediaType != null) put("media_type", msg.mediaType.take(24)) else putNull("media_type")
             }
             db.insertWithOnConflict("chat_messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             db.execSQL(
@@ -792,7 +802,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         try {
             readableDatabase.rawQuery(
                 """
-                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at, contract_id, image_thumb, proof_status, speaker_id, speaker_name, choices_json, voice_note_text, is_retracted
+                SELECT id, ts, sender, body, mood_state, engine_source, actions_json, quote_id, challenge_id, reaction, read_at, contract_id, image_thumb, proof_status, speaker_id, speaker_name, choices_json, voice_note_text, is_retracted, media_path, media_type
                 FROM chat_messages ORDER BY ts DESC LIMIT ?
                 """.trimIndent(),
                 arrayOf(limit.coerceIn(1, 200).toString())
@@ -818,7 +828,9 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                             speakerName = if (c.isNull(15)) null else c.getString(15),
                             choicesJson = if (c.isNull(16)) "[]" else (c.getString(16) ?: "[]"),
                             voiceNoteText = if (c.isNull(17)) null else c.getString(17),
-                            isRetracted = !c.isNull(18) && c.getInt(18) != 0
+                            isRetracted = !c.isNull(18) && c.getInt(18) != 0,
+                            mediaPath = if (c.isNull(19)) null else c.getString(19),
+                            mediaType = if (c.isNull(20)) null else c.getString(20)
                         )
                     )
                 }
@@ -827,6 +839,13 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         }
         out.reverse()
         return out
+    }
+
+    fun clearChatMessagesOnly() {
+        try {
+            writableDatabase.delete("chat_messages", null, null)
+        } catch (_: Throwable) {
+        }
     }
 
     /* ==================== LEDGER TRANSACTIONS ==================== */
@@ -2227,7 +2246,7 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "coach_autonomous_v37.db"
-        private const val DB_VERSION = 8
+        private const val DB_VERSION = 9
 
         @Volatile
         private var instance: CoachDb? = null

@@ -43,8 +43,8 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putBoolean(K_ENABLED, value).commit() }
 
     var coachName: String
-        get() = prefs.getString(K_COACH_NAME, "Claire")?.trim().orEmpty().ifEmpty { "Claire" }
-        set(value) { prefs.edit().putString(K_COACH_NAME, value.trim().take(28).ifEmpty { "Claire" }).commit() }
+        get() = prefs.getString(K_COACH_NAME, "Léa")?.trim().orEmpty().ifEmpty { "Léa" }
+        set(value) { prefs.edit().putString(K_COACH_NAME, value.trim().take(28).ifEmpty { "Léa" }).commit() }
 
     var userName: String
         get() = prefs.getString(K_USER_NAME, "")?.trim().orEmpty()
@@ -1802,12 +1802,100 @@ class CoachStore(context: Context) {
     /* ==================== ENCRYPTED API KEYS & QUOTA ACCOUNTING ==================== */
 
     var geminiApiKey: String
-        get() = KeystoreVault.decrypt(prefs.getString(K_GEMINI_KEY, null))?.trim().orEmpty()
+        get() {
+            val saved = KeystoreVault.decrypt(prefs.getString(K_GEMINI_KEY, null))?.trim().orEmpty()
+            return saved.ifEmpty { com.sentinelcam.app.BuildConfig.DEFAULT_GEMINI_API_KEY.trim() }
+        }
         set(value) {
             val clean = value.trim()
             if (clean.isEmpty()) prefs.edit().remove(K_GEMINI_KEY).commit()
             else prefs.edit().putString(K_GEMINI_KEY, KeystoreVault.encrypt(clean)).commit()
         }
+
+    fun hasFixedDefaultGeminiKey(): Boolean =
+        com.sentinelcam.app.BuildConfig.DEFAULT_GEMINI_API_KEY.trim().isNotEmpty()
+
+    /* ==================== V53 GIRLFRIEND MODE (MIMICO) PREFERENCES & MIGRATION ==================== */
+
+    /** "caline" | "taquine" | "romantique" | "complice" */
+    var gfPersonality: String
+        get() = prefs.getString(K_GF_PERSONALITY, "taquine")?.trim().orEmpty().ifEmpty { "taquine" }
+        set(value) {
+            val v = value.trim().lowercase(Locale.US)
+            prefs.edit().putString(K_GF_PERSONALITY, if (v in setOf("caline", "taquine", "romantique", "complice")) v else "taquine").commit()
+        }
+
+    var gfProactiveMessagesEnabled: Boolean
+        get() = prefs.getBoolean(K_GF_PROACTIVE_MSG, true)
+        set(value) { prefs.edit().putBoolean(K_GF_PROACTIVE_MSG, value).commit() }
+
+    var gfProactiveMediaEnabled: Boolean
+        get() = prefs.getBoolean(K_GF_PROACTIVE_MEDIA, true)
+        set(value) { prefs.edit().putBoolean(K_GF_PROACTIVE_MEDIA, value).commit() }
+
+    var gfSpontaneousOverlayEnabled: Boolean
+        get() = prefs.getBoolean(K_GF_SPONT_OVERLAY, false)
+        set(value) { prefs.edit().putBoolean(K_GF_SPONT_OVERLAY, value).commit() }
+
+    var lastSharedMediaPath: String
+        get() = prefs.getString(K_GF_LAST_MEDIA_PATH, "") ?: ""
+        set(value) { prefs.edit().putString(K_GF_LAST_MEDIA_PATH, value.take(500)).commit() }
+
+    var lastSharedMediaType: String
+        get() = prefs.getString(K_GF_LAST_MEDIA_TYPE, "") ?: ""
+        set(value) { prefs.edit().putString(K_GF_LAST_MEDIA_TYPE, value.take(24)).commit() }
+
+    var v53GirlfriendMigrated: Boolean
+        get() = prefs.getBoolean(K_V53_GF_MIGRATED, false)
+        set(value) { prefs.edit().putBoolean(K_V53_GF_MIGRATED, value).commit() }
+
+    /** Cleanly strips all legacy parental / MDM / app-blocking restrictions while keeping profile, folder & memories! */
+    fun migrateToGirlfriendV53(context: Context, portalPrefs: com.sentinelcam.app.storage.PortalPreferences) {
+        if (v53GirlfriendMigrated) return
+        v53GirlfriendMigrated = true
+
+        portalPrefs.parentManaged = false
+        portalPrefs.adminProtectionEnabled = false
+        portalPrefs.clearAllAppLocks()
+        portalPrefs.setBlockedAppCategories(emptySet())
+        portalPrefs.curfewEnabled = false
+        portalPrefs.reelsSwipeLimit = 0
+        portalPrefs.reelsCooldownUntilMs = 0L
+        portalPrefs.screenPausedUntilMs = 0L
+        portalPrefs.readOnlyUntilMs = 0L
+        portalPrefs.schoolModeUntilMs = 0L
+        portalPrefs.parentQuarantineNewApps = false
+        portalPrefs.incognitoBlockEnabled = false
+        portalPrefs.quickSettingsGuardEnabled = false
+
+        councilEnabled = false
+        screenTintMode = "off"
+        screenTintAutoEnabled = false
+        volumeCapEnabled = false
+        sedentaryGuardEnabled = false
+        sedentaryLockActive = false
+        scrollQuotaEnabled = false
+        clearAllScrollCooldowns()
+        dripFeedEnabled = false
+        frictionGateEnabled = false
+        pickupGuardEnabled = false
+        pickupCooldownUntilMs = 0L
+        liveTakeoverEnabled = false
+        nightMotionGuardEnabled = false
+        heatmapAutoShieldEnabled = false
+        weeklyRentEnabled = false
+        austerityModeActive = false
+        procrastinationTaxEnabled = false
+        morningRoutineEnabled = false
+        notifShieldEnabled = false
+        pausedByEmergencyPin = false
+        spendingFreezeUntilMs = 0L
+
+        try { com.sentinelcam.app.vpn.SentinelDnsVpnService.stopService(context) } catch (_: Throwable) {}
+        try { CoachScreenTintOverlay.hide() } catch (_: Throwable) {}
+        try { CoachAppBlockOverlay.dismissNow() } catch (_: Throwable) {}
+        try { com.sentinelcam.app.control.ReadOnlyScreenOverlay.hide() } catch (_: Throwable) {}
+    }
 
     var groqApiKey: String
         get() = KeystoreVault.decrypt(prefs.getString(K_GROQ_KEY, null))?.trim().orEmpty()
@@ -2292,6 +2380,13 @@ class CoachStore(context: Context) {
         private const val K_V52_HARD_DAY = "v52_hard_day"
         private const val K_V52_HARD_DAY_CNT = "v52_hard_day_cnt"
         private const val K_V52_LAST_HARD_AT = "v52_last_hard_at"
+        private const val K_GF_PERSONALITY = "v53_gf_personality"
+        private const val K_GF_PROACTIVE_MSG = "v53_gf_proactive_msg"
+        private const val K_GF_PROACTIVE_MEDIA = "v53_gf_proactive_media"
+        private const val K_GF_SPONT_OVERLAY = "v53_gf_spont_overlay"
+        private const val K_GF_LAST_MEDIA_PATH = "v53_gf_last_media_path"
+        private const val K_GF_LAST_MEDIA_TYPE = "v53_gf_last_media_type"
+        private const val K_V53_GF_MIGRATED = "v53_gf_migrated"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

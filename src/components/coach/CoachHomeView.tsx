@@ -1,29 +1,33 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { MessageCircle, Shield, User, Wallet } from 'lucide-react';
+import { Heart, Images, MessageCircle, Tv, User } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
 import type { CoachState } from '../../types/coach';
 import type { NativePortalState } from '../../types/sentinel';
 import { CoachAvatar } from './CoachAvatar';
 import { CoachChatTab } from './CoachChatTab';
-import { CoachControlsTab } from './CoachControlsTab';
 import { CoachSettingsTab } from './CoachSettingsTab';
 import { CoachSetupWizard } from './CoachSetupWizard';
-import { CoachWalletTab } from './CoachWalletTab';
+import { GirlfriendGalleryTab } from './GirlfriendGalleryTab';
 
 interface CoachHomeViewProps {
-  onOpenLegacyWebMode: () => void;
+  onOpenLegacyWebMode?: () => void;
 }
 
-export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMode }) => {
+const PERSONALITY_LABELS: Record<string, string> = {
+  caline: 'Câline',
+  taquine: 'Taquine',
+  romantique: 'Romantique',
+  complice: 'Complice',
+};
+
+export const CoachHomeView: React.FC<CoachHomeViewProps> = () => {
   const [coachState, setCoachState] = useState<CoachState | null>(null);
   const [portal, setPortal] = useState<NativePortalState | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'chat' | 'bank' | 'controls' | 'profile'>('chat');
+  const [tab, setTab] = useState<'chat' | 'galerie' | 'profil'>('chat');
   const [prefillPrompt, setPrefillPrompt] = useState<string | null>(null);
   const [seenMsgCount, setSeenMsgCount] = useState<number>(0);
   const [forceWizard, setForceWizard] = useState(false);
-  const [resuming, setResuming] = useState(false);
-  const [, setLiveTick] = useState<number>(0);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -33,9 +37,6 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
       ]);
       setCoachState(c);
       setPortal(p);
-      if (c.pendingNegotiateAppName) {
-        setTab('chat');
-      }
     } catch {
       // ignore transient errors
     } finally {
@@ -50,9 +51,6 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
 
     void SentinelNative.addListener('coachStateChanged', (next) => {
       setCoachState(next);
-      if (next.pendingNegotiateAppName) {
-        setTab('chat');
-      }
     }).then((h) => {
       coachSub = h;
     });
@@ -63,202 +61,164 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = ({ onOpenLegacyWebMod
       portalSub = h;
     });
 
-    const onReturn = () => {
-      if (!document.hidden) void refreshAll();
-    };
-    document.addEventListener('visibilitychange', onReturn);
-    window.addEventListener('focus', onReturn);
-
-    const ticker = window.setInterval(() => {
-      if (!document.hidden) setLiveTick((v) => v + 1);
+    const id = window.setInterval(() => {
+      void refreshAll();
     }, 15_000);
 
     return () => {
-      window.clearInterval(ticker);
+      window.clearInterval(id);
       void coachSub?.remove();
       void portalSub?.remove();
-      document.removeEventListener('visibilitychange', onReturn);
-      window.removeEventListener('focus', onReturn);
     };
   }, [refreshAll]);
 
   useEffect(() => {
-    if (tab === 'chat' && coachState?.messages) {
+    if (tab === 'chat' && coachState) {
       setSeenMsgCount(coachState.messages.length);
     }
-  }, [tab, coachState?.messages?.length]);
+  }, [tab, coachState]);
 
-  if (loading) {
+  if (loading && !coachState) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f5f6f8] dark:bg-[#0b0e14]">
-        <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-white/20 dark:border-t-white" />
+      <div className="flex min-h-screen items-center justify-center bg-[#09090d]">
+        <div className="text-center space-y-2">
+          <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-rose-400/25 border-t-rose-400" />
+          <p className="text-xs text-white/60">Chargement de Mimi IA…</p>
+        </div>
       </div>
     );
   }
 
-  if (!coachState || !coachState.coachEnabled) {
-    if (coachState?.hasExistingSetup && !forceWizard) {
-      const members = (coachState.councilMembers || []).filter((m) => m.enabled);
-      return (
-        <div className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center bg-[#f5f6f8] px-5 py-8 text-center dark:bg-[#0b0e14]">
-          <div className="sc-card w-full space-y-5 p-6">
-            <div className="flex justify-center -space-x-3">
-              {(members.length > 0 ? members.slice(0, 4) : [{ id: 'lead', name: coachState.coachName, avatarDataUrl: coachState.avatarDataUrl }]).map((m) => (
-                <div key={m.id} className="ring-2 ring-white rounded-full dark:ring-[#131720]">
-                  <CoachAvatar
-                    name={m.name}
-                    avatarDataUrl={m.avatarDataUrl}
-                    moodState={coachState.moodState}
-                    size="lg"
-                    showRing={false}
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="space-y-1.5">
-              <span className="inline-block rounded-full bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
-                Contrôle en pause · Mémoire conservée
-              </span>
-              <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-                {members.length >= 2
-                  ? `${members.map((m) => m.name).join(', ')} t’attendent`
-                  : `${coachState.coachName} t’attend`}
-              </h1>
-              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                Toute ta configuration, tes photos, ton Conseil, ton rang ({coachState.rankName || 'Recrue'}) et leur mémoire longue ({coachState.longMemories?.length || 0} souvenirs) sont intacts.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={resuming}
-              onClick={() => {
-                setResuming(true);
-                void SentinelNative.resumeCoachAfterPause()
-                  .then((next) => {
-                    setCoachState(next);
-                    setTab('chat');
-                    void refreshAll();
-                  })
-                  .finally(() => setResuming(false));
-              }}
-              className="w-full rounded-2xl bg-slate-900 py-3.5 text-sm font-bold text-white sc-solid-white transition active:scale-[0.98] disabled:opacity-50 dark:bg-blue-600"
-            >
-              {resuming ? 'Réactivation...' : 'Reprendre avec ma config & leur mémoire'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setForceWizard(true)}
-              className="w-full text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400"
-            >
-              Refaire la configuration initiale
-            </button>
-          </div>
-        </div>
-      );
-    }
-
+  if (!coachState || !coachState.coachEnabled || forceWizard) {
     return (
       <CoachSetupWizard
-        portal={portal}
-        onActivated={(next) => {
-          setForceWizard(false);
+        existingState={coachState}
+        onCompleted={(next) => {
           setCoachState(next);
+          setForceWizard(false);
           setTab('chat');
-          void refreshAll();
         }}
-        onOpenLegacyWebMode={onOpenLegacyWebMode}
       />
     );
   }
 
-  const jumpToNegotiate = (appName: string) => {
-    setPrefillPrompt(`Peux-tu m’ouvrir ${appName} pour 15 min ?`);
-    setTab('chat');
-  };
+  const unreadBadge = tab !== 'chat' ? Math.max(0, coachState.messages.length - seenMsgCount) : 0;
+  const persLabel = PERSONALITY_LABELS[coachState.gfPersonality || 'caline'] || 'Câline';
 
-  const jumpToChallengeRequest = () => {
-    setPrefillPrompt('Propose-moi un défi pour gagner des crédits.');
-    setTab('chat');
+  const handleDismissOverlay = async () => {
+    try {
+      await SentinelNative.dismissMediaOverlay();
+      await refreshAll();
+    } catch {
+      // ignore
+    }
   };
 
   return (
-    <div className="min-h-screen bg-[#f5f6f8] dark:bg-[#0b0e14]">
-      {tab === 'chat' && (
-        <CoachChatTab
-          state={coachState}
-          onStateUpdated={setCoachState}
-          onJumpToBank={() => setTab('bank')}
-          prefillPrompt={prefillPrompt}
-          onClearPrefill={() => setPrefillPrompt(null)}
-        />
-      )}
-      {tab === 'bank' && (
-        <CoachWalletTab
-          state={coachState}
-          onStateUpdated={setCoachState}
-          onAskChallenge={jumpToChallengeRequest}
-        />
-      )}
-      {tab === 'controls' && (
-        <CoachControlsTab
-          state={coachState}
-          onNegotiateApp={jumpToNegotiate}
-          onStateUpdated={setCoachState}
-          onRefreshPortal={() => void refreshAll()}
-        />
-      )}
-      {tab === 'profile' && (
-        <CoachSettingsTab
-          state={coachState}
-          portal={portal}
-          onStateUpdated={setCoachState}
-          onRefreshPortal={() => void refreshAll()}
-          onDeactivated={(next) => {
-            setCoachState(next);
-            void refreshAll();
-          }}
-        />
-      )}
-
-      {/* Clean Native 4-Tab Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md dark:border-white/[0.08] dark:bg-[#11151e]/95">
-        <div className="mx-auto grid h-16 max-w-md grid-cols-4">
-          {[
-            { id: 'chat' as const, label: 'Messages', icon: MessageCircle },
-            { id: 'bank' as const, label: 'Banque', icon: Wallet },
-            { id: 'controls' as const, label: 'Contrôle', icon: Shield },
-            { id: 'profile' as const, label: 'Profil', icon: User },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            const hasChatAlert =
-              item.id === 'chat' &&
-              tab !== 'chat' &&
-              (Boolean(coachState.pendingCheckinQuestion) || (coachState.messages?.length || 0) > seenMsgCount);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-1 transition ${
-                  active
-                    ? 'text-slate-900 dark:text-white'
-                    : 'text-slate-400 dark:text-slate-500'
-                }`}
-              >
-                <span className="relative">
-                  <Icon className={`h-5 w-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
-                  {hasChatAlert && (
-                    <span className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#11151e]" />
-                  )}
-                </span>
-                <span className={`text-[10.5px] ${active ? 'font-bold' : 'font-medium'}`}>
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
+    <div className="flex flex-col h-screen bg-[#09090d] text-white overflow-hidden">
+      {/* Top Romantic Mimico Header */}
+      <header className="shrink-0 bg-[#111119]/95 backdrop-blur-md border-b border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="relative">
+            <CoachAvatar
+              name={coachState.coachName}
+              avatarDataUrl={coachState.avatarDataUrl}
+              moodState="SATISFAITE"
+              size="md"
+              showRing={false}
+            />
+            <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-[#111119]" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h1 className="text-[15px] font-bold text-white truncate">{coachState.coachName}</h1>
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-500/20 border border-rose-400/30 px-2 py-0.5 text-[10px] font-semibold text-rose-200">
+                <Heart className="w-2.5 h-2.5 fill-rose-400 text-rose-400" />
+                {persLabel}
+              </span>
+            </div>
+            <p className="text-[11px] text-white/55 truncate">
+              {coachState.isCoachTyping ? 'En train d’écrire…' : 'En ligne pour toi ❤️'}
+            </p>
+          </div>
         </div>
+
+        {coachState.activeOverlayShowing && (
+          <button
+            type="button"
+            onClick={() => void handleDismissOverlay()}
+            className="shrink-0 inline-flex items-center gap-1 rounded-full bg-rose-500/20 border border-rose-400/40 px-2.5 py-1 text-[11px] font-bold text-rose-200 active:scale-95"
+          >
+            <Tv className="w-3 h-3 text-rose-400" />
+            <span>Fermer overlay ✕</span>
+          </button>
+        )}
+      </header>
+
+      {/* Main Content */}
+      <div className="flex-1 min-h-0 overflow-hidden">
+        {tab === 'chat' && (
+          <CoachChatTab
+            state={coachState}
+            onStateChange={setCoachState}
+            prefillPrompt={prefillPrompt}
+            onConsumedPrefill={() => setPrefillPrompt(null)}
+            onOpenGalleryTab={() => setTab('galerie')}
+          />
+        )}
+        {tab === 'galerie' && (
+          <GirlfriendGalleryTab state={coachState} onStateChange={setCoachState} />
+        )}
+        {tab === 'profil' && (
+          <CoachSettingsTab
+            state={coachState}
+            portal={portal}
+            onStateChange={setCoachState}
+            onRefreshAll={refreshAll}
+            onRestartWizard={() => setForceWizard(true)}
+          />
+        )}
+      </div>
+
+      {/* Clean 3-Tab Bottom Navigation */}
+      <nav className="shrink-0 bg-[#111119]/95 backdrop-blur-md border-t border-white/10 px-4 py-1.5 flex items-center justify-around">
+        <button
+          type="button"
+          onClick={() => setTab('chat')}
+          className={`relative flex flex-col items-center gap-0.5 px-5 py-1 rounded-xl transition ${
+            tab === 'chat' ? 'text-rose-400' : 'text-white/50'
+          }`}
+        >
+          <MessageCircle className="w-5 h-5" />
+          <span className="text-[10px] font-semibold">Chat</span>
+          {unreadBadge > 0 && (
+            <span className="absolute -top-0.5 right-2 h-4 min-w-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+              {unreadBadge > 9 ? '9+' : unreadBadge}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setTab('galerie')}
+          className={`flex flex-col items-center gap-0.5 px-5 py-1 rounded-xl transition ${
+            tab === 'galerie' ? 'text-rose-400' : 'text-white/50'
+          }`}
+        >
+          <Images className="w-5 h-5" />
+          <span className="text-[10px] font-semibold">Galerie</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setTab('profil')}
+          className={`flex flex-col items-center gap-0.5 px-5 py-1 rounded-xl transition ${
+            tab === 'profil' ? 'text-rose-400' : 'text-white/50'
+          }`}
+        >
+          <User className="w-5 h-5" />
+          <span className="text-[10px] font-semibold">Profil</span>
+        </button>
       </nav>
     </div>
   );

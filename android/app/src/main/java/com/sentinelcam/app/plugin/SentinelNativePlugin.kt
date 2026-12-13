@@ -1478,142 +1478,60 @@ class SentinelNativePlugin : Plugin() {
         Thread {
             try {
                 val store = CoachStore(context)
-                val coachName = call.getString("coachName", "Claire")?.trim().orEmpty().ifEmpty { "Claire" }
+                val coachName = call.getString("coachName", "Léa")?.trim().orEmpty().ifEmpty { "Léa" }
                 val userName = call.getString("userName", "")?.trim().orEmpty()
-                val baseStrictness = (call.getInt("baseStrictness") ?: 3).coerceIn(1, 4)
-                val moodVolatility = (call.getInt("moodVolatility") ?: 3).coerceIn(1, 3)
-                val monthlySalary = (call.getInt("monthlySalary") ?: 1000).coerceIn(100, 100_000)
-                val currencyLabel = call.getString("currencyLabel", "cr")?.trim().orEmpty().ifEmpty { "cr" }
-                val commitmentDays = (call.getInt("commitmentDays") ?: 14).coerceIn(1, 90)
-                val emergencyPin = call.getString("emergencyPin", "")?.trim().orEmpty()
+                val rawPers = call.getString("gfPersonality", "caline")?.trim().orEmpty()
+                val gfPersonality = if (rawPers in setOf("caline", "taquine", "romantique", "complice")) rawPers else "caline"
                 val geminiKey = call.getString("geminiApiKey", "")?.trim().orEmpty()
                 val groqKey = call.getString("groqApiKey", "")?.trim().orEmpty()
                 val avatarDataUrl = call.getString("avatarDataUrl", "")?.trim().orEmpty()
-                val blockNewApps = call.getBoolean("quarantineNewApps", false) ?: false
                 val photoBankPath = call.getString("photoBankFolderPath", "")?.trim().orEmpty()
-                val photoBankAuto = call.getBoolean("photoBankAutoEnabled", true) ?: true
-                val photoBankMinSec = (call.getInt("photoBankMinSec") ?: 15).coerceIn(10, 180)
-                val photoBankMaxSec = (call.getInt("photoBankMaxSec") ?: 90).coerceIn(photoBankMinSec, 180)
-                val proactivityLevel = (call.getInt("proactivityLevel") ?: 3).coerceIn(1, 3)
-                val enableDefaultNightCurfew = call.getBoolean("enableDefaultNightCurfew", true) ?: true
-                val enableReelsGuard = call.getBoolean("enableReelsGuard", true) ?: true
                 val voiceStyle = call.getString("voiceStyle", "teasing")?.trim().orEmpty()
                     .let { if (it in setOf("direct", "teasing", "mentor")) it else "teasing" }
                 val customBio = call.getString("customBio", "")?.trim().orEmpty()
 
-                val managedPkgs = ArrayList<String>()
-                call.getArray("managedPackages")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val p = arr.optString(i, "").trim()
-                        if (p.isNotEmpty()) managedPkgs.add(p)
-                    }
-                }
-                val blockedCats = LinkedHashSet<String>()
-                call.getArray("blockedCategories")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val c = arr.optString(i, "").trim()
-                        if (c.isNotEmpty()) blockedCats.add(c)
-                    }
-                }
-                val dnsCats = LinkedHashSet<String>()
-                call.getArray("dnsCategories")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val c = arr.optString(i, "").trim()
-                        if (c.isNotEmpty()) dnsCats.add(c)
-                    }
-                }
-
-                if (emergencyPin.length in 4..12) {
-                    prefs.setAdminPin(emergencyPin)
-                    prefs.adminProtectionEnabled = true
-                }
                 if (avatarDataUrl.isNotEmpty()) {
                     store.saveAvatarFromDataUrl(avatarDataUrl)
                 }
                 if (photoBankPath.isNotEmpty()) {
                     store.photoBankFolderPath = photoBankPath
+                    CoachPhotoBankHelper.invalidateCache()
+                }
+                if (geminiKey.isNotEmpty() && geminiKey != "__KEEP__") {
+                    store.geminiApiKey = geminiKey
+                }
+                if (groqKey.isNotEmpty() && groqKey != "__KEEP__") {
+                    store.groqApiKey = groqKey
                 }
 
-                // V50 DYNAMIC HUNT & LEARNING: Never brick all apps behind a static red wall on minute 0!
-                // DNS shields stay active, while per-app tiers (observation/surveillance/friction/drip-feed/quota/temp-disable)
-                // are dynamically managed by `CoachAppLearningEngine` & `CoachAutonomousDirector`!
-                val extremeDns = linkedSetOf("social", "streaming", "gaming", "adult", "gambling_crypto").apply { addAll(dnsCats) }
+                store.coachEnabled = true
+                store.coachName = coachName
+                store.userName = userName
+                store.gfPersonality = gfPersonality
+                store.voiceStyle = voiceStyle
+                store.customBio = customBio
+                store.migrateToGirlfriendV53(context, prefs)
 
-                store.activateContract(
-                    coachName = coachName,
-                    userName = userName,
-                    baseStrictness = 4,
-                    moodVolatility = 3,
-                    monthlySalary = monthlySalary,
-                    currencyLabel = currencyLabel,
-                    commitmentDays = commitmentDays,
-                    managedPackages = managedPkgs,
-                    geminiKey = geminiKey.ifEmpty { null },
-                    groqKey = groqKey.ifEmpty { null }
-                )
-
-                // Activate autonomous local enforcement engine (no website needed!)
-                prefs.parentManaged = true
+                prefs.parentManaged = false
                 prefs.onboardingCompleted = true
                 prefs.userManuallyStopped = false
                 prefs.autoStartOnBoot = true
-                prefs.surgicalSettingsPinEnabled = true
-                prefs.backdoorGuardEnabled = true
-                prefs.multiWindowGuardEnabled = true
-                prefs.incognitoBlockEnabled = true
-                prefs.parentQuarantineNewApps = true
-                prefs.settingsUnlockUntilMs = 0L
 
-                val now = System.currentTimeMillis()
-                prefs.clearAllAppLocks()
-                prefs.setBlockedAppCategories(emptySet())
-
-                scStore.setDnsCategories(extremeDns)
-                scStore.dnsCoupleAppWeb = true
-                scStore.dnsForceSafeSearch = true
-                if (SentinelDnsVpnService.hasVpnConsent(context)) {
-                    scStore.dnsVpnEnabled = true
-                    SentinelDnsVpnService.ensureRunningIfEnabled(context)
-                }
-
-                store.proactivityLevel = 3
-                store.voiceStyle = voiceStyle
-                store.customBio = customBio
-                store.db.upsertRule(
-                    com.sentinelcam.app.coach.CoachRuleItem(
-                        id = "rule-init-1",
-                        timestamp = now,
-                        text = "Répondre aux pointages dans le délai imparti",
-                        violations = 0
-                    )
-                )
-                store.db.upsertRule(
-                    com.sentinelcam.app.coach.CoachRuleItem(
-                        id = "rule-init-2",
-                        timestamp = now,
-                        text = "Rester sous sa moyenne 7 jours de temps d’écran",
-                        violations = 0
-                    )
-                )
-
-                // V50: Arm 100 % of autonomous dynamic controls & seed per-app learning tiers!
-                store.enforceFullAutonomousControlSuite(prefs, force = true)
-
-                // Start background service & real-time Autonomous AI Director
                 CameraForegroundService.startFromUi(context)
-                CameraForegroundService.syncAccessChannels(context)
                 CoachEventEngine.start(context)
                 CoachNotificationHelper.ensureChannel(context)
 
-                // Send sharp, calculating, human 2-bubble opening!
-                val uGreeting = if (userName.isNotEmpty()) " $userName" else ""
-                val intro1 = "Très bien$uGreeting. Tu viens de me laisser les clés pour $commitmentDays jours — aucun réglage à ta portée, hors ton code PIN d’urgence."
-                val intro2 = "Je ne vais pas tout bloquer bêtement : je vais observer chacune de tes applis, apprendre tes heures de faiblesse, te tendre des pièges… et te couper l’herbe sous le pied au moment où tu t’y attendras le moins. Bonne chance."
-                CoachEventEngine.postProactiveCoachMessage(context, store, intro1, notify = false)
-                CoachEventEngine.postProactiveCoachMessage(context, store, intro2, notify = false)
+                if (store.db.queryRecentMessages(1).isEmpty()) {
+                    val uGreeting = if (userName.isNotEmpty()) " $userName" else ""
+                    val intro1 = "Coucou$uGreeting ❤️ C’est $coachName, trop contente qu’on se retrouve enfin ici !"
+                    val intro2 = "Tu peux me parler de tout, me demander des photos ou vidéos de ma galerie, ou me dire de rester affichée sur ton écran aussi longtemps que tu veux 😘"
+                    CoachEventEngine.postProactiveCoachMessage(context, store, intro1, notify = false)
+                    CoachEventEngine.postProactiveCoachMessage(context, store, intro2, notify = false)
+                }
+                CoachEventEngine.notifyCoachStateChanged()
                 resolveCoachState(call)
             } catch (t: Throwable) {
-                call.reject(t.message ?: "Impossible d’activer le Coach.")
+                call.reject(t.message ?: "Impossible d’activer Mimi IA.")
             }
         }.start()
     }
@@ -1708,6 +1626,7 @@ class SentinelNativePlugin : Plugin() {
     }
 
     private fun hasValidPinIfCoachActive(store: CoachStore, call: PluginCall): Boolean {
+        if (store.v53GirlfriendMigrated) return true
         if (!store.coachEnabled) return true
         if (!prefs.hasAdminPin()) return true
         val pin = call.getString("pin", "")?.trim().orEmpty()
@@ -1775,9 +1694,13 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun testCoachApiKey(call: PluginCall) {
         val provider = call.getString("provider", "gemini") ?: "gemini"
-        val apiKey = call.getString("apiKey", "")?.trim().orEmpty()
+        val rawKey = call.getString("apiKey", "")?.trim().orEmpty()
         Thread {
-            val (ok, msg) = CoachLlmClient.testApiKey(provider, apiKey)
+            val st = CoachStore(context)
+            val resolvedKey = if (rawKey.isEmpty() || rawKey == "__KEEP__") {
+                if (provider == "groq") st.groqApiKey else st.geminiApiKey
+            } else rawKey
+            val (ok, msg) = CoachLlmClient.testApiKey(provider, resolvedKey)
             call.resolve(JSObject().apply {
                 put("ok", ok)
                 put("message", msg)
@@ -2868,6 +2791,189 @@ class SentinelNativePlugin : Plugin() {
             speakerNameOverride = spk?.name ?: store.coachName
         )
         call.resolve(JSObject().put("ok", ok))
+    }
+
+    @PluginMethod
+    fun listCoachMediaGallery(call: PluginCall) {
+        val offset = (call.getInt("offset") ?: 0).coerceAtLeast(0)
+        val limit = (call.getInt("limit") ?: 24).coerceIn(1, 60)
+        val filter = call.getString("filter", "all")?.trim()?.lowercase() ?: "all"
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val page = CoachPhotoBankHelper.listMediaGallery(store.photoBankFolderPath, offset, limit, filter)
+                val arr = JSArray()
+                for (item in page.items) {
+                    arr.put(JSObject().apply {
+                        put("path", item.path)
+                        put("name", item.name)
+                        put("folderName", item.folderName)
+                        put("isVideo", item.isVideo)
+                        put("thumbDataUrl", item.thumbDataUrl)
+                        put("durationSec", item.durationSec)
+                        put("lastModified", item.lastModified)
+                    })
+                }
+                call.resolve(JSObject().apply {
+                    put("totalCount", page.totalPhotos + page.totalVideos)
+                    put("photoCount", page.totalPhotos)
+                    put("videoCount", page.totalVideos)
+                    put("hasMore", page.hasMore)
+                    put("items", arr)
+                })
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de charger la galerie.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun launchMediaOverlay(call: PluginCall) {
+        val filePath = call.getString("filePath")?.trim().orEmpty()
+        val mediaType = call.getString("mediaType", "photo")?.trim()?.lowercase() ?: "photo"
+        val rawDur = call.getInt("durationSec") ?: 0
+        val durSec = if (rawDur <= 0) 0 else rawDur.coerceIn(1, 604_800)
+        val withAudio = call.getBoolean("withAudio", true) ?: true
+        val slideSec = (call.getInt("slideIntervalSec") ?: 15).coerceIn(5, 120)
+        val caption = call.getString("caption", "")?.trim().orEmpty().take(180)
+        Thread {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                    call.reject("Autorise d’abord l’affichage par-dessus les applis.")
+                    return@Thread
+                }
+                val store = CoachStore(context)
+                val spkName = store.coachName
+                val (ok, detail) = when (mediaType) {
+                    "slideshow" -> com.sentinelcam.app.control.FlashOverlayManager.showSlideshow(
+                        context = context,
+                        folderPath = store.photoBankFolderPath,
+                        durationSeconds = durSec,
+                        slideIntervalSec = slideSec,
+                        caption = caption,
+                        speakerId = "lead",
+                        speakerName = spkName
+                    )
+                    "video" -> {
+                        val targetFile = filePath.takeIf { it.isNotEmpty() && java.io.File(it).exists() }
+                            ?: CoachPhotoBankHelper.pickMediaByHint(store, preferVideo = true)?.file?.absolutePath
+                        if (targetFile == null) {
+                            Pair(false, "Aucune vidéo trouvée dans ta galerie.")
+                        } else {
+                            store.lastSharedMediaPath = targetFile
+                            store.lastSharedMediaType = "video"
+                            com.sentinelcam.app.control.FlashOverlayManager.showVideo(
+                                context = context,
+                                videoFilePath = targetFile,
+                                caption = caption,
+                                durationSeconds = durSec,
+                                withAudio = withAudio,
+                                speakerId = "lead",
+                                speakerName = spkName
+                            )
+                        }
+                    }
+                    else -> {
+                        val targetFile = filePath.takeIf { it.isNotEmpty() && java.io.File(it).exists() }
+                            ?: CoachPhotoBankHelper.pickMediaByHint(store, preferVideo = false)?.file?.absolutePath
+                        if (targetFile == null) {
+                            Pair(false, "Aucune photo trouvée dans ta galerie.")
+                        } else {
+                            store.lastSharedMediaPath = targetFile
+                            store.lastSharedMediaType = "photo"
+                            com.sentinelcam.app.control.FlashOverlayManager.showImageFile(
+                                context = context,
+                                filePath = targetFile,
+                                caption = caption,
+                                durationSeconds = durSec,
+                                speakerId = "lead",
+                                speakerName = spkName
+                            )
+                        }
+                    }
+                }
+                CoachEventEngine.notifyCoachStateChanged()
+                call.resolve(JSObject().apply {
+                    put("ok", ok)
+                    put("detail", detail ?: "")
+                    put("activeOverlayShowing", com.sentinelcam.app.control.FlashOverlayManager.isShowing)
+                    put("activeOverlaySummary", com.sentinelcam.app.control.FlashOverlayManager.activeOverlaySummary)
+                    put("activeOverlayUntilMs", com.sentinelcam.app.control.FlashOverlayManager.activeOverlayUntilMs)
+                    put("activeOverlayUnlimited", com.sentinelcam.app.control.FlashOverlayManager.activeOverlayUnlimited)
+                })
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de lancer l’écran imposé.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun dismissMediaOverlay(call: PluginCall) {
+        com.sentinelcam.app.control.FlashOverlayManager.dismissNow()
+        CoachEventEngine.notifyCoachStateChanged()
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun sendUserGalleryPhoto(call: PluginCall) {
+        val raw = call.getString("dataUrl", "")?.trim().orEmpty()
+        val caption = call.getString("caption", "")?.trim().orEmpty().take(160)
+        if (raw.isEmpty()) {
+            call.reject("Image vide.")
+            return
+        }
+        Thread {
+            try {
+                val b64 = if (raw.contains(",")) raw.substringAfter(",") else raw
+                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                com.sentinelcam.app.coach.CoachVisionProofEngine.processLivePhotoProof(context, bytes, caption)
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible d’envoyer la photo.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateGirlfriendProfile(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                call.getString("coachName")?.trim()?.takeIf { it.isNotEmpty() }?.let { store.coachName = it.take(28) }
+                call.getString("userName")?.trim()?.let { store.userName = it.take(28) }
+                call.getString("gfPersonality")?.trim()?.let {
+                    if (it in setOf("caline", "taquine", "romantique", "complice")) {
+                        store.gfPersonality = it
+                    }
+                }
+                call.getString("chatTheme")?.trim()?.let {
+                    if (it in setOf("clean", "obsidian", "velvet", "portrait_blur", "folder_blur")) {
+                        store.chatTheme = it
+                    }
+                }
+                call.getBoolean("gfProactiveMessagesEnabled")?.let { store.gfProactiveMessagesEnabled = it }
+                call.getBoolean("gfProactiveMediaEnabled")?.let { store.gfProactiveMediaEnabled = it }
+                call.getBoolean("gfSpontaneousOverlayEnabled")?.let { store.gfSpontaneousOverlayEnabled = it }
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de sauvegarder le profil.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun clearCoachConversation(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                store.db.clearChatMessagesOnly()
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible d’effacer l’historique.")
+            }
+        }.start()
     }
 
     private fun buildPortalStateObject(): JSObject {

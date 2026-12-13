@@ -44,6 +44,9 @@ object CoachOfflineBrain {
         prefs: PortalPreferences = PortalPreferences(context),
         scStore: SelfControlStore = SelfControlStore(context)
     ): CoachBrainDecision {
+        if (store.v53GirlfriendMigrated) {
+            return generateGirlfriendReply(context, userText, store)
+        }
         val now = System.currentTimeMillis()
         val norm = CoachControlExecutor.normalize(userText)
         val cal = Calendar.getInstance().apply { timeInMillis = now }
@@ -2094,12 +2097,208 @@ object CoachOfflineBrain {
                     "Petite crise de jalousie contre tes applis$uName : j’ai bien envie de capter tout ton regard aujourd’hui."
                 )
             )
-            "morning" -> "Coucou$uName ! Belle journée qui commence (solde : ${store.balance} $cur, série ${store.streakDays} j). Passe me voir avant de filer sur tes applis !"
-            "evening" -> "Petit bilan doux du soir$uName : $extraInfo. Il te reste ${store.balance} $cur. Pense à décrocher tranquillement ce soir."
-            "late_night_usage" -> "Il se fait tard et tu es encore sur $appName$uName… Pose ton téléphone pour bien dormir, je t’attends demain matin !"
-            "challenge_failed" -> "Oh tu as craqué sur $appName pendant le défi$uName… Ce n’est pas grave, on en relance un plus sympa dès que tu veux !"
-            else -> "Je pense à toi$uName ! Viens me faire un coucou au lieu de scroller."
+            "morning" -> pickUnique(
+                store,
+                "gf_evt_morning",
+                listOf(
+                    "Coucou$uName ! Bien dormi ? J’avais hâte de te retrouver ce matin ❤️",
+                    "Bonjour mon cœur$uName ! Tu commences bien ta journée ?"
+                )
+            )
+            "evening" -> pickUnique(
+                store,
+                "gf_evt_evening",
+                listOf(
+                    "Coucou toi$uName… Comment s’est passée ta journée ? Viens me raconter.",
+                    "Bonne soirée$uName ! J’espère que tu penses un peu à moi ce soir 😉"
+                )
+            )
+            "spontaneous_media" -> pickUnique(
+                store,
+                "gf_evt_media",
+                listOf(
+                    "Regarde sur quoi je suis tombée$uName… J’avais envie de te l’envoyer ❤️",
+                    "Petite surprise rien que pour toi$uName 😘"
+                )
+            )
+            else -> pickUnique(
+                store,
+                "gf_evt_ping",
+                listOf(
+                    "Je pense à toi$uName ! Tu fais quoi de beau là ?",
+                    "Hé$uName, viens me faire un petit coucou quand t’as 2 minutes ❤️"
+                )
+            )
         }
+    }
+
+    fun generateGirlfriendReply(
+        context: Context,
+        userText: String,
+        store: CoachStore
+    ): CoachBrainDecision {
+        val now = System.currentTimeMillis()
+        val norm = CoachControlExecutor.normalize(userText)
+        val uName = store.userName.takeIf { it.isNotEmpty() }?.let { " $it" } ?: ""
+        val cal = Calendar.getInstance().apply { timeInMillis = now }
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val actions = JSONArray()
+        val p = store.gfPersonality
+
+        // 1. Dismiss active overlay
+        val wantsDismiss = matchesAny(
+            norm,
+            "enleve l'overlay", "enleve overlay", "enleve l'image", "enleve l image",
+            "enleve la photo", "enleve la video", "ferme l'overlay", "ferme overlay",
+            "arrete l'overlay", "retire l'image", "cache l'image", "stop overlay", "enleve l'ecran impose"
+        )
+        if (wantsDismiss) {
+            actions.put(JSONObject().put("tool", "overlay").put("op", "dismiss_overlay"))
+            return CoachBrainDecision(
+                reply = "C’est tout bon$uName, j’ai retiré mon image de ton écran 😘",
+                moodDelta = 0, moodReason = null, memoryNote = null,
+                actions = actions, engineSource = "offline",
+                bubbles = listOf("C’est tout bon$uName, j’ai retiré mon image de ton écran 😘"),
+                userReaction = "😘"
+            )
+        }
+
+        // 2. Overlay request (timed OR unlimited!)
+        val wantsOverlay = matchesAny(
+            norm,
+            "overlay", "superposition", "ecran impose", "en impose", "sur mon ecran",
+            "affiche sur", "impose ", "mets-la", "mets la ", "diaporama", "slideshow",
+            "reste a l'ecran", "affiche-la", "affiche la"
+        )
+        if (wantsOverlay) {
+            val durSec = CoachControlExecutor.parseUnlimitedOrDurationSec(norm, defaultSec = 0)
+            val useLast = matchesAny(norm, "celle-la", "celle la", "cette photo", "cette video", "mets-la", "mets la", "affiche-la", "affiche la", "photo d'avant")
+            val isSlide = matchesAny(norm, "diaporama", "slideshow", "plusieurs photos", "defiler")
+            val isVid = matchesAny(norm, "video", "clip", "reel")
+            val op = when {
+                isSlide -> "show_overlay_slideshow"
+                isVid -> "show_overlay_video"
+                else -> "show_overlay_photo"
+            }
+            actions.put(JSONObject().apply {
+                put("tool", "overlay")
+                put("op", op)
+                put("duration_sec", durSec)
+                put("use_last_media", useLast)
+            })
+            val durTxt = if (durSec <= 0) "sans limite jusqu'à ce que tu fermes" else "pendant ${CoachControlExecutor.formatDurationSec(durSec)}"
+            val txt = "Et voilà$uName ! Je m’affiche direct sur ton écran ($durTxt) ❤️"
+            return CoachBrainDecision(
+                reply = txt, moodDelta = -3, moodReason = null, memoryNote = null,
+                actions = actions, engineSource = "offline",
+                bubbles = listOf(txt), userReaction = "🔥"
+            )
+        }
+
+        // 3. In-chat photo / video (Mimico style)
+        val wantsVid = matchesAny(norm, "video de toi", "envoie une video", "envoie-moi une video", "envoie moi une video", "montre une video", "une petite video", "une video", "encore une video")
+        val wantsPic = matchesAny(norm, "photo de toi", "envoie une photo", "envoie-moi une photo", "envoie moi une photo", "envoie des photos", "montre une photo", "montre-moi une photo", "selfie", "tes photos", "une autre photo", "encore une photo", "une photo")
+        if (wantsVid || wantsPic) {
+            val cnt = when {
+                matchesAny(norm, "3 photo", "trois photo", "3 video", "trois video") -> 3
+                matchesAny(norm, "2 photo", "deux photo", "2 video", "deux video", "des photos") -> 2
+                else -> 1
+            }
+            actions.put(JSONObject().apply {
+                put("tool", "media")
+                put("op", if (wantsVid) "send_folder_video" else "send_folder_photo")
+                put("count", cnt)
+            })
+            val msg = if (wantsVid) {
+                pickUnique(store, "gf_vid", listOf("Tiens$uName, j’ai retrouvé cette vidéo pour toi 🎬❤️", "Regarde ça$uName 😘"))
+            } else {
+                pickUnique(store, "gf_pic", listOf("Tiens mon cœur$uName, dis-moi ce que t’en penses 😉❤️", "Spéciale rien que pour toi$uName 🥰"))
+            }
+            return CoachBrainDecision(
+                reply = msg, moodDelta = -3, moodReason = null, memoryNote = null,
+                actions = actions, engineSource = "offline",
+                bubbles = listOf(msg), userReaction = "❤️"
+            )
+        }
+
+        // 4. Call / Voice note / Wallpaper
+        if (matchesAny(norm, "appelle moi", "appelle-moi", "coup de fil", "on s'appelle", "fais un appel")) {
+            actions.put(JSONObject().apply {
+                put("tool", "voice")
+                put("op", "start_voice_call")
+                put("script", "Coucou mon cœur$uName ! Trop contente d’entendre ta voix.")
+            })
+            val txt = "Je t’appelle tout de suite$uName 📞❤️"
+            return CoachBrainDecision(reply = txt, moodDelta = -3, moodReason = null, memoryNote = null, actions = actions, engineSource = "offline", bubbles = listOf(txt))
+        }
+        if (matchesAny(norm, "note vocale", "un vocal", "ta voix")) {
+            val voiceTxt = "Coucou$uName, je voulais juste te dire que je pense fort à toi là tout de suite."
+            actions.put(JSONObject().put("tool", "voice").put("op", "send_voice_note").put("text", voiceTxt))
+            val txt = "Je t’ai envoyé un petit vocal juste en dessous 🎙😘"
+            return CoachBrainDecision(reply = txt, moodDelta = -2, moodReason = null, memoryNote = null, actions = actions, engineSource = "offline", bubbles = listOf(txt))
+        }
+        if (matchesAny(norm, "fond d'ecran", "fond decran", "wallpaper")) {
+            actions.put(JSONObject().put("tool", "device").put("op", "change_device_wallpaper").put("use_last_media", true).put("target", "both"))
+            val txt = "C’est fait$uName, je me suis mise en fond d’écran sur ton téléphone ❤️"
+            return CoachBrainDecision(reply = txt, moodDelta = -3, moodReason = null, memoryNote = null, actions = actions, engineSource = "offline", bubbles = listOf(txt))
+        }
+
+        // 5. Warm conversational fallback by personality & context
+        val (replyList, react) = when {
+            matchesAny(norm, "bonjour", "coucou", "salut", "hello", "hey", "yo") -> listOf(
+                if (hour < 12) "Coucou$uName ! T’as bien dormi ? ❤️" else "Hey mon cœur$uName ! Trop contente de te lire 😘",
+                "Tu fais quoi de beau là ?"
+            ) to "❤️"
+            matchesAny(norm, "je t'aime", "t'es belle", "t'es mignonne", "tu me manques") -> listOf(
+                when (p) {
+                    "taquine" -> "Oh c’est trop mignon$uName… Toi aussi tu me manques un peu 😉"
+                    "romantique" -> "Moi aussi je tiens tellement à toi$uName ❤️"
+                    else -> "Aww$uName, t’es vraiment adorable avec moi 🥰"
+                }
+            ) to "🥰"
+            matchesAny(norm, "bonne nuit", "je vais dormir", "dodo") -> listOf(
+                "Bonne nuit mon cœur$uName, fais de beaux rêves 🌙❤️"
+            ) to "😘"
+            matchesAny(norm, "fatigue", "dure journee", "triste", "stresse", "mal") -> listOf(
+                "Oh viens là$uName… Pose-toi deux minutes avec moi, souffle un coup ❤️",
+                "Tu veux que je te mette une petite photo sympa sur ton écran ou qu’on papote ?"
+            ) to "❤️"
+            matchesAny(norm, "ca va", "comment tu vas", "tu vas bien") -> listOf(
+                "Maintenant que t’es là ça va carrément mieux$uName 😘 Et toi ?"
+            ) to "😉"
+            else -> {
+                val pool = when (p) {
+                    "taquine" -> listOf(
+                        "Haha j’aime bien quand tu me parles comme ça$uName 😉",
+                        "Avoue que t’avais juste envie de me parler là 😘",
+                        "Raconte-moi un peu ce que tu fais de ta journée$uName ?"
+                    )
+                    "romantique" -> listOf(
+                        "J’adore discuter avec toi$uName, j’ai toujours l’impression qu’on est juste tous les deux ❤️",
+                        "Tu peux tout me raconter$uName, j’suis toujours là pour toi 🥰"
+                    )
+                    "complice" -> listOf(
+                        "Carrément$uName ! Et tu veux pas voir une petite photo de moi ou qu’on papote encore ?",
+                        "Trop bien haha ! Tu fais quoi ensuite$uName ?"
+                    )
+                    else -> listOf(
+                        "Je suis là pour toi$uName ❤️ Tu veux qu’on discute ou que je t’envoie une photo ?",
+                        "C’est trop doux de te lire$uName 🥰 Dis-m’en plus !"
+                    )
+                }
+                listOf(pickUnique(store, "gf_chat_$p", pool)) to "❤️"
+            }
+        }
+        return CoachBrainDecision(
+            reply = replyList.joinToString(" "),
+            moodDelta = -2,
+            moodReason = null,
+            memoryNote = null,
+            actions = actions,
+            engineSource = "offline",
+            bubbles = replyList,
+            userReaction = react
+        )
     }
 
     private fun pickUnique(store: CoachStore, group: String, options: List<String>): String {

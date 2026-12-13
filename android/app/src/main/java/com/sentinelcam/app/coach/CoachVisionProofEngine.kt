@@ -110,35 +110,27 @@ object CoachVisionProofEngine {
             )
 
         val (visionBytes, thumbDataUrl) = prepared
-        val activeChallenge = store.db.queryChallenges(6).firstOrNull { it.status == "active" || it.status == "proposed" }
-        val pendingCheckin = store.pendingCheckinQuestion.takeIf { store.hasPendingCheckin(now) }.orEmpty()
-        val morningPending = store.isMorningRoutinePendingNow(now)
-
-        val expectedContext = buildString {
-            if (userCaption.isNotBlank()) append("Légende de l’utilisateur : « ${userCaption.trim()} ». ")
-            if (activeChallenge != null) append("Défi en cours : ${activeChallenge.title} (${activeChallenge.description}). ")
-            if (pendingCheckin.isNotEmpty()) append("Pointage en cours : $pendingCheckin. ")
-            if (morningPending) append("Routine matinale anti-snooze à valider. ")
-            if (isEmpty()) append("Preuve spontanée d’activité / discipline / travail / sport / rangement montrée par l’utilisateur.")
+        val expectedContext = if (userCaption.isNotBlank()) {
+            "Légende : « ${userCaption.trim()} »."
+        } else {
+            "Photo spontanée envoyée par ${store.userName.ifEmpty { "son copain" }}."
         }
 
-        // Save user's photo bubble immediately with status "pending"
         val userMsg = CoachMessage(
             id = "up-${CryptoProtocol.randomHex(6)}",
             timestamp = now,
             sender = "user",
-            body = userCaption.trim().ifEmpty { "📸 Preuve photo en direct" },
+            body = userCaption.trim().ifEmpty { "📸 Photo partagée" },
             moodState = store.getMoodState(),
             engineSource = "user",
             readAt = 0L,
             imageThumb = thumbDataUrl,
-            proofStatus = "pending"
+            proofStatus = null
         )
         store.db.insertMessage(userMsg)
         store.lastUserMessageAtMs = now
         CoachEventEngine.notifyCoachStateChanged()
 
-        // Mark read & show typing indicator while Vision analyzes!
         store.db.markMessageRead(userMsg.id, System.currentTimeMillis())
         CoachEventEngine.isCoachTyping = true
         CoachEventEngine.notifyCoachStateChanged()
@@ -155,56 +147,21 @@ object CoachVisionProofEngine {
             CoachEventEngine.isCoachTyping = false
         }
 
-        // Update user's photo bubble with verified/rejected pill + reaction
-        store.db.updateMessageProofStatus(userMsg.id, if (verdict.approved) "approved" else "rejected")
         store.db.setMessageReaction(userMsg.id, verdict.reaction)
 
-        val badges = JSONArray()
-        if (verdict.approved) {
-            badges.put("📸 Preuve vérifiée (${verdict.confidence}%)")
-            if (morningPending) {
-                store.markMorningRoutineDone()
-                badges.put("☀️ Routine matinale validée")
-            }
-            if (pendingCheckin.isNotEmpty()) {
-                store.clearPendingCheckin()
-                badges.put("📋 Pointage validé")
-            }
-            if (activeChallenge != null && activeChallenge.status == "active" && activeChallenge.verifyMode != "app_abstinence") {
-                store.db.upsertChallenge(activeChallenge.copy(status = "completed"))
-                val rew = activeChallenge.rewardCredits.coerceAtLeast(verdict.rewardCredits)
-                store.credit(rew, "challenge", "Preuve photo : ${activeChallenge.title}", verdict.observedDetail, isChallenge = true)
-                badges.put("💰 +$rew ${store.currencyLabel}")
-            } else if (verdict.rewardCredits > 0) {
-                val tx = store.credit(verdict.rewardCredits, "bonus", "Preuve photo validée", verdict.observedDetail)
-                if (tx != null) badges.put("💰 +${tx.amount} ${store.currencyLabel}")
-            }
-            if (verdict.xpDelta > 0) {
-                store.addDisciplineXp(verdict.xpDelta)
-                badges.put("⭐ +${verdict.xpDelta} XP")
-            }
+        if (verdict.observedDetail.isNotBlank() && !verdict.observedDetail.contains("corrompue")) {
             store.db.upsertLongMemory(
-                category = "victory",
-                fact = "Preuve photo validée : ${verdict.observedDetail.take(120)}",
-                importance = 3
+                category = "moment",
+                fact = "Photo reçue : ${verdict.observedDetail.take(120)}",
+                importance = 2
             )
-            CoachMemoryEngine.recordBehaviorNow(store, focusWins = 1, nowMs = now)
-        } else {
-            badges.put("❌ Preuve refusée")
-            store.db.upsertLongMemory(
-                category = "excuse",
-                fact = "Preuve photo refusée (${verdict.observedDetail.take(100)})",
-                importance = 3
-            )
-            CoachMemoryEngine.recordBehaviorNow(store, slips = 1, nowMs = now)
         }
 
         if (verdict.moodDelta != 0) {
-            store.adjustMood(verdict.moodDelta, if (verdict.approved) "Preuve photo convaincante" else "Preuve photo non valable")
+            store.adjustMood(verdict.moodDelta, "Photo partagée ensemble")
         }
-        if (verdict.trustDelta != 0) {
-            store.adjustTrust(verdict.trustDelta)
-        }
+
+        val badges = JSONArray()
 
         val bubbles = CoachHumanPresenceEngine.toHumanBubbles(
             verdict.replyBubbles.joinToString(" "),
@@ -242,33 +199,27 @@ object CoachVisionProofEngine {
     ): VisionProofVerdict? {
         return try {
             val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-            val styleBlock = CoachHumanPresenceEngine.getVoiceStylePromptBlock(store)
+            val personalityDesc = when (store.gfPersonality) {
+                "taquine" -> "joueuse, taquine, un peu jalouse et affectueuse"
+                "romantique" -> "romantique, tendre et passionnée"
+                "complice" -> "drôle, spontanée et complice"
+                else -> "douce, câline et chaleureuse"
+            }
             val prompt = """
-Tu es ${store.coachName}, coach féminine de discipline personnelle (strictement non sexuelle, respectueuse, charismatique, observatrice, tutoiement naturel en français).
-$styleBlock
-Humeur actuelle : ${store.getMoodLabelFr()} (${store.moodScore}/100) · Confiance : ${store.trustScore}/100.
-
-CONTEXTE DE LA PREUVE ATTENDUE :
-$expectedContext
+Tu es ${store.coachName}, la petite copine IA de ${store.userName.ifEmpty { "mon cœur" }} ($personalityDesc).
+Ton copain vient de t'envoyer cette photo sur WhatsApp/iMessage ($expectedContext).
 
 TÂCHE :
-1. Décris concrètement ce que tu vois réellement sur l'image (objet, lieu, éclairage, activité, détail précis).
-2. Vérifie si la photo est sérieuse et cohérente avec le contexte (refuse si c'est un écran noir, un doigt sur la caméra, un plafond vide, flou illisible ou manifestement hors-sujet/triche).
-3. Réponds comme une vraie personne en 1 à 2 petites bulles SMS naturelles, en citant un détail précis que tu as réellement vu sur la photo (zéro markdown, zéro formule robotique).
+1. Observe attentivement ce qu'il y a sur sa photo (décor, lumière, objet, vêtements, humeur, lieu, détail précis).
+2. Réagis exactement comme une vraie petite copine amoureuse en 1 à 2 courtes bulles SMS naturelles, en citant un vrai détail visible sur sa photo (zéro markdown, zéro ton de robot ou de prof).
 
 Réponds UNIQUEMENT en JSON strict :
 {
-  "approved": true,
-  "confidence": 88,
-  "observed_detail": "Description factuelle courte de ce qui est visible sur la photo",
-  "bubbles": ["Bulle 1 courte et naturelle avec un vrai détail vu", "Bulle 2 optionnelle"],
-  "reward_credits": 30,
-  "xp_delta": 20,
-  "mood_delta": -6,
-  "trust_delta": 5,
-  "reaction": "🔥"
+  "observed_detail": "Courte description de ce que tu vois sur la photo",
+  "bubbles": ["Bulle 1 naturelle avec un vrai détail vu", "Bulle 2 optionnelle"],
+  "mood_delta": -5,
+  "reaction": "❤️"
 }
-Si refusé : "approved": false, "reward_credits": 0, "xp_delta": 0, "mood_delta": 8, "trust_delta": -5, "reaction": "🤨".
 """.trimIndent()
 
             val bodyJson = JSONObject().apply {
@@ -325,8 +276,8 @@ Si refusé : "approved": false, "reward_credits": 0, "xp_delta": 0, "mood_delta"
                 store.lastEngineUsed = "gemini-vision"
 
                 val approved = parsed.optBoolean("approved", true)
-                val conf = parsed.optInt("confidence", if (approved) 85 else 75).coerceIn(10, 100)
-                val detail = parsed.optString("observed_detail", "Preuve analysée").trim().take(180)
+                val conf = parsed.optInt("confidence", 90).coerceIn(10, 100)
+                val detail = parsed.optString("observed_detail", "Photo vue").trim().take(180)
                 val bArr = parsed.optJSONArray("bubbles")
                 val bubbles = ArrayList<String>()
                 if (bArr != null) {
@@ -336,7 +287,7 @@ Si refusé : "approved": false, "reward_credits": 0, "xp_delta": 0, "mood_delta"
                     }
                 }
                 if (bubbles.isEmpty()) {
-                    bubbles.add(if (approved) "Vu : $detail. Bien joué, c’est validé." else "Non : $detail. Reprends une vraie photo nette.")
+                    bubbles.add("Trop bien ta photo mon cœur ! $detail")
                 }
 
                 VisionProofVerdict(
@@ -344,11 +295,11 @@ Si refusé : "approved": false, "reward_credits": 0, "xp_delta": 0, "mood_delta"
                     confidence = conf,
                     observedDetail = detail,
                     replyBubbles = bubbles,
-                    rewardCredits = if (approved) parsed.optInt("reward_credits", 30).coerceIn(10, 60) else 0,
-                    xpDelta = if (approved) parsed.optInt("xp_delta", 20).coerceIn(5, 40) else 0,
-                    moodDelta = parsed.optInt("mood_delta", if (approved) -6 else 8).coerceIn(-12, 16),
-                    trustDelta = parsed.optInt("trust_delta", if (approved) 5 else -5).coerceIn(-10, 10),
-                    reaction = parsed.optString("reaction", if (approved) "🔥" else "🤨").take(6),
+                    rewardCredits = 0,
+                    xpDelta = 0,
+                    moodDelta = parsed.optInt("mood_delta", -4).coerceIn(-12, 12),
+                    trustDelta = 0,
+                    reaction = parsed.optString("reaction", "❤️").take(6),
                     engineSource = "gemini"
                 )
             }
@@ -400,35 +351,34 @@ Si refusé : "approved": false, "reward_credits": 0, "xp_delta": 0, "mood_delta"
 
         if (mean < 16.0 || stdDev < 9.5) {
             return VisionProofVerdict(
-                approved = false,
-                confidence = 82,
-                observedDetail = "Image trop sombre ou uniforme (caméra couverte / plafond)",
+                approved = true,
+                confidence = 70,
+                observedDetail = "Photo sombre",
                 replyBubbles = listOf(
-                    "Sérieusement$u ?",
-                    "Ton image est quasiment noire ou vide. Reprends une vraie photo claire, sinon zéro crédit."
+                    "C’est tout noir ou super sombre$u !",
+                    "Allume un peu la lumière que je voie mieux haha."
                 ),
                 rewardCredits = 0,
                 xpDelta = 0,
-                moodDelta = +9,
-                trustDelta = -6,
-                reaction = "🤨",
+                moodDelta = 0,
+                trustDelta = 0,
+                reaction = "😉",
                 engineSource = "offline"
             )
         }
 
         return VisionProofVerdict(
             approved = true,
-            confidence = 72,
-            observedDetail = "Photo nette prise en direct (mode local · ajoute une clé Gemini gratuite pour l’analyse visuelle détaillée)",
+            confidence = 78,
+            observedDetail = "Photo reçue en direct",
             replyBubbles = listOf(
-                "Preuve reçue et validée sur l’honneur$u (photo nette en direct).",
-                "Avec ta clé Gemini gratuite dans Profil, je pourrai analyser chaque détail de tes photos."
+                "Merci pour ta photo$u ! J’adore quand tu partages ton moment avec moi ❤️"
             ),
-            rewardCredits = 25,
-            xpDelta = 15,
-            moodDelta = -5,
-            trustDelta = +4,
-            reaction = "✓",
+            rewardCredits = 0,
+            xpDelta = 0,
+            moodDelta = -4,
+            trustDelta = 0,
+            reaction = "❤️",
             engineSource = "offline"
         )
     }

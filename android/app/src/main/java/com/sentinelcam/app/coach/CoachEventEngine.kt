@@ -264,19 +264,37 @@ object CoachEventEngine {
                 } catch (_: Throwable) {
                 }
             }
+            val gfMode = try { CoachStore(ctx).v53GirlfriendMigrated } catch (_: Throwable) { false }
             val interactiveNow = try {
                 (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
             } catch (_: Throwable) {
                 true
             }
-            // Heavy background housekeeping (payday, passes, challenges, contracts, weekly report) every 30s screen ON
-            mainHandler.postDelayed(this, if (interactiveNow) 30_000L else 60_000L)
+            mainHandler.postDelayed(this, when {
+                gfMode -> 300_000L
+                interactiveNow -> 30_000L
+                else -> 60_000L
+            })
         }
     }
 
     fun start(context: Context) {
         val appCtx = context.applicationContext
         appCtxRef = appCtx
+        val st = CoachStore(appCtx)
+        try {
+            st.migrateToGirlfriendV53(appCtx, PortalPreferences(appCtx))
+        } catch (_: Throwable) {
+        }
+        if (st.v53GirlfriendMigrated) {
+            if (!started) {
+                started = true
+                mainHandler.removeCallbacks(heartbeatRunnable)
+                mainHandler.postDelayed(heartbeatRunnable, 60_000L)
+            }
+            mainHandler.removeCallbacks(liveWatchdogRunnable)
+            return
+        }
         if (!unlockReceiverRegistered) {
             try {
                 val filter = IntentFilter().apply {
@@ -297,7 +315,6 @@ object CoachEventEngine {
         }
         started = true
         try {
-            val st = CoachStore(appCtx)
             if (st.coachEnabled) {
                 st.enforceFullAutonomousControlSuite(PortalPreferences(appCtx), force = false)
             }
@@ -351,9 +368,11 @@ object CoachEventEngine {
         val cleanText = rawUserText.trim().take(1200)
         val now = System.currentTimeMillis()
 
-        // Ensure payday/savings are up to date right when user interacts
-        store.checkAndProcessPaydayIfDue(now)
-        store.checkAndProcessSavingsBonusIfDue(now)
+        val isGf = store.v53GirlfriendMigrated
+        if (!isGf) {
+            store.checkAndProcessPaydayIfDue(now)
+            store.checkAndProcessSavingsBonusIfDue(now)
+        }
 
         val userMsg = CoachMessage(
             id = "u-${CryptoProtocol.randomHex(6)}",
@@ -366,12 +385,14 @@ object CoachEventEngine {
         )
         store.db.insertMessage(userMsg)
         store.lastUserMessageAtMs = now
-        CoachMemoryEngine.ingestUserMessagePatterns(store, cleanText, now)
-        CoachPromiseEngine.ingestUserMessage(appCtx, store, cleanText, now)
+        if (!isGf) {
+            CoachMemoryEngine.ingestUserMessagePatterns(store, cleanText, now)
+            CoachPromiseEngine.ingestUserMessage(appCtx, store, cleanText, now)
+        }
         notifyCoachStateChanged()
 
-        val activeCouncil = CoachCouncilEngine.getActiveMembers(store)
-        val willDeliberate = CoachCouncilEngine.shouldDeliberate(cleanText, store, activeCouncil)
+        val activeCouncil = if (isGf) emptyList() else CoachCouncilEngine.getActiveMembers(store)
+        val willDeliberate = !isGf && CoachCouncilEngine.shouldDeliberate(cleanText, store, activeCouncil)
         if (willDeliberate) {
             isCouncilDeliberating = true
             deliberationStatusLabel = CoachCouncilEngine.formatDeliberationStatus(activeCouncil)
@@ -386,9 +407,9 @@ object CoachEventEngine {
             deliberationStatusLabel = ""
         }
 
-        // Realistic human "Envoyé -> Vu" beat (slightly longer when in tension / Inflexible mood!)
-        val grudgeActive = store.grudgeUntilMs > now
-        val targetReadDelay = CoachHumanPresenceEngine.computeReadReceiptDelayMs(store.getMoodState(), grudgeActive)
+        val grudgeActive = !isGf && store.grudgeUntilMs > now
+        val rawDelay = CoachHumanPresenceEngine.computeReadReceiptDelayMs(store.getMoodState(), grudgeActive)
+        val targetReadDelay = if (isGf) minOf(450L, rawDelay) else rawDelay
         val elapsedMs = System.currentTimeMillis() - decisionStartMs
         if (elapsedMs < targetReadDelay) {
             try {
@@ -399,15 +420,14 @@ object CoachEventEngine {
         store.db.markMessageRead(userMsg.id, System.currentTimeMillis())
 
         val userNorm = CoachControlExecutor.normalize(cleanText)
-        val isManipSignal = decision.trustDelta <= -8 ||
-            (decision.moodReason?.contains("manipulation", ignoreCase = true) == true)
+        val isManipSignal = !isGf && (decision.trustDelta <= -8 ||
+            (decision.moodReason?.contains("manipulation", ignoreCase = true) == true))
         val reaction = decision.userReaction?.trim()?.take(8)?.takeIf { it.isNotEmpty() }
             ?: CoachHumanPresenceEngine.pickAutoReaction(userNorm, decision.moodDelta, decision.trustDelta, isManipSignal)
         if (!reaction.isNullOrEmpty()) {
             store.db.setMessageReaction(userMsg.id, reaction)
         }
 
-        // If offline brain already executed a direct quote/challenge confirmation, don't duplicate
         if (decision.engineSource == "offline_handled") {
             store.lastCoachMessageAtMs = System.currentTimeMillis()
             notifyCoachStateChanged()
@@ -425,36 +445,36 @@ object CoachEventEngine {
             if (decision.moodDelta != 0 || !decision.moodReason.isNullOrBlank()) {
                 store.adjustMood(decision.moodDelta, decision.moodReason)
             }
-            if (decision.trustDelta != 0) {
+            if (!isGf && decision.trustDelta != 0) {
                 store.adjustTrust(decision.trustDelta)
             }
             if (!decision.memoryNote.isNullOrBlank()) {
                 store.db.insertMemory(decision.memoryNote, weight = 2)
             }
 
-            // Emotional momentum carryover ("grudge" vs "softSpot") across turns
             val postNow = System.currentTimeMillis()
-            when {
-                decision.moodDelta >= 10 || decision.trustDelta <= -6 -> {
-                    store.grudgeUntilMs = maxOf(store.grudgeUntilMs, postNow + 90 * 60_000L)
-                    store.lastInteractionTone = "tense"
+            if (!isGf) {
+                when {
+                    decision.moodDelta >= 10 || decision.trustDelta <= -6 -> {
+                        store.grudgeUntilMs = maxOf(store.grudgeUntilMs, postNow + 90 * 60_000L)
+                        store.lastInteractionTone = "tense"
+                    }
+                    decision.trustDelta >= 5 || decision.moodDelta <= -6 -> {
+                        store.softSpotUntilMs = maxOf(store.softSpotUntilMs, postNow + 120 * 60_000L)
+                        store.grudgeUntilMs = 0L
+                        store.lastInteractionTone = "warm"
+                    }
+                    else -> {
+                        store.lastInteractionTone = "neutral"
+                    }
                 }
-                decision.trustDelta >= 5 || decision.moodDelta <= -6 -> {
-                    store.softSpotUntilMs = maxOf(store.softSpotUntilMs, postNow + 120 * 60_000L)
-                    store.grudgeUntilMs = 0L
-                    store.lastInteractionTone = "warm"
+                val looksLikeUnlock = listOf("debloqu", "ouvre", "ouvrir", "pass", "acces", "laisse moi", "laisse-moi")
+                    .any { userNorm.contains(it) }
+                if (decision.engineSource != "offline") {
+                    if (looksLikeUnlock) store.unlockRequestsInRow += 1 else store.unlockRequestsInRow = 0
+                } else if (!looksLikeUnlock && !store.hasPendingJustification(postNow)) {
+                    store.unlockRequestsInRow = 0
                 }
-                else -> {
-                    store.lastInteractionTone = "neutral"
-                }
-            }
-
-            val looksLikeUnlock = listOf("debloqu", "ouvre", "ouvrir", "pass", "acces", "laisse moi", "laisse-moi")
-                .any { userNorm.contains(it) }
-            if (decision.engineSource != "offline") {
-                if (looksLikeUnlock) store.unlockRequestsInRow += 1 else store.unlockRequestsInRow = 0
-            } else if (!looksLikeUnlock && !store.hasPendingJustification(postNow)) {
-                store.unlockRequestsInRow = 0
             }
 
             val executedPrimary = if (decision.actions.length() > 0) {
@@ -463,7 +483,7 @@ object CoachEventEngine {
                 emptyList()
             }
 
-            val speakerBubbles: List<CouncilMemberBubble> = if (decision.speakerBubbles.isNotEmpty()) {
+            val speakerBubbles: List<CouncilMemberBubble> = if (!isGf && decision.speakerBubbles.isNotEmpty()) {
                 decision.speakerBubbles
             } else {
                 val lead = activeCouncil.firstOrNull()
@@ -476,11 +496,9 @@ object CoachEventEngine {
                 rawB.map { CouncilMemberBubble(lead?.id ?: "lead", lead?.name ?: store.coachName, it) }
             }
             combinedReply = speakerBubbles.joinToString("\n") {
-                if (activeCouncil.size >= 2) "${it.memberName} : ${it.text}" else it.text
+                if (!isGf && activeCouncil.size >= 2) "${it.memberName} : ${it.text}" else it.text
             }
 
-            // V46 Guaranteed Action & Direct-Intent Enforcer:
-            // Executes any explicitly requested action OR promised reply action immediately (zero having to insist!)
             val primarySpk = speakerBubbles.firstOrNull()
             val executedExtra = CoachControlExecutor.enforceReplyTextConsistency(
                 context = appCtx,
@@ -507,6 +525,10 @@ object CoachEventEngine {
                 if (ex.createdContractId != null) createdContractId = ex.createdContractId
             }
 
+            val mediaActions = executed.filter { it.ok && !it.sharedMediaPath.isNullOrEmpty() }
+            val firstMedia = mediaActions.firstOrNull()
+            val extraMedia = if (mediaActions.size > 1) mediaActions.drop(1) else emptyList()
+
             val choicesArr = JSONArray()
             for (ch in decision.choices.take(3)) {
                 val clean = ch.trim().take(52)
@@ -514,8 +536,7 @@ object CoachEventEngine {
             }
             val currentMood = store.getMoodState()
 
-            // V51 Human Mind-Game Realism: occasional furtive "retracted message" before an icy reply!
-            if (store.grudgeUntilMs > postNow && speakerBubbles.isNotEmpty() && Random.nextInt(100) < 16) {
+            if (!isGf && store.grudgeUntilMs > postNow && speakerBubbles.isNotEmpty() && Random.nextInt(100) < 16) {
                 val leadSpk = speakerBubbles.first()
                 try { Thread.sleep(650L) } catch (_: Throwable) {}
                 store.db.insertMessage(
@@ -536,7 +557,8 @@ object CoachEventEngine {
             }
 
             for ((idx, sbItem) in speakerBubbles.withIndex()) {
-                val typingMs = CoachHumanPresenceEngine.computeBubbleTypingDelayMs(sbItem.text, idx, currentMood)
+                val rawTypingMs = CoachHumanPresenceEngine.computeBubbleTypingDelayMs(sbItem.text, idx, currentMood)
+                val typingMs = if (isGf) minOf(450L, rawTypingMs) else rawTypingMs
                 try {
                     Thread.sleep(typingMs)
                 } catch (_: Throwable) {
@@ -551,17 +573,45 @@ object CoachEventEngine {
                     moodState = currentMood,
                     engineSource = decision.engineSource,
                     actionsJson = if (isLast) badgesArr.toString() else "[]",
-                    quoteId = if (isLast) createdQuoteId else null,
-                    challengeId = if (isLast) createdChallengeId else null,
-                    contractId = if (isLast) createdContractId else null,
+                    quoteId = if (isLast && !isGf) createdQuoteId else null,
+                    challengeId = if (isLast && !isGf) createdChallengeId else null,
+                    contractId = if (isLast && !isGf) createdContractId else null,
+                    imageThumb = if (isLast && extraMedia.isEmpty()) firstMedia?.sharedMediaThumb else if (idx == 0) firstMedia?.sharedMediaThumb else null,
                     speakerId = sbItem.memberId,
                     speakerName = sbItem.memberName,
-                    choicesJson = if (isLast) choicesArr.toString() else "[]"
+                    choicesJson = if (isLast) choicesArr.toString() else "[]",
+                    mediaPath = if (isLast && extraMedia.isEmpty()) firstMedia?.sharedMediaPath else if (idx == 0) firstMedia?.sharedMediaPath else null,
+                    mediaType = if (isLast && extraMedia.isEmpty()) firstMedia?.sharedMediaType else if (idx == 0) firstMedia?.sharedMediaType else null
                 )
                 store.db.insertMessage(coachMsg)
                 store.lastCoachMessageAtMs = ts
                 lastCoachMsg = coachMsg
-                if (isLast) {
+                if (isLast && extraMedia.isEmpty()) {
+                    isCoachTyping = false
+                }
+                notifyCoachStateChanged()
+            }
+            for ((mIdx, exMedia) in extraMedia.withIndex()) {
+                try { Thread.sleep(280L) } catch (_: Throwable) {}
+                val ts = System.currentTimeMillis()
+                val mediaMsg = CoachMessage(
+                    id = "cm-${CryptoProtocol.randomHex(6)}",
+                    timestamp = ts,
+                    sender = "coach",
+                    body = "",
+                    moodState = currentMood,
+                    engineSource = decision.engineSource,
+                    actionsJson = if (mIdx == extraMedia.lastIndex) JSONArray().put(exMedia.badge).toString() else "[]",
+                    imageThumb = exMedia.sharedMediaThumb,
+                    speakerId = primarySpk?.memberId ?: "lead",
+                    speakerName = primarySpk?.memberName ?: store.coachName,
+                    mediaPath = exMedia.sharedMediaPath,
+                    mediaType = exMedia.sharedMediaType
+                )
+                store.db.insertMessage(mediaMsg)
+                store.lastCoachMessageAtMs = ts
+                lastCoachMsg = mediaMsg
+                if (mIdx == extraMedia.lastIndex) {
                     isCoachTyping = false
                 }
                 notifyCoachStateChanged()
@@ -977,6 +1027,68 @@ object CoachEventEngine {
     }
 
     /** Periodic 30-second autonomous housekeeping tick (payday, passes, challenges, contracts, tint, curfew). */
+    private fun runGirlfriendPeriodicTick(
+        context: Context,
+        store: CoachStore,
+        now: Long,
+        cal: Calendar
+    ) {
+        if (!store.gfProactiveMessagesEnabled) return
+        val lastChat = maxOf(store.lastUserMessageAtMs, store.lastCoachMessageAtMs)
+        if (lastChat > 0L && (now - lastChat) < 30 * 60_000L) return
+
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val todayKey = store.todayDateKey()
+        val sp = context.getSharedPreferences("mimi_proactive", Context.MODE_PRIVATE)
+        val interactive = try {
+            (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+        } catch (_: Throwable) {
+            false
+        }
+
+        if (hour in 8..11 && sp.getString("morning_day", "") != todayKey) {
+            sp.edit().putString("morning_day", todayKey).putLong("last_ping_ms", now).apply()
+            val txt = CoachOfflineBrain.generateProactiveEventMessage(store, "morning")
+            postProactiveCoachMessage(context, store, txt, notify = true)
+            return
+        }
+        if (hour in 20..23 && sp.getString("evening_day", "") != todayKey) {
+            sp.edit().putString("evening_day", todayKey).putLong("last_ping_ms", now).apply()
+            val txt = CoachOfflineBrain.generateProactiveEventMessage(store, "evening")
+            postProactiveCoachMessage(context, store, txt, notify = true)
+            return
+        }
+
+        val lastPing = sp.getLong("last_ping_ms", 0L)
+        if (interactive && store.gfProactiveMediaEnabled && store.photoBankFolderPath.isNotEmpty() && (now - lastPing) >= 4 * 3_600_000L) {
+            val picked = CoachPhotoBankHelper.pickMediaByHint(store, preferVideo = false, keywordHint = null) ?: return
+            val thumb = CoachPhotoBankHelper.generateThumbnailDataUrl(picked.file, picked.isVideo, maxDim = 640) ?: return
+            val mType = if (picked.isVideo) "video" else "photo"
+            store.lastSharedMediaPath = picked.file.absolutePath
+            store.lastSharedMediaType = mType
+            sp.edit().putLong("last_ping_ms", now).apply()
+            val txt = CoachOfflineBrain.generateProactiveEventMessage(store, "spontaneous_media")
+            val msg = CoachMessage(
+                id = "gf-${CryptoProtocol.randomHex(6)}",
+                timestamp = now,
+                sender = "coach",
+                body = txt,
+                moodState = store.getMoodState(),
+                engineSource = "proactive",
+                actionsJson = JSONArray().put(if (picked.isVideo) "🎬 Vidéo surprise" else "📸 Photo surprise").toString(),
+                imageThumb = thumb,
+                speakerId = "lead",
+                speakerName = store.coachName,
+                mediaPath = picked.file.absolutePath,
+                mediaType = mType
+            )
+            store.db.insertMessage(msg)
+            store.lastCoachMessageAtMs = now
+            CoachNotificationHelper.showCoachMessageNotification(context, txt, now, "lead", store.coachName)
+            notifyCoachStateChanged()
+        }
+    }
+
     private fun runPeriodicTick(context: Context) {
         val store = CoachStore(context)
         if (!store.coachEnabled) return
@@ -985,6 +1097,10 @@ object CoachEventEngine {
         val cal = Calendar.getInstance().apply { timeInMillis = now }
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val todayKey = store.todayDateKey()
+        if (store.v53GirlfriendMigrated) {
+            runGirlfriendPeriodicTick(context, store, now, cal)
+            return
+        }
 
         // 0. Daily streak update, fulfilled promise rewards & organic de-escalation
         CoachPromiseEngine.checkFulfilledPromises(context, store, now)
@@ -1536,6 +1652,8 @@ object CoachEventEngine {
                 put("choices", try { JSONArray(m.choicesJson) } catch (_: Throwable) { JSONArray() })
                 put("voiceNoteText", m.voiceNoteText ?: JSONObject.NULL)
                 put("isRetracted", m.isRetracted)
+                put("mediaPath", m.mediaPath ?: JSONObject.NULL)
+                put("mediaType", m.mediaType ?: JSONObject.NULL)
             })
         }
 
@@ -2067,6 +2185,17 @@ object CoachEventEngine {
             put("curfewEnabled", prefs.curfewEnabled)
             put("curfewStartMin", prefs.curfewStartMin)
             put("curfewEndMin", prefs.curfewEndMin)
+
+            // V53 Mimi IA Girlfriend fields & live overlay state
+            put("gfPersonality", store.gfPersonality)
+            put("gfProactiveMessagesEnabled", store.gfProactiveMessagesEnabled)
+            put("gfProactiveMediaEnabled", store.gfProactiveMediaEnabled)
+            put("gfSpontaneousOverlayEnabled", store.gfSpontaneousOverlayEnabled)
+            put("hasFixedDefaultGeminiKey", store.hasFixedDefaultGeminiKey())
+            put("activeOverlayShowing", FlashOverlayManager.isShowing)
+            put("activeOverlaySummary", FlashOverlayManager.activeOverlaySummary)
+            put("activeOverlayUntilMs", FlashOverlayManager.activeOverlayUntilMs)
+            put("activeOverlayUnlimited", FlashOverlayManager.activeOverlayUnlimited)
 
             put("messages", msgsArr)
             put("quotes", quotesArr)

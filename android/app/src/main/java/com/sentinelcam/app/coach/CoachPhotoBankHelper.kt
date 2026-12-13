@@ -3,9 +3,12 @@ package com.sentinelcam.app.coach
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.os.Environment
+import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.Normalizer
 import java.util.Locale
 
 data class FolderBrowserEntry(
@@ -28,6 +31,23 @@ data class PickedMediaBankItem(
     val isVideo: Boolean,
     val file: File,
     val imageBytes: ByteArray? = null
+)
+
+data class GalleryMediaItem(
+    val path: String,
+    val name: String,
+    val folderName: String,
+    val isVideo: Boolean,
+    val durationSec: Int,
+    val thumbDataUrl: String,
+    val lastModified: Long
+)
+
+data class GalleryPageResult(
+    val items: List<GalleryMediaItem>,
+    val totalPhotos: Int,
+    val totalVideos: Int,
+    val hasMore: Boolean
 )
 
 /**
@@ -293,6 +313,168 @@ object CoachPhotoBankHelper {
         }
         return null
     }
+
+    /** Generates a compact JPEG data URL thumbnail for both photos & videos (100 % local). */
+    fun generateThumbnailDataUrl(file: File, isVideo: Boolean, maxDim: Int = 640): String? {
+        if (!file.exists() || !file.isFile) return null
+        if (!isVideo) {
+            val bytes = decodeBoundedJpeg(file, maxDimension = maxDim) ?: return null
+            return "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val raw = mmr.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.getFrameAtTime(0L)
+                ?: return null
+            val scale = maxDim.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1).toFloat()
+            val bmp = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    raw,
+                    (raw.width * scale).toInt().coerceAtLeast(1),
+                    (raw.height * scale).toInt().coerceAtLeast(1),
+                    true
+                ).also { if (it !== raw) raw.recycle() }
+            } else raw
+            val bos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 78, bos)
+            bmp.recycle()
+            "data:image/jpeg;base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { mmr.release() } catch (_: Throwable) {}
+        }
+    }
+
+    fun getVideoDurationSec(file: File): Int {
+        if (!file.exists() || !file.isFile) return 0
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            (ms / 1000L).toInt().coerceAtLeast(0)
+        } catch (_: Throwable) {
+            0
+        } finally {
+            try { mmr.release() } catch (_: Throwable) {}
+        }
+    }
+
+    fun listSubfolderNames(folderPath: String, maxCount: Int = 12): List<String> {
+        val trimmed = folderPath.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val rootDir = resolveFolder(trimmed)
+        if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
+        val rootCanonical = try { rootDir.canonicalPath } catch (_: Throwable) { rootDir.absolutePath }
+        val names = LinkedHashSet<String>()
+        val files = scanImagesRecursive(trimmed, maxFiles = 300) + scanVideosRecursive(trimmed, maxFiles = 150)
+        for (f in files) {
+            val parent = f.parentFile ?: continue
+            val pCanonical = try { parent.canonicalPath } catch (_: Throwable) { parent.absolutePath }
+            if (pCanonical != rootCanonical) {
+                names.add(parent.name)
+                if (names.size >= maxCount) break
+            }
+        }
+        return names.toList()
+    }
+
+    /** Picks a photo or video optionally matching a keyword hint (filename or subfolder name), avoiding repeats. */
+    fun pickMediaByHint(
+        store: CoachStore,
+        preferVideo: Boolean?,
+        keywordHint: String? = null
+    ): PickedMediaBankItem? {
+        val folderPath = store.photoBankFolderPath.trim()
+        if (folderPath.isEmpty()) return null
+        val wantVideo = preferVideo == true
+        val normHint = keywordHint?.trim()?.takeIf { it.length >= 3 }?.let { normalizeText(it) }
+        val recent = store.getRecentPhotoBankPaths().toSet()
+
+        if (wantVideo) {
+            val allVids = scanVideosRecursive(folderPath)
+            if (allVids.isEmpty()) return null
+            val hinted = if (normHint != null) {
+                allVids.filter { normalizeText("${it.parentFile?.name.orEmpty()} ${it.name}").contains(normHint) }
+            } else emptyList()
+            val candidatePool = if (hinted.isNotEmpty()) hinted else allVids
+            val fresh = candidatePool.filterNot { it.absolutePath in recent }
+            val chosen = (if (fresh.isNotEmpty()) fresh else candidatePool).random()
+            store.recordPhotoBankPath(chosen.absolutePath)
+            return PickedMediaBankItem(isVideo = true, file = chosen, imageBytes = null)
+        }
+
+        val allImgs = scanImagesRecursive(folderPath)
+        if (allImgs.isNotEmpty()) {
+            val hinted = if (normHint != null) {
+                allImgs.filter { normalizeText("${it.parentFile?.name.orEmpty()} ${it.name}").contains(normHint) }
+            } else emptyList()
+            val candidatePool = if (hinted.isNotEmpty()) hinted else allImgs
+            val fresh = candidatePool.filterNot { it.absolutePath in recent }
+            val chosen = (if (fresh.isNotEmpty()) fresh else candidatePool).random()
+            val bytes = decodeBoundedJpeg(chosen, maxDimension = 1280)
+            if (bytes != null) {
+                store.recordPhotoBankPath(chosen.absolutePath)
+                return PickedMediaBankItem(isVideo = false, file = chosen, imageBytes = bytes)
+            }
+        }
+        return if (preferVideo == null) pickMediaByHint(store, preferVideo = true, keywordHint = keywordHint) else null
+    }
+
+    /** Paginated local visual gallery sorted newest-first for the Galerie tab. */
+    fun listMediaGallery(
+        folderPath: String,
+        offset: Int = 0,
+        limit: Int = 24,
+        filter: String = "all"
+    ): GalleryPageResult {
+        val trimmed = folderPath.trim()
+        if (trimmed.isEmpty()) return GalleryPageResult(emptyList(), 0, 0, false)
+        val photos = scanImagesRecursive(trimmed)
+        val videos = scanVideosRecursive(trimmed)
+        val combined = ArrayList<Pair<File, Boolean>>(photos.size + videos.size)
+        if (filter == "all" || filter == "photo") {
+            for (p in photos) combined.add(Pair(p, false))
+        }
+        if (filter == "all" || filter == "video") {
+            for (v in videos) combined.add(Pair(v, true))
+        }
+        combined.sortByDescending { it.first.lastModified() }
+
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceIn(1, 60)
+        val endIdx = minOf(safeOffset + safeLimit, combined.size)
+        val slice = if (safeOffset < combined.size) combined.subList(safeOffset, endIdx) else emptyList()
+
+        val items = ArrayList<GalleryMediaItem>(slice.size)
+        for ((f, isVid) in slice) {
+            val thumb = generateThumbnailDataUrl(f, isVid, maxDim = 260) ?: ""
+            if (thumb.isEmpty()) continue
+            val dur = if (isVid) getVideoDurationSec(f) else 0
+            items.add(
+                GalleryMediaItem(
+                    path = f.absolutePath,
+                    name = f.name,
+                    folderName = f.parentFile?.name.orEmpty(),
+                    isVideo = isVid,
+                    durationSec = dur,
+                    thumbDataUrl = thumb,
+                    lastModified = f.lastModified()
+                )
+            )
+        }
+        return GalleryPageResult(
+            items = items,
+            totalPhotos = photos.size,
+            totalVideos = videos.size,
+            hasMore = endIdx < combined.size
+        )
+    }
+
+    private fun normalizeText(s: String): String =
+        Normalizer.normalize(s.lowercase(Locale.FRENCH), Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
 
     private fun isSupportedVideo(fileName: String): Boolean {
         val dot = fileName.lastIndexOf('.')

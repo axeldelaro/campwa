@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { CoachSetupPayload, CoachState, FolderBrowseResult } from '../types/coach';
+import type { CoachSetupPayload, CoachState, FolderBrowseResult, GalleryPageResult } from '../types/coach';
 import type {
   AccessProfileInput,
   DataScreenTimeMsg,
@@ -267,6 +267,38 @@ export interface SentinelNativePluginContract {
   testCoachWhisper(): Promise<{ ok: boolean }>;
   testCoachInteractiveTaunt(): Promise<{ ok: boolean }>;
   testCoachAppDisableDemo(): Promise<{ ok: boolean }>;
+  listCoachMediaGallery(options?: {
+    offset?: number;
+    limit?: number;
+    filter?: 'all' | 'photo' | 'video';
+  }): Promise<GalleryPageResult>;
+  launchMediaOverlay(options: {
+    filePath?: string;
+    mediaType?: 'photo' | 'video' | 'slideshow';
+    durationSec: number;
+    withAudio?: boolean;
+    slideIntervalSec?: number;
+    caption?: string;
+  }): Promise<{
+    ok: boolean;
+    detail?: string;
+    activeOverlayShowing?: boolean;
+    activeOverlaySummary?: string;
+    activeOverlayUntilMs?: number;
+    activeOverlayUnlimited?: boolean;
+  }>;
+  dismissMediaOverlay(): Promise<{ ok: boolean }>;
+  sendUserGalleryPhoto(options: { dataUrl: string; caption?: string }): Promise<CoachState>;
+  updateGirlfriendProfile(options: {
+    coachName?: string;
+    userName?: string;
+    gfPersonality?: string;
+    chatTheme?: string;
+    gfProactiveMessagesEnabled?: boolean;
+    gfProactiveMediaEnabled?: boolean;
+    gfSpontaneousOverlayEnabled?: boolean;
+  }): Promise<CoachState>;
+  clearCoachConversation(): Promise<CoachState>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void

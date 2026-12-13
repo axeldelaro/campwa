@@ -148,24 +148,30 @@ class CameraForegroundService : Service() {
         startedAtMs = System.currentTimeMillis()
         val store = LocationHistoryStore(applicationContext)
         locationStore = store
-        locationTracker = SmartLocationTracker(
-            context = applicationContext,
-            store = store
-        ) {
-            refreshGpsStaticState()
-            serviceScope.launch(Dispatchers.IO) {
-                val latest = store.getLatestPoint()
-                if (latest != null) {
-                    val geoEvents = DeviceSecurityMonitor.evaluateGeofences(latest.latitude, latest.longitude, prefs)
-                    if (geoEvents.isNotEmpty()) {
-                        broadcastPresenceNow(OWNER_CHANNEL_ID)
-                        pushScreenTimeSnapshotToAllControlChannels()
+        try {
+            CoachStore(applicationContext).migrateToGirlfriendV53(applicationContext, prefs)
+        } catch (_: Throwable) {
+        }
+        if (prefs.parentManaged) {
+            locationTracker = SmartLocationTracker(
+                context = applicationContext,
+                store = store
+            ) {
+                refreshGpsStaticState()
+                serviceScope.launch(Dispatchers.IO) {
+                    val latest = store.getLatestPoint()
+                    if (latest != null) {
+                        val geoEvents = DeviceSecurityMonitor.evaluateGeofences(latest.latitude, latest.longitude, prefs)
+                        if (geoEvents.isNotEmpty()) {
+                            broadcastPresenceNow(OWNER_CHANNEL_ID)
+                            pushScreenTimeSnapshotToAllControlChannels()
+                        }
                     }
                 }
+                notifyStateListeners()
             }
-            notifyStateListeners()
+            appLockMonitor = AppLockMonitor(applicationContext, prefs).also { it.start() }
         }
-        appLockMonitor = AppLockMonitor(applicationContext, prefs).also { it.start() }
         CoachEventEngine.start(applicationContext)
         SentinelAccessibilityService.addConnectionListener(accessibilityConnectionListener)
         DeviceSecurityMonitor.checkSimState(applicationContext, prefs)
@@ -3108,31 +3114,25 @@ class CameraForegroundService : Service() {
             else -> "Caméra"
         }
         val coach = try { CoachStore(applicationContext) } catch (_: Throwable) { null }
-        val coachActive = coach?.coachEnabled == true
+        val coachActive = coach?.coachEnabled == true || !prefs.parentManaged
+        val gfName = coach?.coachName?.ifBlank { "Léa" } ?: "Mimi IA"
         val title = when {
-            coachActive -> "${coach!!.coachName} · Contrôle autonome"
+            coachActive -> "$gfName · En ligne"
             prefs.parentManaged && intercomActive -> "Audio administrateur actif"
             prefs.parentManaged && isStreaming -> "$streamKind actif"
             prefs.parentManaged -> "AdminHub · Administration active"
-            intercomActive && viewerLabel != null -> "Haut-parleur actif · $viewerLabel"
-            intercomActive -> "Haut-parleur actif"
-            isStreaming && viewerLabel != null -> "$streamKind en cours · $viewerLabel"
-            isStreaming -> "$streamKind en cours"
-            else -> "AdminHub actif"
+            else -> "Mimi IA · En ligne"
         }
 
         val subtitle = when {
-            coachActive -> "${coach!!.getMoodLabelFr()} · Solde : ${coach.balance} ${coach.currencyLabel}"
+            coachActive && FlashOverlayManager.isShowing -> "📺 ${FlashOverlayManager.activeOverlaySummary}"
+            coachActive -> "Toujours là pour toi ❤️"
             prefs.parentManaged -> "Appareil géré par l’administrateur"
-            intercomActive -> "Diffusion vocale en direct sur le haut-parleur"
-            isStreaming && currentMediaMode == "screen" -> "Votre écran est partagé en direct"
-            isStreaming && currentMediaMode == "intercom" -> "Canal haut-parleur ouvert"
-            isStreaming -> "Flux direct actif (${if (currentFacing == "front") "Avant" else "Arrière"})"
-            else -> "Code : ${prefs.pairingCode} · Administration prête"
+            else -> "Toujours là pour toi ❤️"
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setOngoing(true)
@@ -3162,7 +3162,7 @@ class CameraForegroundService : Service() {
 
             builder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
-                "Couper le portail",
+                "Fermer",
                 stopPi
             )
         }

@@ -31,8 +31,10 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.sentinelcam.app.coach.CoachAudioControlHelper
 import com.sentinelcam.app.coach.CoachControlExecutor
+import com.sentinelcam.app.coach.CoachPhotoBankHelper
 import com.sentinelcam.app.coach.CoachStore
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -63,10 +65,23 @@ object FlashOverlayManager {
     private var primaryDismissRunnable: Runnable? = null
     private var hardWatchdogRunnable: Runnable? = null
     private var countdownTickRunnable: Runnable? = null
+    private var slideshowRunnable: Runnable? = null
     private var pendingOnFinished: (() -> Unit)? = null
 
     @Volatile
     var isShowing: Boolean = false
+        private set
+
+    @Volatile
+    var activeOverlaySummary: String = ""
+        private set
+
+    @Volatile
+    var activeOverlayUntilMs: Long = 0L
+        private set
+
+    @Volatile
+    var activeOverlayUnlimited: Boolean = false
         private set
 
     fun canShowOverlay(context: Context): Boolean {
@@ -243,13 +258,14 @@ object FlashOverlayManager {
         context: Context,
         imageBytes: ByteArray,
         caption: String = "",
-        durationSeconds: Int = 5,
+        durationSeconds: Int = 0,
         onFinished: (() -> Unit)? = null,
         speakerId: String? = null,
         speakerName: String? = null
     ): Pair<Boolean, String?> {
         if (imageBytes.isEmpty()) return Pair(false, "Image vide.")
-        val safeSec = durationSeconds.coerceIn(1, 180)
+        val isUnlimited = durationSeconds <= 0
+        val safeSec = if (isUnlimited) 0 else durationSeconds.coerceIn(1, 604_800)
         val appCtx = context.applicationContext
         val cleanCaption = caption.trim().take(240)
 
@@ -257,13 +273,14 @@ object FlashOverlayManager {
         fireHapticAndOptionalMediaKill(appCtx, killAudio = true)
 
         if (!canShowOverlay(appCtx)) {
+            val fallbackSec = if (isUnlimited) 180 else safeSec.coerceAtMost(180)
             val launched = FlashOverlayActivity.launch(
                 appCtx,
                 FlashOverlayActivity.Companion.FlashPayload(
                     mode = "image",
                     imageBytes = imageBytes,
                     caption = cleanCaption,
-                    durationSec = safeSec,
+                    durationSec = fallbackSec,
                     onFinished = onFinished
                 )
             )
@@ -329,7 +346,7 @@ object FlashOverlayManager {
                     FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(130), Gravity.TOP)
                 )
 
-                // Intense pulsing neon crimson border
+                // Soft pulsing rose-violet neon border
                 val border = createPulsingNeonBorder(uiCtx, dp)
                 root.addView(
                     border,
@@ -352,9 +369,18 @@ object FlashOverlayManager {
                     }
                 )
 
-                val timerPill = buildIntenseTimerPill(uiCtx, dp, formatTimer(safeSec))
+                val timerPill = buildIntenseTimerPill(uiCtx, dp, if (isUnlimited) "♾️ Sans limite" else formatTimer(safeSec))
+                val closePill = buildDismissPill(uiCtx, dp, isUnlimited)
+                val topRightRow = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(timerPill)
+                    addView(closePill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = dp(8)
+                    })
+                }
                 root.addView(
-                    timerPill,
+                    topRightRow,
                     FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.WRAP_CONTENT,
                         FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -403,17 +429,19 @@ object FlashOverlayManager {
                     )
                 )
 
+                activeOverlaySummary = if (isUnlimited) "Photo imposée (illimitée)" else "Photo imposée (${formatTimer(safeSec)})"
                 attachWithTripleFailsafe(
                     wm = wm,
                     view = root,
                     bitmap = decoded,
-                    durationMs = safeSec * 1000L,
+                    durationMs = if (isUnlimited) 0L else safeSec * 1000L,
                     useA11y = useA11y,
                     timerPill = timerPill,
                     timerPrefix = "",
                     progressTrack = progTrack,
                     progressFill = progFill,
                     pulsingBorder = border,
+                    isUnlimited = isUnlimited,
                     onFinished = onFinished
                 )
                 null
@@ -429,13 +457,14 @@ object FlashOverlayManager {
 
         if (overlayErr == null) return Pair(true, null)
 
+        val fallbackSec = if (isUnlimited) 180 else safeSec.coerceAtMost(180)
         val fallbackOk = FlashOverlayActivity.launch(
             appCtx,
             FlashOverlayActivity.Companion.FlashPayload(
                 mode = "image",
                 imageBytes = imageBytes,
                 caption = cleanCaption,
-                durationSec = safeSec,
+                durationSec = fallbackSec,
                 onFinished = onFinished
             )
         )
@@ -444,6 +473,205 @@ object FlashOverlayManager {
         } else {
             Pair(false, "Affichage image impossible ($overlayErr).")
         }
+    }
+
+    /** Displays a specific image file path in full-screen overlay (durationSeconds <= 0 = unlimited). */
+    fun showImageFile(
+        context: Context,
+        filePath: String,
+        caption: String = "",
+        durationSeconds: Int = 0,
+        onFinished: (() -> Unit)? = null,
+        speakerId: String? = null,
+        speakerName: String? = null
+    ): Pair<Boolean, String?> {
+        val f = File(filePath)
+        if (!f.exists() || !f.isFile || f.length() < 512L) {
+            return Pair(false, "Photo introuvable.")
+        }
+        val bytes = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (maxDim / sample > 1440) sample *= 2
+            val raw = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return Pair(false, "Photo illisible.")
+            val oriented = applyFileExifOrientationLocal(raw, f.absolutePath)
+            val bos = java.io.ByteArrayOutputStream()
+            oriented.compress(Bitmap.CompressFormat.JPEG, 88, bos)
+            oriented.recycle()
+            bos.toByteArray()
+        } catch (_: Throwable) {
+            return Pair(false, "Impossible de décoder la photo.")
+        }
+        return showImage(context, bytes, caption, durationSeconds, onFinished, speakerId, speakerName)
+    }
+
+    /** Fullscreen cycling slideshow of photos from `folderPath` (durationSeconds <= 0 = unlimited!). */
+    fun showSlideshow(
+        context: Context,
+        folderPath: String,
+        durationSeconds: Int = 0,
+        slideIntervalSec: Int = 15,
+        caption: String = "",
+        onFinished: (() -> Unit)? = null,
+        speakerId: String? = null,
+        speakerName: String? = null
+    ): Pair<Boolean, String?> {
+        val files = CoachPhotoBankHelper.scanImagesRecursive(folderPath).shuffled()
+        if (files.isEmpty()) return Pair(false, "Aucune photo trouvée dans le dossier.")
+        val appCtx = context.applicationContext
+        if (!canShowOverlay(appCtx)) {
+            return Pair(false, "Autorisez « Afficher par-dessus les autres applis » pour le diaporama.")
+        }
+        val isUnlimited = durationSeconds <= 0
+        val safeSec = if (isUnlimited) 0 else durationSeconds.coerceIn(5, 604_800)
+        val intervalMs = slideIntervalSec.coerceIn(4, 120) * 1_000L
+        val cleanCaption = caption.trim().take(240)
+
+        fun decodeSlide(f: File): Bitmap? = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (maxDim / sample > 1440) sample *= 2
+            val raw = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }) ?: null
+            raw?.let { applyFileExifOrientationLocal(it, f.absolutePath) }
+        } catch (_: Throwable) { null }
+
+        val firstBmp = files.firstNotNullOfOrNull { decodeSlide(it) }
+            ?: return Pair(false, "Impossible de charger les photos du diaporama.")
+
+        wakeScreenBriefly(appCtx)
+        fireHapticAndOptionalMediaKill(appCtx, killAudio = true)
+
+        val overlayErr = runOnMainBlocking {
+            try {
+                dismissImmediateLocked(fireCallback = false)
+                val (uiCtx, wm, useA11y) = resolveOverlayHost(appCtx)
+                val density = uiCtx.resources.displayMetrics.density
+                val dp: (Int) -> Int = { v -> (v * density).toInt() }
+
+                val root = FrameLayout(uiCtx).apply {
+                    setBackgroundColor(Color.BLACK)
+                    alpha = 1f
+                    visibility = View.VISIBLE
+                    isClickable = true
+                    isFocusable = false
+                    setOnTouchListener { _, _ -> true }
+                }
+
+                val iv = ImageView(uiCtx).apply {
+                    setImageBitmap(firstBmp)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                }
+                root.addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+                val border = createPulsingNeonBorder(uiCtx, dp)
+                root.addView(border, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT).apply {
+                    setMargins(dp(3), dp(3), dp(3), dp(3))
+                })
+
+                val speakerBadge = buildSpeakerHeaderPill(appCtx, uiCtx, dp, speakerId, speakerName)
+                root.addView(speakerBadge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+                    topMargin = dp(44)
+                    leftMargin = dp(16)
+                })
+
+                val timerPill = buildIntenseTimerPill(uiCtx, dp, if (isUnlimited) "🎞 ♾️" else "🎞 ${formatTimer(safeSec)}")
+                val closePill = buildDismissPill(uiCtx, dp, isUnlimited)
+                val topRightRow = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(timerPill)
+                    addView(closePill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = dp(8)
+                    })
+                }
+                root.addView(topRightRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                    topMargin = dp(44)
+                    rightMargin = dp(16)
+                })
+
+                val bottomWrap = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.BOTTOM_TOP,
+                        intArrayOf(Color.argb(242, 7, 8, 16), Color.argb(190, 10, 11, 20), Color.TRANSPARENT)
+                    )
+                    setPadding(dp(20), dp(24), dp(20), dp(34))
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
+                if (cleanCaption.isNotEmpty()) {
+                    bottomWrap.addView(TextView(uiCtx).apply {
+                        text = cleanCaption
+                        setTextColor(Color.WHITE)
+                        textSize = 18f
+                        setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                    })
+                }
+                val (progTrack, progFill) = buildBottomProgressBar(uiCtx, dp)
+                bottomWrap.addView(progTrack, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6)).apply {
+                    topMargin = dp(14)
+                })
+                root.addView(bottomWrap, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
+                activeOverlaySummary = if (isUnlimited) "Diaporama imposé (illimité)" else "Diaporama imposé (${formatTimer(safeSec)})"
+                attachWithTripleFailsafe(
+                    wm = wm,
+                    view = root,
+                    bitmap = firstBmp,
+                    durationMs = if (isUnlimited) 0L else safeSec * 1000L,
+                    useA11y = useA11y,
+                    timerPill = timerPill,
+                    timerPrefix = "🎞 ",
+                    progressTrack = progTrack,
+                    progressFill = progFill,
+                    pulsingBorder = border,
+                    isUnlimited = isUnlimited,
+                    onFinished = onFinished
+                )
+
+                var idx = 1
+                val slideLoop = object : Runnable {
+                    override fun run() {
+                        if (activeView !== root || !isShowing) return
+                        Thread {
+                            val nextFile = files[idx % files.size]
+                            idx++
+                            val nextBmp = decodeSlide(nextFile)
+                            if (nextBmp != null) {
+                                mainHandler.post {
+                                    if (activeView === root && isShowing) {
+                                        val prev = activeBitmap
+                                        activeBitmap = nextBmp
+                                        iv.setImageBitmap(nextBmp)
+                                        if (prev != null && prev !== nextBmp) {
+                                            try { if (!prev.isRecycled) prev.recycle() } catch (_: Throwable) {}
+                                        }
+                                    } else {
+                                        try { if (!nextBmp.isRecycled) nextBmp.recycle() } catch (_: Throwable) {}
+                                    }
+                                }
+                            }
+                        }.start()
+                        mainHandler.postDelayed(this, intervalMs)
+                    }
+                }
+                slideshowRunnable = slideLoop
+                if (files.size > 1) {
+                    mainHandler.postDelayed(slideLoop, intervalMs)
+                }
+                null
+            } catch (t: Throwable) {
+                try { if (!firstBmp.isRecycled) firstBmp.recycle() } catch (_: Throwable) {}
+                dismissImmediateLocked(fireCallback = false)
+                t.message ?: "slideshow_error"
+            }
+        }
+        return if (overlayErr == null) Pair(true, null) else Pair(false, "Diaporama impossible ($overlayErr).")
     }
 
     /**
@@ -465,9 +693,11 @@ object FlashOverlayManager {
         if (!file.exists() || !file.isFile || file.length() < 4096L) {
             return Pair(false, "Vidéo introuvable ou illisible.")
         }
-        val safeSec = durationSeconds.coerceIn(5, 180)
+        val isUnlimited = durationSeconds <= 0
+        val safeSec = if (isUnlimited) 0 else durationSeconds.coerceIn(2, 604_800)
         val appCtx = context.applicationContext
         val cleanCaption = caption.trim().take(240)
+        var audioMuted = !withAudio
 
         wakeScreenBriefly(appCtx)
         // Pause rival media cleanly WITHOUT holding AUDIOFOCUS_GAIN_TRANSIENT over our own video MediaPlayer!
@@ -608,9 +838,38 @@ object FlashOverlayManager {
                     }
                 )
 
-                val timerPill = buildIntenseTimerPill(uiCtx, dp, "🎬 ${formatTimer(safeSec)}")
+                val timerPill = buildIntenseTimerPill(uiCtx, dp, if (isUnlimited) "🎬 ♾️" else "🎬 ${formatTimer(safeSec)}")
+                val audioPill = TextView(uiCtx).apply {
+                    text = if (audioMuted) "🔇" else "🔊"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    setPadding(dp(11), dp(7), dp(11), dp(7))
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(190, 15, 18, 30))
+                        cornerRadius = dp(99).toFloat()
+                        setStroke(dp(1), Color.argb(140, 255, 255, 255))
+                    }
+                    setOnClickListener { v ->
+                        audioMuted = !audioMuted
+                        val vol = if (audioMuted) 0f else 1f
+                        try { activeMediaPlayer?.setVolume(vol, vol) } catch (_: Throwable) {}
+                        (v as TextView).text = if (audioMuted) "🔇" else "🔊"
+                    }
+                }
+                val closePill = buildDismissPill(uiCtx, dp, isUnlimited)
+                val topRightRow = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(audioPill)
+                    addView(timerPill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = dp(8)
+                    })
+                    addView(closePill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = dp(8)
+                    })
+                }
                 root.addView(
-                    timerPill,
+                    topRightRow,
                     FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.WRAP_CONTENT,
                         FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -657,17 +916,19 @@ object FlashOverlayManager {
                     )
                 )
 
+                activeOverlaySummary = if (isUnlimited) "Vidéo imposée (illimitée)" else "Vidéo imposée (${formatTimer(safeSec)})"
                 attachWithTripleFailsafe(
                     wm = wm,
                     view = root,
                     bitmap = null,
-                    durationMs = safeSec * 1000L,
+                    durationMs = if (isUnlimited) 0L else safeSec * 1000L,
                     useA11y = useA11y,
                     timerPill = timerPill,
                     timerPrefix = "🎬 ",
                     progressTrack = progTrack,
                     progressFill = progFill,
                     pulsingBorder = border,
+                    isUnlimited = isUnlimited,
                     onFinished = onFinished
                 )
                 null
@@ -761,13 +1022,50 @@ object FlashOverlayManager {
             row.addView(dot, LinearLayout.LayoutParams(avSize, avSize))
         }
         val lbl = TextView(uiCtx).apply {
-            text = "  $name · Regarde-moi"
+            text = "  $name 💕"
             setTextColor(Color.WHITE)
             textSize = 12.5f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         row.addView(lbl)
         return row
+    }
+
+    private fun buildDismissPill(uiCtx: Context, dp: (Int) -> Int, isUnlimited: Boolean): TextView {
+        var armedAt = 0L
+        return TextView(uiCtx).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(200, 15, 18, 30))
+                cornerRadius = dp(99).toFloat()
+                setStroke(dp(1), Color.argb(140, 255, 255, 255))
+            }
+            setOnClickListener { v ->
+                val tv = v as TextView
+                val now = System.currentTimeMillis()
+                if (isUnlimited) {
+                    if (now - armedAt < 2_600L) {
+                        dismissImmediateLocked(fireCallback = false)
+                    } else {
+                        armedAt = now
+                        tv.text = "Fermer ?"
+                        mainHandler.postDelayed({
+                            if (isShowing) tv.text = "✕"
+                        }, 2_600L)
+                    }
+                } else {
+                    try { Toast.makeText(uiCtx, "Maintiens appui pour fermer", Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
+                }
+            }
+            setOnLongClickListener {
+                dismissImmediateLocked(fireCallback = false)
+                true
+            }
+        }
     }
 
     private fun buildIntenseTimerPill(uiCtx: Context, dp: (Int) -> Int, initialText: String): TextView {
@@ -871,6 +1169,7 @@ object FlashOverlayManager {
         progressTrack: View? = null,
         progressFill: View? = null,
         pulsingBorder: View? = null,
+        isUnlimited: Boolean = false,
         onFinished: (() -> Unit)? = null
     ) {
         val type = when {
@@ -907,6 +1206,7 @@ object FlashOverlayManager {
         activeBitmap = bitmap
         pendingOnFinished = onFinished
         isShowing = true
+        activeOverlayUnlimited = isUnlimited || durationMs <= 0L
 
         if (pulsingBorder != null) {
             activeBorderAnim = ObjectAnimator.ofFloat(pulsingBorder, "alpha", 1f, 0.30f).apply {
@@ -917,8 +1217,16 @@ object FlashOverlayManager {
             }
         }
 
+        if (isUnlimited || durationMs <= 0L) {
+            activeOverlayUntilMs = 0L
+            timerPill?.text = "${timerPrefix}♾️ Sans limite"
+            progressTrack?.visibility = View.GONE
+            return
+        }
+
         val startedAt = System.currentTimeMillis()
         val endsAt = startedAt + durationMs
+        activeOverlayUntilMs = endsAt
         val tick = object : Runnable {
             override fun run() {
                 if (activeView !== view) return
@@ -951,20 +1259,21 @@ object FlashOverlayManager {
         primaryDismissRunnable = primary
         mainHandler.postDelayed(primary, durationMs)
 
-        // 2. Hard watchdog fail-safe (+1.5s) guarantees overlay can NEVER stay stuck
+        // 2. Hard watchdog fail-safe (+2.0s) guarantees overlay can NEVER stay stuck
         val watchdog = Runnable {
             if (activeView === view) {
                 dismissImmediateLocked(fireCallback = true)
             }
         }
         hardWatchdogRunnable = watchdog
-        mainHandler.postDelayed(watchdog, durationMs + 1500L)
+        mainHandler.postDelayed(watchdog, durationMs + 2_000L)
     }
 
     private fun formatTimer(totalSec: Int): String {
-        val m = totalSec / 60
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
         val s = totalSec % 60
-        return "%02d:%02d".format(m, s)
+        return if (h > 0) "%dh %02dm %02ds".format(h, m, s) else "%02d:%02d".format(m, s)
     }
 
     private fun releaseVideoPlayerLocked() {
@@ -993,9 +1302,11 @@ object FlashOverlayManager {
         primaryDismissRunnable?.let { mainHandler.removeCallbacks(it) }
         hardWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         countdownTickRunnable?.let { mainHandler.removeCallbacks(it) }
+        slideshowRunnable?.let { mainHandler.removeCallbacks(it) }
         primaryDismissRunnable = null
         hardWatchdogRunnable = null
         countdownTickRunnable = null
+        slideshowRunnable = null
 
         val v = activeView
         val wm = activeWindowManager
@@ -1004,6 +1315,9 @@ object FlashOverlayManager {
         activeWindowManager = null
         pendingOnFinished = null
         isShowing = false
+        activeOverlaySummary = ""
+        activeOverlayUntilMs = 0L
+        activeOverlayUnlimited = false
         if (v != null && wm != null) {
             try {
                 wm.removeViewImmediate(v)
@@ -1047,6 +1361,32 @@ object FlashOverlayManager {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return src
         return try {
             val exif = android.media.ExifInterface(java.io.ByteArrayInputStream(imageBytes))
+            val ori = exif.getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+            val m = Matrix()
+            when (ori) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+                else -> return src
+            }
+            val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+            if (rotated !== src) {
+                try { src.recycle() } catch (_: Throwable) {}
+            }
+            rotated
+        } catch (_: Throwable) {
+            src
+        }
+    }
+
+    private fun applyFileExifOrientationLocal(src: Bitmap, path: String): Bitmap {
+        return try {
+            val exif = android.media.ExifInterface(path)
             val ori = exif.getAttributeInt(
                 android.media.ExifInterface.TAG_ORIENTATION,
                 android.media.ExifInterface.ORIENTATION_NORMAL

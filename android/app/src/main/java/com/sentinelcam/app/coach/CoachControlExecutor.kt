@@ -32,7 +32,10 @@ data class ExecutedCoachAction(
     val detail: String,
     val createdQuoteId: String? = null,
     val createdChallengeId: String? = null,
-    val createdContractId: String? = null
+    val createdContractId: String? = null,
+    val sharedMediaThumb: String? = null,
+    val sharedMediaPath: String? = null,
+    val sharedMediaType: String? = null
 )
 
 data class ResolvedApp(
@@ -227,6 +230,16 @@ object CoachControlExecutor {
             if (op.isEmpty()) continue
             val tool = resolveToolForOp(rawToolInitial, op)
 
+            val gfResults = execGirlfriendOp(context, op, obj, store)
+            if (gfResults != null) {
+                for (res in gfResults) {
+                    results.add(res)
+                    val statusTag = if (res.ok) "✓" else "✕"
+                    logEntries.add("$tsLabel $statusTag $op · ${res.detail.ifBlank { res.badge }.take(72)}")
+                }
+                continue
+            }
+
             val rawRes = when (tool) {
                 "manage_app_access" -> {
                     needMonitorSync = true
@@ -386,6 +399,15 @@ object CoachControlExecutor {
     }
 
     private fun normalizeOpAlias(rawOp: String): String = when (rawOp) {
+        "send_photo", "show_photo", "photo_chat", "send_folder_photo", "photo" -> "send_folder_photo"
+        "send_video", "show_video", "video_chat", "send_folder_video", "video" -> "send_folder_video"
+        "overlay_photo", "trigger_photo_order", "photo_order", "show_overlay_photo", "impose_photo" -> "show_overlay_photo"
+        "overlay_video", "trigger_video_order", "video_order", "show_overlay_video", "impose_video" -> "show_overlay_video"
+        "slideshow", "diaporama", "show_overlay_slideshow", "trigger_media_order", "media_order" -> "show_overlay_slideshow"
+        "stop_overlay", "close_overlay", "dismiss_overlay", "hide_overlay" -> "dismiss_overlay"
+        "call", "sim_call", "simulated_call", "trigger_simulated_call", "start_voice_call", "appel", "appeler" -> "start_voice_call"
+        "wallpaper", "change_wallpaper", "change_device_wallpaper", "fond_ecran" -> "change_device_wallpaper"
+        "voice_note", "note_vocale", "audio_message" -> "send_voice_note"
         "fine", "apply_fine", "penalite", "amende", "deduct", "deduct_credits", "debit", "sanction_fine" -> "charge_fine"
         "bonus", "reward", "credit", "give_bonus", "prime" -> "grant_bonus"
         "quote", "offer_pass", "pass_quote", "create_quote", "devis" -> "create_pass_quote"
@@ -412,13 +434,9 @@ object CoachControlExecutor {
         "unfreeze", "unfreeze_screen", "degel_ecran", "degeler_ecran" -> "unfreeze_screen_readonly"
         "pause", "pause_phone", "lock_phone" -> "pause_device"
         "unpause", "resume_device" -> "unpause_device"
-        "photo", "photo_order", "show_photo", "send_photo", "overlay_photo" -> "trigger_photo_order"
-        "video", "video_order", "show_video", "send_video", "overlay_video" -> "trigger_video_order"
-        "media_order", "overlay" -> "trigger_media_order"
         "flash_message", "flash_text", "show_message" -> "send_flash_message"
         "floating_presence", "petit_diable", "mascot" -> "show_floating_presence"
         "challenge", "create_challenge", "defi" -> "propose_challenge"
-        "call", "sim_call", "simulated_call", "appel", "appeler" -> "trigger_simulated_call"
         "takeover", "live_takeover", "pilot_screen", "teamviewer", "prendre_main" -> "start_live_takeover"
         "quarantine", "quarantine_photos", "quarantaine" -> "quarantine_media"
         "release_quarantine", "unquarantine" -> "release_quarantined_media"
@@ -426,12 +444,10 @@ object CoachControlExecutor {
         "exam_mode", "focus_mode", "whitelist_mode" -> "enable_focus_whitelist"
         "sedentary_break", "force_walk", "impose_steps", "pas" -> "trigger_sedentary_break"
         "tint", "screen_tint", "screen_filter", "filtre_ecran" -> "set_screen_tint_filter"
-        "wallpaper", "change_wallpaper", "fond_ecran" -> "change_device_wallpaper"
         "torch", "flash_led", "flashlight", "lampe" -> "flash_torch_signal"
         "ring", "ring_alert", "sonnerie", "sonner" -> "ring_alert_short"
         "speak", "tts", "voice", "annonce_vocale" -> "speak_voice_announcement"
         "whisper", "whisper_audio", "chuchoter", "voix_audio" -> "whisper_over_audio"
-        "voice_note", "note_vocale", "audio_message" -> "send_voice_note"
         "psych_arc", "start_arc", "lancer_arc" -> "start_psych_arc"
         "hostage_notifs", "notifs_otage" -> "hold_notifications_hostage"
         "dim_sabotage", "progressive_dim", "assombrir" -> "progressive_dim_sabotage"
@@ -487,15 +503,280 @@ object CoachControlExecutor {
         }
     }
 
+    private fun execGirlfriendOp(
+        context: Context,
+        op: String,
+        args: JSONObject,
+        store: CoachStore
+    ): List<ExecutedCoachAction>? {
+        val spkName = store.coachName
+        when (op) {
+            "send_folder_photo", "send_folder_video" -> {
+                val wantVideo = op == "send_folder_video"
+                val count = args.optInt("count", 1).coerceIn(1, 3)
+                val hint = args.optString("hint", args.optString("keyword", "")).trim().takeIf { it.isNotEmpty() }
+                val usedPaths = HashSet<String>()
+                val out = ArrayList<ExecutedCoachAction>()
+                for (k in 0 until count) {
+                    var picked: PickedMediaBankItem? = null
+                    for (attempt in 0 until 4) {
+                        val cand = CoachPhotoBankHelper.pickMediaByHint(store, preferVideo = wantVideo, keywordHint = hint)
+                        if (cand != null && (cand.file.absolutePath !in usedPaths || attempt == 3)) {
+                            picked = cand
+                            break
+                        }
+                    }
+                    if (picked != null) {
+                        usedPaths.add(picked.file.absolutePath)
+                        val mType = if (picked.isVideo) "video" else "photo"
+                        store.lastSharedMediaPath = picked.file.absolutePath
+                        store.lastSharedMediaType = mType
+                        val thumb = CoachPhotoBankHelper.generateThumbnailDataUrl(picked.file, picked.isVideo, maxDim = 640)
+                        out.add(
+                            ExecutedCoachAction(
+                                tool = "media",
+                                op = op,
+                                ok = true,
+                                badge = if (picked.isVideo) "🎬 Vidéo partagée" else "📸 Photo partagée",
+                                detail = picked.file.name,
+                                sharedMediaThumb = thumb,
+                                sharedMediaPath = picked.file.absolutePath,
+                                sharedMediaType = mType
+                            )
+                        )
+                    }
+                }
+                if (out.isEmpty()) {
+                    out.add(
+                        ExecutedCoachAction(
+                            tool = "media",
+                            op = op,
+                            ok = false,
+                            badge = "",
+                            detail = "Aucun média trouvé dans ta galerie. Choisis le dossier dans l'onglet Galerie !"
+                        )
+                    )
+                }
+                return out
+            }
+
+            "show_overlay_photo", "show_overlay_video" -> {
+                val rawDur = when {
+                    args.has("duration_sec") -> args.optInt("duration_sec", 0)
+                    args.has("seconds") -> args.optInt("seconds", 0)
+                    args.has("duration_min") -> args.optInt("duration_min", 0) * 60
+                    else -> 0
+                }
+                val durSec = if (rawDur <= 0) 0 else rawDur.coerceIn(1, 604_800)
+                val useLast = args.optBoolean("use_last_media", false)
+                val withAudio = args.optBoolean("with_audio", true)
+                val hint = args.optString("hint", args.optString("keyword", "")).trim().takeIf { it.isNotEmpty() }
+                val caption = args.optString("caption", args.optString("order_text", "")).trim().take(180)
+
+                val lastFile = store.lastSharedMediaPath.takeIf { it.isNotEmpty() }?.let { java.io.File(it) }?.takeIf { it.exists() }
+                var chosenFile: java.io.File? = null
+                var chosenIsVideo = (op == "show_overlay_video")
+
+                if (useLast && lastFile != null) {
+                    chosenFile = lastFile
+                    chosenIsVideo = store.lastSharedMediaType == "video"
+                } else {
+                    val picked = CoachPhotoBankHelper.pickMediaByHint(store, preferVideo = (op == "show_overlay_video"), keywordHint = hint)
+                        ?: CoachPhotoBankHelper.pickMediaByHint(store, preferVideo = null, keywordHint = hint)
+                    if (picked != null) {
+                        chosenFile = picked.file
+                        chosenIsVideo = picked.isVideo
+                    }
+                }
+
+                if (chosenFile == null) {
+                    return listOf(
+                        ExecutedCoachAction(
+                            tool = "overlay",
+                            op = op,
+                            ok = false,
+                            badge = "",
+                            detail = "Aucun média disponible dans ta galerie."
+                        )
+                    )
+                }
+
+                store.lastSharedMediaPath = chosenFile.absolutePath
+                store.lastSharedMediaType = if (chosenIsVideo) "video" else "photo"
+                val (ok, err) = if (chosenIsVideo) {
+                    FlashOverlayManager.showVideo(
+                        context = context,
+                        videoFilePath = chosenFile.absolutePath,
+                        caption = caption,
+                        durationSeconds = durSec,
+                        withAudio = withAudio,
+                        speakerId = "lead",
+                        speakerName = spkName
+                    )
+                } else {
+                    FlashOverlayManager.showImageFile(
+                        context = context,
+                        filePath = chosenFile.absolutePath,
+                        caption = caption,
+                        durationSeconds = durSec,
+                        speakerId = "lead",
+                        speakerName = spkName
+                    )
+                }
+                val durLabel = if (durSec <= 0) "♾️ Sans limite" else formatDurationSec(durSec)
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "overlay",
+                        op = op,
+                        ok = ok,
+                        badge = if (ok) "📺 Écran imposé ($durLabel)" else "",
+                        detail = if (ok) "${chosenFile.name} affiché en superposition ($durLabel)" else (err ?: "Permission overlay requise")
+                    )
+                )
+            }
+
+            "show_overlay_slideshow" -> {
+                val rawDur = when {
+                    args.has("duration_sec") -> args.optInt("duration_sec", 0)
+                    args.has("seconds") -> args.optInt("seconds", 0)
+                    args.has("duration_min") -> args.optInt("duration_min", 0) * 60
+                    else -> 0
+                }
+                val durSec = if (rawDur <= 0) 0 else rawDur.coerceIn(1, 604_800)
+                val slideSec = args.optInt("slide_interval_sec", 15).coerceIn(5, 120)
+                val caption = args.optString("caption", "").trim().take(180)
+                val (ok, err) = FlashOverlayManager.showSlideshow(
+                    context = context,
+                    folderPath = store.photoBankFolderPath,
+                    durationSeconds = durSec,
+                    slideIntervalSec = slideSec,
+                    caption = caption,
+                    speakerId = "lead",
+                    speakerName = spkName
+                )
+                val durLabel = if (durSec <= 0) "♾️ Sans limite" else formatDurationSec(durSec)
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "overlay",
+                        op = op,
+                        ok = ok,
+                        badge = if (ok) "🖼 Diaporama imposé ($durLabel)" else "",
+                        detail = if (ok) "Diaporama lancé (${slideSec}s/photo)" else (err ?: "Aucune photo disponible")
+                    )
+                )
+            }
+
+            "dismiss_overlay" -> {
+                FlashOverlayManager.dismissNow()
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "overlay",
+                        op = op,
+                        ok = true,
+                        badge = "✕ Écran imposé fermé",
+                        detail = "Superposition retirée."
+                    )
+                )
+            }
+
+            "start_voice_call" -> {
+                val script = args.optString("script", args.optString("message", "")).trim()
+                    .ifEmpty { "Coucou mon cœur, c’est $spkName ! J’avais trop envie d’entendre ta voix." }
+                    .take(260)
+                store.lastSimulatedCallAtMs = System.currentTimeMillis()
+                val ok = CoachSimulatedCallActivity.launch(context, "lead", spkName, "Appel entrant · $spkName", script)
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "voice",
+                        op = op,
+                        ok = ok,
+                        badge = if (ok) "📞 Appel de $spkName" else "",
+                        detail = script
+                    )
+                )
+            }
+
+            "change_device_wallpaper" -> {
+                val target = args.optString("target", "both").ifBlank { "both" }
+                val useLast = args.optBoolean("use_last_media", true)
+                val hint = args.optString("hint", "").trim().takeIf { it.isNotEmpty() }
+                val (ok, msg) = when {
+                    useLast && store.lastSharedMediaPath.isNotEmpty() && store.lastSharedMediaType != "video" && java.io.File(store.lastSharedMediaPath).exists() ->
+                        CoachWallpaperHelper.applyFromFilePath(context, store.lastSharedMediaPath, target)
+                    hint != null -> {
+                        val picked = CoachPhotoBankHelper.pickMediaByHint(store, preferVideo = false, keywordHint = hint)
+                        if (picked != null) {
+                            store.lastSharedMediaPath = picked.file.absolutePath
+                            store.lastSharedMediaType = "photo"
+                            CoachWallpaperHelper.applyFromFilePath(context, picked.file.absolutePath, target)
+                        } else CoachWallpaperHelper.applyRandomFromFolder(context, store, target)
+                    }
+                    else -> CoachWallpaperHelper.applyRandomFromFolder(context, store, target)
+                }
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "device",
+                        op = op,
+                        ok = ok,
+                        badge = if (ok) "🖼 Fond d’écran changé" else "",
+                        detail = msg
+                    )
+                )
+            }
+        }
+        return null
+    }
+
+    fun formatDurationSec(sec: Int): String {
+        if (sec <= 0) return "♾️ Sans limite"
+        if (sec < 60) return "${sec}s"
+        val min = sec / 60
+        if (min < 60) return "${min} min"
+        val hrs = min / 60
+        val remMin = min % 60
+        if (hrs < 24) return if (remMin == 0) "${hrs}h" else "${hrs}h${remMin.toString().padStart(2, '0')}"
+        val days = hrs / 24
+        val remH = hrs % 24
+        return if (remH == 0) "${days}j" else "${days}j ${remH}h"
+    }
+
+    fun parseUnlimitedOrDurationSec(norm: String, defaultSec: Int = 0): Int {
+        if (matchesAnyText(
+                norm,
+                "sans limite", "illimit", "infini", "tout le temps", "pour toujours",
+                "permanent", "permanence", "en continu", "indefini", "a vie",
+                "pas de limite", "jusqua ce que", "jusqu a ce que", "tant que"
+            )
+        ) return 0
+        Regex("(\\d{1,2})\\s*(?:j|jour|jours)\\b").find(norm)?.let { m ->
+            val d = m.groupValues[1].toIntOrNull()
+            if (d != null && d in 1..7) return d * 86_400
+        }
+        Regex("(\\d{1,3})\\s*h\\s*(\\d{1,2})\\b").find(norm)?.let { m ->
+            val h = m.groupValues[1].toIntOrNull() ?: 0
+            val min = m.groupValues[2].toIntOrNull() ?: 0
+            val tot = h * 3600 + min * 60
+            if (tot in 60..604_800) return tot
+        }
+        Regex("(\\d{1,3})\\s*(?:h|heure|heures)\\b").find(norm)?.let { m ->
+            val h = m.groupValues[1].toIntOrNull()
+            if (h != null && h in 1..168) return h * 3600
+        }
+        if (matchesAnyText(norm, "demi heure", "demi-heure")) return 1800
+        Regex("(\\d{1,4})\\s*(?:min|mn|minute|minutes)\\b").find(norm)?.let { m ->
+            val min = m.groupValues[1].toIntOrNull()
+            if (min != null && min in 1..10_080) return min * 60
+        }
+        Regex("(\\d{1,4})\\s*(?:s|sec|seconde|secondes)\\b").find(norm)?.let { m ->
+            val s = m.groupValues[1].toIntOrNull()
+            if (s != null && s in 1..86_400) return s
+        }
+        return defaultSec
+    }
+
     /**
-     * V46 Reply-to-Action & Direct-User-Intent Consistency Enforcer:
-     * Guarantees ZERO having to insist:
-     * 1) If the user explicitly asked for a real phone action (freeze screen, photo/video overlay,
-     *    live takeover, simulated call, mute/kill media, tint filter, flash LED, ring, voice speak,
-     *    pause device, floating presence, wallpaper, brightness, sedentary break) and the LLM forgot
-     *    to include it in `actions[]`, Kotlin executes it IMMEDIATELY on the very first message!
-     * 2) If her French reply declares a fine, freeze, mute, or screen freeze without the JSON tool,
-     *    Kotlin executes it automatically so her words ALWAYS match real actions!
+     * V53 Girlfriend Direct-Intent & Reply-to-Action Consistency Enforcer:
+     * Guarantees ZERO having to insist for Mimico media, unlimited overlays, calls, voice notes, and wallpapers.
      */
     fun enforceReplyTextConsistency(
         context: Context,
@@ -508,315 +789,110 @@ object CoachControlExecutor {
         speakerName: String? = null
     ): List<ExecutedCoachAction> {
         val extra = JSONArray()
-        val norm = normalize(replyText)
         val uNorm = normalize(userText)
         val doneOps = alreadyExecuted.filter { it.ok }.map { it.op }.toSet()
 
-        val alreadyFined = "charge_fine" in doneOps
-        val alreadyFrozeSpend = "freeze_spending" in doneOps
-        val alreadyMuted = doneOps.any { it in setOf("mute_media", "set_volume_cap", "kill_media") }
-        val alreadyFrozeScreen = doneOps.any { it in setOf("freeze_screen_readonly", "impose_cooldown_freeze", "unfreeze_screen_readonly") }
-        val alreadyMediaOverlay = doneOps.any { it in setOf("trigger_photo_order", "trigger_video_order", "trigger_media_order", "send_flash_message") }
-        val alreadyTakeover = "start_live_takeover" in doneOps
-        val alreadyCall = "trigger_simulated_call" in doneOps
-        val alreadyTint = "set_screen_tint_filter" in doneOps
-        val alreadyFloat = "show_floating_presence" in doneOps
-        val alreadyTorch = "flash_torch_signal" in doneOps
-        val alreadyRing = "ring_alert_short" in doneOps
-        val alreadyVoice = "speak_voice_announcement" in doneOps
-        val alreadyPause = doneOps.any { it in setOf("pause_device", "unpause_device") }
+        val alreadyChatMedia = doneOps.any { it in setOf("send_folder_photo", "send_folder_video") }
+        val alreadyOverlay = doneOps.any { it in setOf("show_overlay_photo", "show_overlay_video", "show_overlay_slideshow", "dismiss_overlay") }
+        val alreadyCall = doneOps.any { it in setOf("start_voice_call", "trigger_simulated_call") }
+        val alreadyVoiceNote = "send_voice_note" in doneOps
         val alreadyWall = "change_device_wallpaper" in doneOps
-        val alreadySteps = "trigger_sedentary_break" in doneOps
 
-        val isNegUser = matchesAnyText(uNorm, "ne gele pas", "pas de gel", "arrete pas", "ne coupe pas", "sans gel", "enleve", "desactive", "retire")
-
-        // A. DIRECT USER-REQUESTED ACTION GUARANTEE (Never make the user insist!)
         if (uNorm.isNotEmpty()) {
-            // A1. Screen Freeze ("gèle mon écran", "fige l'écran", "freeze", "bloque mon écran")
-            if (!alreadyFrozeScreen && !isNegUser &&
-                matchesAnyText(uNorm, "gele mon ecran", "gele l'ecran", "gele l ecran", "fige mon ecran", "fige l'ecran", "fige l ecran", "gel d'ecran", "gel decran", "freeze", "bloque mon ecran", "bloque l'ecran")
-            ) {
-                val sec = extractSecFromText(uNorm) ?: 25
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_schedules_and_modes")
-                    put("op", "freeze_screen_readonly")
-                    put("seconds", sec)
-                    if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
-                    if (!speakerName.isNullOrBlank()) put("speaker_name", speakerName)
-                    put("message", "Tu me l’as demandé : je garde ton écran rien que pour moi pendant ${sec}s…")
-                })
-            } else if (!alreadyFrozeScreen && matchesAnyText(uNorm, "degele", "defige", "enleve le gel", "libere l'ecran")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_schedules_and_modes")
-                    put("op", "unfreeze_screen_readonly")
-                })
-            }
-
-            // A2. Photo / Video Intense Overlay ("envoie une photo", "mets une video", "video + ordre", "overlay", "superposition")
-            if (!alreadyMediaOverlay && !isNegUser) {
-                val wantsVid = matchesAnyText(uNorm, "envoie une video", "mets une video", "impose une video", "montre une video", "lance une video", "overlay video", "video + ordre", "video ordre", "une video")
-                val wantsPic = matchesAnyText(uNorm, "envoie une photo", "mets une photo", "impose une photo", "montre une photo", "affiche une photo", "balance une photo", "superposition", "un overlay", "fais un overlay")
-                if (wantsVid || wantsPic) {
-                    val sec = extractSecFromText(uNorm) ?: store.pickRandomOrderDurationSec()
-                    extra.put(JSONObject().apply {
-                        put("tool", "manage_nudges_and_presence")
-                        put("op", if (wantsVid) "trigger_video_order" else "trigger_photo_order")
-                        put("duration_sec", sec)
-                        if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
-                        if (!speakerName.isNullOrBlank()) put("speaker_name", speakerName)
-                        put("order_text", CoachOfflineBrain.pickPhotoOrderDirective(store))
-                        put("reward_credits", 35)
-                    })
-                }
-            }
-
-            // A3. Live Screen Takeover ("prends la main", "teamviewer", "ecris sur mon ecran")
-            if (!alreadyTakeover && !isNegUser &&
-                matchesAnyText(uNorm, "prends la main", "prend la main", "teamviewer", "controle mon ecran", "ecris sur mon ecran", "regarde mon ecran")
-            ) {
-                val isWrite = matchesAnyText(uNorm, "ecris", "note", "message")
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "start_live_takeover")
-                    put("mode", if (isWrite) CoachLiveTakeoverAgent.MODE_WRITE_NOTE else CoachLiveTakeoverAgent.MODE_FREE_PILOT)
-                    if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
-                })
-            }
-
-            // A4. Simulated Incoming Call ("appelle moi", "coup de fil")
-            if (!alreadyCall && !isNegUser &&
-                matchesAnyText(uNorm, "appelle moi", "appelle-moi", "passe moi un coup de fil", "fais un appel", "parle moi a la voix")
-            ) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "trigger_simulated_call")
-                    if (!speakerId.isNullOrBlank()) put("caller_id", speakerId)
-                    put("script", "Allô ? C’est ${speakerName ?: store.coachName} ! Tu m’as demandé de t’appeler, me voilà rien que pour toi.")
-                })
-            }
-
-            // A5. Kill media / Mute ("coupe la musique", "coupe le son")
-            if (!alreadyMuted && !isNegUser &&
-                matchesAnyText(uNorm, "coupe la musique", "arrete la musique", "coupe le son", "mute", "kill media")
-            ) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "kill_media")
-                })
-            }
-
-            // A6. Screen tint filter
-            if (!alreadyTint && matchesAnyText(uNorm, "filtre gris", "voile gris", "filtre ambre", "filtre nuit", "enleve le filtre", "coupe le filtre")) {
-                val mode = when {
-                    matchesAnyText(uNorm, "enleve", "coupe", "desactive", "retire") -> "off"
-                    matchesAnyText(uNorm, "ambre", "nuit") -> "amber_night"
-                    else -> "dim_gray"
-                }
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "set_screen_tint_filter")
-                    put("mode", mode)
-                })
-            }
-
-            // A7. Floating presence / Torch / Ring / Voice / Wallpaper / Pause / Sedentary
-            if (!alreadyFloat && matchesAnyText(uNorm, "petit diable", "apparais", "presence flottante")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_nudges_and_presence")
-                    put("op", "show_floating_presence")
-                    if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
-                    if (!speakerName.isNullOrBlank()) put("speaker_name", speakerName)
-                    put("message", "Coucou ! Me voilà juste au-dessus de ton écran.")
-                })
-            }
-            if (!alreadyTorch && matchesAnyText(uNorm, "flash", "lampe torche", "clignote", "allume la lampe")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "flash_torch_signal")
-                    put("blinks", 3)
-                })
-            }
-            if (!alreadyRing && matchesAnyText(uNorm, "fais sonner", "sonnerie", "sonne")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "ring_alert_short")
-                    put("seconds", 5)
-                })
-            }
-            if (!alreadyVoice && matchesAnyText(uNorm, "annonce vocale", "parle fort", "dis a voix haute")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_nudges_and_presence")
-                    put("op", "whisper_over_audio")
-                    put("text", "C’est ${speakerName ?: store.coachName}. Je t’ai à l’œil, ne fais pas semblant de ne pas m’entendre.")
-                })
-            }
-            if (!alreadyPause && !isNegUser && matchesAnyText(uNorm, "pause totale", "mets le tel en pause", "mets mon telephone en pause")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_schedules_and_modes")
-                    put("op", "pause_device")
-                    put("duration_min", 10)
-                })
-            }
-            if (!alreadyWall && matchesAnyText(uNorm, "change mon fond", "fond d'ecran", "fond decran", "wallpaper")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "change_device_wallpaper")
-                    put("target", store.wallpaperTarget)
-                })
-            }
-            if (!alreadySteps && matchesAnyText(uNorm, "fais moi bouger", "fais-moi bouger", "fais moi marcher")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "trigger_sedentary_break")
-                    put("steps", 120)
-                })
-            }
-
-            // A8. Direct Lock / Unlock App, Unpause, Unmute, Curfew, Brightness, Vibrate, Screen Off, Quarantine
-            val alreadyAppLock = doneOps.any { it in setOf("lock_app", "unlock_app", "grant_pass", "create_pass_quote", "lock_all_distractions", "unlock_all_distractions", "grant_short_reprieve") }
-            if (!alreadyAppLock) {
-                val mentionedApp = resolveInstalledApp(context, uNorm)
-                if (mentionedApp != null && matchesAnyText(uNorm, "bloque ", "verrouille ", "ferme ") && !matchesAnyText(uNorm, "debloque", "deverrouille")) {
-                    extra.put(JSONObject().apply {
-                        put("tool", "manage_app_access")
-                        put("op", "lock_app")
-                        put("pkg", mentionedApp.packageName)
-                        put("duration_min", 120)
-                    })
-                }
-            }
-            if (!alreadyPause && matchesAnyText(uNorm, "enleve la pause", "arrete la pause", "fin de pause")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_schedules_and_modes")
-                    put("op", "unpause_device")
-                })
-            }
-            if (!alreadyMuted && matchesAnyText(uNorm, "remets le son", "enleve le plafond volume", "retire le plafond", "debloque le son")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "set_volume_cap")
-                    put("enabled", false)
-                })
-            }
-            if ("set_brightness" !in doneOps && matchesAnyText(uNorm, "luminosite", "baisse la lumiere", "remonte la luminosite")) {
-                val pct = if (matchesAnyText(uNorm, "remonte", "augmente", "max", "fort")) 85 else 22
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "set_brightness")
-                    put("percent", pct)
-                })
-            }
-            if ("haptic_pattern" !in doneOps && "vibrate_nudge" !in doneOps && matchesAnyText(uNorm, "fais vibrer", "vibre", "vibration")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "haptic_pattern")
-                    put("pattern", "heartbeat")
-                })
-            }
-            if ("lock_screen_now" !in doneOps && matchesAnyText(uNorm, "eteins mon ecran", "eteins l'ecran", "verrouille l'ecran maintenant")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_schedules_and_modes")
-                    put("op", "lock_screen_now")
-                })
-            }
-            if ("quarantine_media" !in doneOps && matchesAnyText(uNorm, "quarantaine media", "mets en quarantaine", "confisque mes photos")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "quarantine_media")
-                    put("count", 2)
-                    put("duration_hours", 12)
-                })
-            }
-            if ("release_quarantined_media" !in doneOps && matchesAnyText(uNorm, "rends mes medias", "rends mes photos", "libere la quarantaine")) {
-                extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "release_quarantined_media")
-                })
-            }
-        }
-
-        // B. REPLY-TEXT CONSISTENCY ENFORCER (if her reply promises an action, execute it!)
-        // B1. Unapplied announced screen freeze!
-        if (!alreadyFrozeScreen && extra.length() == 0 &&
-            !matchesAnyText(norm, "pas de gel", "degele", "si tu ") &&
-            matchesAnyText(norm, "je gele ton ecran", "je fige ton ecran", "ecran gele", "je bloque ton ecran")
-        ) {
-            val sec = extractSecFromText(norm) ?: 25
-            extra.put(JSONObject().apply {
-                put("tool", "manage_schedules_and_modes")
-                put("op", "freeze_screen_readonly")
-                put("seconds", sec)
-                if (!speakerId.isNullOrBlank()) put("speaker_id", speakerId)
-                if (!speakerName.isNullOrBlank()) put("speaker_name", speakerName)
-                put("message", replyText.take(160))
-            })
-        }
-
-        // B2. Detect unapplied announced fine!
-        if (!alreadyFined && !matchesAnyText(norm, "pas d'amende", "sans amende", "j'annule l'amende", "si tu ", "sinon ", "option ")) {
-            val finePatterns = listOf(
-                Regex("(?:amende|penalite|sanction)\\s+(?:de\\s+)?(\\d{1,3})\\b"),
-                Regex("(?:je te |on te )(?:retire|preleve|colle|mets|facture|enleve|deduis)\\s+(?:une amende de\\s+)?(\\d{1,3})\\b"),
-                Regex("(?<![a-z0-9])-(\\d{1,3})\\s*(?:cr|credit|credits|€|eur|euros|piece|pieces|jeton|jetons)\\b")
+            val wantsDismiss = matchesAnyText(
+                uNorm,
+                "enleve l'overlay", "enleve overlay", "enleve l'image", "enleve l image",
+                "enleve la photo", "enleve la video", "ferme l'overlay", "ferme overlay",
+                "arrete l'overlay", "retire l'image", "cache l'image", "stop overlay",
+                "ferme l'ecran", "enleve l'ecran impose", "enleve de mon ecran", "retire de mon ecran"
             )
-            var detectedAmt: Int? = null
-            for (rx in finePatterns) {
-                val m = rx.find(norm)
-                if (m != null) {
-                    val v = m.groupValues[1].toIntOrNull()
-                    if (v != null && v in 5..400) {
-                        detectedAmt = v
-                        break
-                    }
-                }
+            if (!alreadyOverlay && wantsDismiss) {
+                extra.put(JSONObject().put("tool", "overlay").put("op", "dismiss_overlay"))
             }
-            if (detectedAmt != null) {
+
+            val wantsOverlay = !wantsDismiss && matchesAnyText(
+                uNorm,
+                "overlay", "superposition", "ecran impose", "en impose", "sur mon ecran",
+                "affiche sur", "impose ", "mets-la", "mets la ", "diaporama", "slideshow",
+                "reste a l'ecran", "affiche la", "affiche-la"
+            )
+            if (!alreadyOverlay && wantsOverlay) {
+                val durSec = parseUnlimitedOrDurationSec(uNorm, defaultSec = 0)
+                val useLast = matchesAnyText(uNorm, "celle-la", "celle la", "cette photo", "cette video", "mets-la", "mets la", "garde-la", "affiche-la", "affiche la", "photo d'avant")
+                val isSlide = matchesAnyText(uNorm, "diaporama", "slideshow", "plusieurs photos", "defiler")
+                val isVid = matchesAnyText(uNorm, "video", "clip", "reel")
+                val opName = when {
+                    isSlide -> "show_overlay_slideshow"
+                    isVid -> "show_overlay_video"
+                    else -> "show_overlay_photo"
+                }
                 extra.put(JSONObject().apply {
-                    put("tool", "manage_wallet")
-                    put("op", "charge_fine")
-                    put("amount", detectedAmt)
-                    put("reason", "Décidé dans le chat")
+                    put("tool", "overlay")
+                    put("op", opName)
+                    put("duration_sec", durSec)
+                    put("use_last_media", useLast)
                 })
             }
-        }
 
-        // B3. Detect unapplied purchase freeze!
-        if (!alreadyFrozeSpend && !matchesAnyText(norm, "pas de gel", "degele", "si tu ") &&
-            matchesAnyText(norm, "je gele tes achats", "achats geles", "tes achats sont geles")
-        ) {
-            extra.put(JSONObject().apply {
-                put("tool", "manage_wallet")
-                put("op", "freeze_spending")
-                put("duration_min", 40)
-            })
-        }
+            if (!alreadyChatMedia && !wantsOverlay && !wantsDismiss) {
+                val wantsVid = matchesAnyText(
+                    uNorm,
+                    "envoie une video", "envoie-moi une video", "envoie moi une video",
+                    "montre une video", "montre-moi une video", "video de toi", "une petite video",
+                    "une video", "encore une video"
+                )
+                val wantsPic = matchesAnyText(
+                    uNorm,
+                    "envoie une photo", "envoie-moi une photo", "envoie moi une photo",
+                    "envoie des photos", "montre une photo", "montre-moi une photo",
+                    "photo de toi", "tes photos", "une autre photo", "encore une photo",
+                    "un selfie", "selfie", "une photo"
+                )
+                if (wantsVid || wantsPic) {
+                    val reqCount = when {
+                        matchesAnyText(uNorm, "3 photo", "trois photo", "3 video", "trois video") -> 3
+                        matchesAnyText(uNorm, "2 photo", "deux photo", "2 video", "deux video", "des photos", "plusieurs photo") -> 2
+                        else -> 1
+                    }
+                    extra.put(JSONObject().apply {
+                        put("tool", "media")
+                        put("op", if (wantsVid) "send_folder_video" else "send_folder_photo")
+                        put("count", reqCount)
+                    })
+                }
+            }
 
-        // B4. Detect unapplied audio mute!
-        if (!alreadyMuted && matchesAnyText(norm, "je te coupe le son", "je coupe ton son", "mute force")) {
-            extra.put(JSONObject().apply {
-                put("tool", "manage_device_discipline")
-                put("op", "set_volume_cap")
-                put("enabled", true)
-                put("max_percent", 0)
-                put("only_distractions", true)
-            })
+            if (!alreadyCall && matchesAnyText(uNorm, "appelle moi", "appelle-moi", "passe moi un coup de fil", "on s'appelle", "fais un appel")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "voice")
+                    put("op", "start_voice_call")
+                    put("script", "Coucou mon cœur, c’est ${speakerName ?: store.coachName} ! J’avais trop envie de t’appeler.")
+                })
+            }
+
+            if (!alreadyVoiceNote && matchesAnyText(uNorm, "note vocale", "envoie un vocal", "un petit vocal", "un vocal")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "voice")
+                    put("op", "send_voice_note")
+                    put("text", "Coucou mon cœur, je pense fort à toi là tout de suite.")
+                })
+            }
+
+            if (!alreadyWall && matchesAnyText(uNorm, "fond d'ecran", "fond decran", "wallpaper", "mets en fond")) {
+                extra.put(JSONObject().apply {
+                    put("tool", "device")
+                    put("op", "change_device_wallpaper")
+                    put("use_last_media", true)
+                    put("target", "both")
+                })
+            }
         }
 
         if (extra.length() == 0) return emptyList()
         return executeActionList(context, extra, store, prefs)
     }
 
-    private fun extractSecFromText(norm: String): Int? {
-        Regex("(\\d{1,3})\\s*(?:s|sec|seconde|secondes)\\b").find(norm)?.let { m ->
-            val v = m.groupValues[1].toIntOrNull()
-            if (v != null && v in 10..180) return v
-        }
-        Regex("(\\d)\\s*(?:min|mn|minute|minutes)\\b").find(norm)?.let { m ->
-            val v = m.groupValues[1].toIntOrNull()
-            if (v != null && v in 1..3) return v * 60
-        }
-        return null
-    }
+    private fun extractSecFromText(norm: String): Int? = parseUnlimitedOrDurationSec(norm, 0).takeIf { it > 0 }
 
     private fun matchesAnyText(norm: String, vararg phrases: String): Boolean =
         phrases.any { norm.contains(it) }

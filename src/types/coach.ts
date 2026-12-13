@@ -21,6 +21,28 @@ export interface CoachMessageItem {
   choices?: string[];
   voiceNoteText?: string | null;
   isRetracted?: boolean;
+  mediaPath?: string | null;
+  mediaType?: 'photo' | 'video' | null;
+}
+
+export type GirlfriendPersonality = 'caline' | 'taquine' | 'romantique' | 'complice';
+
+export interface GalleryMediaItem {
+  path: string;
+  name: string;
+  folderName: string;
+  isVideo: boolean;
+  thumbDataUrl: string;
+  durationSec: number;
+  lastModified: number;
+}
+
+export interface GalleryPageResult {
+  totalCount: number;
+  photoCount: number;
+  videoCount: number;
+  hasMore: boolean;
+  items: GalleryMediaItem[];
 }
 
 export interface CoachCouncilMemberItem {
@@ -450,6 +472,16 @@ export interface CoachState {
   curfewStartMin: number;
   curfewEndMin: number;
 
+  gfPersonality?: GirlfriendPersonality | string;
+  gfProactiveMessagesEnabled?: boolean;
+  gfProactiveMediaEnabled?: boolean;
+  gfSpontaneousOverlayEnabled?: boolean;
+  hasFixedDefaultGeminiKey?: boolean;
+  activeOverlayShowing?: boolean;
+  activeOverlaySummary?: string;
+  activeOverlayUntilMs?: number;
+  activeOverlayUnlimited?: boolean;
+
   messages: CoachMessageItem[];
   quotes: CoachQuoteItem[];
   challenges: CoachChallengeItem[];
@@ -465,19 +497,20 @@ export interface CoachState {
 export interface CoachSetupPayload {
   coachName: string;
   userName: string;
-  baseStrictness: number;
-  moodVolatility: number;
-  monthlySalary: number;
-  currencyLabel: string;
-  commitmentDays: number;
-  emergencyPin: string;
+  gfPersonality?: GirlfriendPersonality | string;
+  baseStrictness?: number;
+  moodVolatility?: number;
+  monthlySalary?: number;
+  currencyLabel?: string;
+  commitmentDays?: number;
+  emergencyPin?: string;
   geminiApiKey?: string;
   groqApiKey?: string;
   avatarDataUrl?: string;
-  managedPackages: string[];
-  blockedCategories: string[];
-  dnsCategories: string[];
-  quarantineNewApps: boolean;
+  managedPackages?: string[];
+  blockedCategories?: string[];
+  dnsCategories?: string[];
+  quarantineNewApps?: boolean;
   photoBankFolderPath?: string;
   photoBankAutoEnabled?: boolean;
   photoBankMinSec?: number;
