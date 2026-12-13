@@ -2163,6 +2163,71 @@ object CoachOfflineBrain {
             )
         }
 
+        // 1b. Focus mode, TikTok/App rules & Named Custom Diapos
+        if (matchesAny(norm, "arrete le focus", "stop focus", "fin du focus")) {
+            actions.put(JSONObject().put("tool", "usage").put("op", "stop_girlfriend_focus"))
+            val txt = "C’est bon$uName, j’arrête notre session Focus ! Trop bien travaillé ❤️"
+            return CoachBrainDecision(reply = txt, moodDelta = -2, moodReason = null, memoryNote = null, actions = actions, engineSource = "offline", bubbles = listOf(txt), userReaction = "😘")
+        }
+        if (matchesAny(norm, "mode focus", "lance un focus", "session focus")) {
+            val min = Regex("(\\d{1,3})\\s*(?:min|mn|minute|minutes)\\b").find(norm)?.groupValues?.get(1)?.toIntOrNull()
+                ?: Regex("(\\d{1,2})\\s*(?:h|heure|heures)\\b").find(norm)?.groupValues?.get(1)?.toIntOrNull()?.times(60)
+                ?: 25
+            actions.put(JSONObject().put("tool", "usage").put("op", "start_girlfriend_focus").put("duration_min", min))
+            val txt = "C’est parti pour $min min de Focus ensemble$uName ! Je veille sur toi pour pas que tu files sur les réseaux ❤️"
+            return CoachBrainDecision(reply = txt, moodDelta = -3, moodReason = null, memoryNote = null, actions = actions, engineSource = "offline", bubbles = listOf(txt), userReaction = "🔥")
+        }
+        if (matchesAny(norm, "tiktok", "instagram", "insta", "youtube", "snapchat") &&
+            matchesAny(norm, "quand j'ouvre", "quand je suis sur", "apres ", "au bout de", "scroll", "swipes", "videos d'affilee", "rappelle moi", "diapo quand")
+        ) {
+            val appName = when {
+                norm.contains("tiktok") -> "TikTok"
+                norm.contains("insta") -> "Instagram"
+                norm.contains("youtube") -> "YouTube"
+                else -> "Snapchat"
+            }
+            val isScroll = matchesAny(norm, "scroll", "swipe", "videos")
+            val trig = when {
+                matchesAny(norm, "quand j'ouvre", "des que j'ouvre") -> "on_open"
+                isScroll -> "scroll_count"
+                else -> "session_minutes"
+            }
+            val thresh = Regex("(\\d{1,3})").find(norm)?.groupValues?.get(1)?.toIntOrNull() ?: if (isScroll) 15 else 10
+            val act = when {
+                norm.contains("appelle") -> "voice_call"
+                norm.contains("bulle") -> "floating_bubble"
+                norm.contains("video") && !norm.contains("diapo") -> "overlay_video"
+                norm.contains("photo") && !norm.contains("diapo") -> "overlay_photo"
+                else -> "slideshow"
+            }
+            actions.put(JSONObject().apply {
+                put("tool", "usage")
+                put("op", "upsert_app_usage_rule")
+                put("app_name", appName)
+                put("trigger_kind", trig)
+                put("threshold", thresh)
+                put("action_kind", act)
+                put("duration_sec", CoachControlExecutor.parseUnlimitedOrDurationSec(norm, 45))
+            })
+            val txt = "Noté$uName ! Je m’occupe de toi sur $appName dès que tu dépasses ton seuil 😉❤️"
+            return CoachBrainDecision(reply = txt, moodDelta = -3, moodReason = null, memoryNote = null, actions = actions, engineSource = "offline", bubbles = listOf(txt), userReaction = "❤️")
+        }
+
+        val matchedSlide = store.db.queryGirlfriendSlideshows().firstOrNull { norm.contains(CoachControlExecutor.normalize(it.name)) }
+        if (matchedSlide != null) {
+            val dur = if (matchesAny(norm, "sans limite", "illimit") || CoachControlExecutor.parseUnlimitedOrDurationSec(norm, -1) > 0) {
+                CoachControlExecutor.parseUnlimitedOrDurationSec(norm, matchedSlide.durationSec)
+            } else matchedSlide.durationSec
+            actions.put(JSONObject().apply {
+                put("tool", "overlay")
+                put("op", "launch_named_slideshow")
+                put("name", matchedSlide.name)
+                put("duration_sec", dur)
+            })
+            val txt = "Je lance ton diapo « ${matchedSlide.name} » tout de suite$uName ❤️"
+            return CoachBrainDecision(reply = txt, moodDelta = -3, moodReason = null, memoryNote = null, actions = actions, engineSource = "offline", bubbles = listOf(txt), userReaction = "🔥")
+        }
+
         // 2. Overlay request (timed OR unlimited!)
         val wantsOverlay = matchesAny(
             norm,

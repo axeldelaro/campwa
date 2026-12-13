@@ -133,6 +133,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                             lastScrollToIndex = -1
                         }
                         lastWindowPackage = pkg
+                        com.sentinelcam.app.coach.GirlfriendUsageEngine.onForegroundAppChanged(applicationContext, pkg, now)
                         ScreenTimeHelper.notifyAccessibilityWindowChanged(pkg)
                         val visiblePkgs = collectVisiblePackages()
                         lastVisiblePackages = visiblePkgs
@@ -209,6 +210,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                 val isTikTok = isTikTokPackage(activeLower)
                 val meaningfulScroll = abs(dy) >= 60 || indexChanged || (isTikTok && (dy != 0 || event.itemCount > 1 || fromIdx >= 0))
                 if (meaningfulScroll && activePkg.isNotEmpty()) {
+                    com.sentinelcam.app.coach.GirlfriendUsageEngine.onAppScrollDetected(applicationContext, activePkg, now)
                     trackReelsSwipeIfApplicable(activePkg, now)
                     // #7 Universal Feed Scroll / Swipe Quota (in addition to Shorts/Reels guard!)
                     val scrollHit = com.sentinelcam.app.coach.CoachScrollQuotaEngine.onFeedScrollDetected(
@@ -330,8 +332,9 @@ class SentinelAccessibilityService : AccessibilityService() {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
         val managedOrSelf = prefs.parentManaged || (sc?.selfControlEnabled == true)
-        if (!managedOrSelf || prefs.getEffectiveFreeModeUntilMs(now) > now) return
-        if (prefs.reelsSwipeLimit <= 0) return
+        val gfHasScroll = com.sentinelcam.app.coach.GirlfriendUsageEngine.hasScrollRuleForPackage(applicationContext, pkg)
+        if ((!managedOrSelf && !gfHasScroll) || prefs.getEffectiveFreeModeUntilMs(now) > now) return
+        if (!gfHasScroll && prefs.reelsSwipeLimit <= 0) return
 
         val signals = collectScreenSignals(maxNodes = 40)
         if (signals.isEmpty()) return
@@ -373,6 +376,7 @@ class SentinelAccessibilityService : AccessibilityService() {
             lastShortVideoFingerprint = fp
             // Distinct new video (< 55% token overlap) -> count swipe!
             if (similarity < 0.55f) {
+                com.sentinelcam.app.coach.GirlfriendUsageEngine.onAppScrollDetected(applicationContext, pkg, now)
                 recordConfirmedShortVideoSwipe(prefs, pkg, now)
             }
         }
@@ -388,8 +392,9 @@ class SentinelAccessibilityService : AccessibilityService() {
         val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
         val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
         val managedOrSelf = prefs.parentManaged || (sc?.selfControlEnabled == true)
-        if (!managedOrSelf || prefs.getEffectiveFreeModeUntilMs(now) > now) return
-        if (prefs.reelsSwipeLimit <= 0) return
+        val gfHasScroll = com.sentinelcam.app.coach.GirlfriendUsageEngine.hasScrollRuleForPackage(applicationContext, pkg)
+        if ((!managedOrSelf && !gfHasScroll) || prefs.getEffectiveFreeModeUntilMs(now) > now) return
+        if (!gfHasScroll && prefs.reelsSwipeLimit <= 0) return
 
         // If YouTube or Instagram, verify user is actually inside full-screen Shorts / Reels player
         val isAlwaysShortFeed = isTikTokPackage(lower)

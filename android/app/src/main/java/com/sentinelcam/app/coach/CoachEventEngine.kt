@@ -254,6 +254,40 @@ object CoachEventEngine {
         mainHandler.postDelayed(liveWatchdogRunnable, 1_500L)
     }
 
+    private val gfCompanionBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private val girlfriendCompanionTickRunnable = object : Runnable {
+        override fun run() {
+            if (!started) return
+            val ctx = appCtxRef ?: return
+            if (!GirlfriendUsageEngine.hasAnyActiveWatcher(ctx)) return
+            val interactive = try {
+                (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+            } catch (_: Throwable) {
+                true
+            }
+            if (interactive && gfCompanionBusy.compareAndSet(false, true)) {
+                scope.launch {
+                    try {
+                        GirlfriendUsageEngine.onCompanionTick5s(ctx)
+                    } catch (_: Throwable) {
+                    } finally {
+                        gfCompanionBusy.set(false)
+                    }
+                }
+            }
+            mainHandler.postDelayed(this, if (interactive) 5_000L else 20_000L)
+        }
+    }
+
+    fun ensureCompanionTickerArmed(context: Context) {
+        appCtxRef = context.applicationContext
+        if (GirlfriendUsageEngine.hasAnyActiveWatcher(context.applicationContext)) {
+            mainHandler.removeCallbacks(girlfriendCompanionTickRunnable)
+            mainHandler.postDelayed(girlfriendCompanionTickRunnable, 1_500L)
+        }
+    }
+
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
             if (!started) return
@@ -292,6 +326,7 @@ object CoachEventEngine {
                 mainHandler.removeCallbacks(heartbeatRunnable)
                 mainHandler.postDelayed(heartbeatRunnable, 60_000L)
             }
+            ensureCompanionTickerArmed(appCtx)
             mainHandler.removeCallbacks(liveWatchdogRunnable)
             return
         }
@@ -2186,7 +2221,7 @@ object CoachEventEngine {
             put("curfewStartMin", prefs.curfewStartMin)
             put("curfewEndMin", prefs.curfewEndMin)
 
-            // V53 Mimi IA Girlfriend fields & live overlay state
+            // V53/V54 Mimi IA Girlfriend fields, live overlay, custom Diapos & Usage rules
             put("gfPersonality", store.gfPersonality)
             put("gfProactiveMessagesEnabled", store.gfProactiveMessagesEnabled)
             put("gfProactiveMediaEnabled", store.gfProactiveMediaEnabled)
@@ -2196,6 +2231,73 @@ object CoachEventEngine {
             put("activeOverlaySummary", FlashOverlayManager.activeOverlaySummary)
             put("activeOverlayUntilMs", FlashOverlayManager.activeOverlayUntilMs)
             put("activeOverlayUnlimited", FlashOverlayManager.activeOverlayUnlimited)
+
+            val slideshowsArr = JSONArray()
+            for (sl in store.db.queryGirlfriendSlideshows()) {
+                val filesCount = GirlfriendUsageEngine.resolveSlideshowFiles(store, sl).size
+                val cover = GirlfriendUsageEngine.getSlideshowCoverThumb(store, sl)
+                val pathsArr = try { JSONArray(sl.mediaPathsJson) } catch (_: Throwable) { JSONArray() }
+                val capsArr = try { JSONArray(sl.captionsJson) } catch (_: Throwable) { JSONArray() }
+                slideshowsArr.put(JSONObject().apply {
+                    put("id", sl.id)
+                    put("name", sl.name)
+                    put("sourceMode", sl.sourceMode)
+                    put("folderPath", sl.folderPath)
+                    put("mediaPaths", pathsArr)
+                    put("slideIntervalSec", sl.slideIntervalSec)
+                    put("durationSec", sl.durationSec)
+                    put("shuffle", sl.shuffle)
+                    put("includeVideos", sl.includeVideos)
+                    put("withAudio", sl.withAudio)
+                    put("captions", capsArr)
+                    put("autoCaptions", sl.autoCaptions)
+                    put("createdAt", sl.createdAt)
+                    put("itemCount", filesCount)
+                    put("coverThumb", cover ?: JSONObject.NULL)
+                })
+            }
+            put("slideshows", slideshowsArr)
+
+            val gfRulesArr = JSONArray()
+            for (r in store.db.queryGirlfriendAppRules()) {
+                gfRulesArr.put(JSONObject().apply {
+                    put("id", r.id)
+                    put("packageName", r.packageName)
+                    put("appName", r.appName)
+                    put("enabled", r.enabled)
+                    put("triggerKind", r.triggerKind)
+                    put("thresholdValue", r.thresholdValue)
+                    put("actionKind", r.actionKind)
+                    put("slideshowId", r.slideshowId)
+                    put("overlayDurationSec", r.overlayDurationSec)
+                    put("cooldownMin", r.cooldownMin)
+                    put("customMessage", r.customMessage)
+                    put("scheduleStartMin", r.scheduleStartMin)
+                    put("scheduleEndMin", r.scheduleEndMin)
+                    put("lastTriggeredAt", r.lastTriggeredAt)
+                    put("triggerCountToday", if (r.dayKey == store.todayDateKey()) r.triggerCountToday else 0)
+                })
+            }
+            put("appUsageRules", gfRulesArr)
+
+            val subfoldersArr = JSONArray()
+            if (store.photoBankFolderPath.isNotEmpty()) {
+                for ((subName, subPath) in CoachPhotoBankHelper.listSubfolderEntries(store.photoBankFolderPath, 30)) {
+                    subfoldersArr.put(JSONObject().apply {
+                        put("name", subName)
+                        put("path", subPath)
+                    })
+                }
+            }
+            put("subfolders", subfoldersArr)
+
+            put("gfFocusUntilMs", store.gfFocusUntilMs.takeIf { it > now } ?: 0L)
+            put("gfFocusApps", JSONArray(store.gfFocusAppsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }))
+            put("gfFocusSlideshowId", store.gfFocusSlideshowId)
+            put("gfAutoDiapoEnabled", store.gfAutoDiapoEnabled)
+            put("gfAutoDiapoIntervalMin", store.gfAutoDiapoIntervalMin)
+            put("gfAutoDiapoSlideshowId", store.gfAutoDiapoSlideshowId)
+            put("gfAutoDiapoDurationSec", store.gfAutoDiapoDurationSec)
 
             put("messages", msgsArr)
             put("quotes", quotesArr)

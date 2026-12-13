@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { CoachSetupPayload, CoachState, FolderBrowseResult, GalleryPageResult } from '../types/coach';
+import type { CoachSetupPayload, CoachState, FolderBrowseResult, GalleryPageResult, InstalledAppEntry } from '../types/coach';
 import type {
   AccessProfileInput,
   DataScreenTimeMsg,
@@ -299,6 +299,62 @@ export interface SentinelNativePluginContract {
     gfSpontaneousOverlayEnabled?: boolean;
   }): Promise<CoachState>;
   clearCoachConversation(): Promise<CoachState>;
+  saveGirlfriendSlideshow(options: {
+    id?: string;
+    name: string;
+    sourceMode: 'folder' | 'selection';
+    folderPath?: string;
+    mediaPaths?: string[];
+    slideIntervalSec?: number;
+    durationSec?: number;
+    shuffle?: boolean;
+    includeVideos?: boolean;
+    withAudio?: boolean;
+    captions?: string[];
+    autoCaptions?: boolean;
+  }): Promise<CoachState>;
+  deleteGirlfriendSlideshow(options: { id: string }): Promise<CoachState>;
+  launchGirlfriendSlideshow(options: { id: string; durationSec?: number }): Promise<{ ok: boolean; detail?: string }>;
+  saveGirlfriendAppRule(options: {
+    id?: string;
+    packageName: string;
+    appName: string;
+    enabled?: boolean;
+    triggerKind: 'on_open' | 'session_minutes' | 'daily_minutes' | 'scroll_count';
+    thresholdValue: number;
+    actionKind:
+      | 'slideshow'
+      | 'overlay_photo'
+      | 'overlay_video'
+      | 'floating_bubble'
+      | 'voice_call'
+      | 'chat_message'
+      | 'gentle_pause';
+    slideshowId?: string;
+    overlayDurationSec?: number;
+    cooldownMin?: number;
+    customMessage?: string;
+    scheduleStartMin?: number;
+    scheduleEndMin?: number;
+  }): Promise<CoachState>;
+  deleteGirlfriendAppRule(options: { id: string }): Promise<CoachState>;
+  toggleGirlfriendAppRule(options: { id: string; enabled: boolean }): Promise<CoachState>;
+  applyGirlfriendPresetRoutine(options: {
+    presetKey: 'tiktok_jalouse' | 'anti_scroll_reels' | 'soiree_douce';
+  }): Promise<CoachState>;
+  startGirlfriendFocus(options: {
+    durationMin: number;
+    apps?: string[];
+    slideshowId?: string;
+  }): Promise<CoachState>;
+  stopGirlfriendFocus(): Promise<CoachState>;
+  updateAutoDiapoSettings(options: {
+    enabled?: boolean;
+    intervalMin?: number;
+    slideshowId?: string;
+    durationSec?: number;
+  }): Promise<CoachState>;
+  listInstalledAppsSimple(): Promise<{ apps: InstalledAppEntry[] }>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void

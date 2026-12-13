@@ -43,6 +43,8 @@ const QUICK_CHIPS = [
   { label: '🎬 Vidéo', prompt: 'Envoie-moi une petite vidéo de toi 😉' },
   { label: '♾️ Écran imposé', prompt: 'Affiche une photo de toi en écran imposé sans limite ❤️' },
   { label: '🎞 Diaporama', prompt: 'Lance un diaporama de tes photos en écran imposé sans limite ✨' },
+  { label: '🎯 Focus 25m', prompt: 'Lance une session Focus de 25 min avec moi sur les réseaux ❤️' },
+  { label: '📱 Règle TikTok', prompt: 'Après 10 min sur TikTok, lance un diaporama pendant 45s ❤️' },
   { label: '📞 Appelle-moi', prompt: 'Appelle-moi ❤️' },
 ];
 

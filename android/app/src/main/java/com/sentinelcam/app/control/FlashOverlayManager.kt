@@ -508,27 +508,37 @@ object FlashOverlayManager {
         return showImage(context, bytes, caption, durationSeconds, onFinished, speakerId, speakerName)
     }
 
-    /** Fullscreen cycling slideshow of photos from `folderPath` (durationSeconds <= 0 = unlimited!). */
-    fun showSlideshow(
+    /**
+     * Custom Slideshow Overlay (v54): supports mixed photos & videos, shuffle or ordered,
+     * manual Prev/Next skip buttons, slide index pill (1/N), rotating girlfriend captions,
+     * live audio toggle, and timed or unlimited (`durationSeconds <= 0`) display.
+     */
+    fun showCustomSlideshow(
         context: Context,
-        folderPath: String,
+        mediaFiles: List<File>,
+        title: String = "Diaporama",
         durationSeconds: Int = 0,
-        slideIntervalSec: Int = 15,
-        caption: String = "",
+        slideIntervalSec: Int = 12,
+        shuffle: Boolean = true,
+        withAudio: Boolean = true,
+        captions: List<String> = emptyList(),
         onFinished: (() -> Unit)? = null,
         speakerId: String? = null,
         speakerName: String? = null
     ): Pair<Boolean, String?> {
-        val files = CoachPhotoBankHelper.scanImagesRecursive(folderPath).shuffled()
-        if (files.isEmpty()) return Pair(false, "Aucune photo trouvée dans le dossier.")
+        val validFiles = mediaFiles.filter { it.exists() && it.isFile }
+        if (validFiles.isEmpty()) return Pair(false, "Aucun média trouvé pour le diaporama.")
+        val ordered = if (shuffle) validFiles.shuffled() else validFiles
         val appCtx = context.applicationContext
         if (!canShowOverlay(appCtx)) {
             return Pair(false, "Autorisez « Afficher par-dessus les autres applis » pour le diaporama.")
         }
         val isUnlimited = durationSeconds <= 0
         val safeSec = if (isUnlimited) 0 else durationSeconds.coerceIn(5, 604_800)
-        val intervalMs = slideIntervalSec.coerceIn(4, 120) * 1_000L
-        val cleanCaption = caption.trim().take(240)
+        val intervalMs = slideIntervalSec.coerceIn(3, 180) * 1_000L
+        var audioMuted = !withAudio
+        val hasAnyVideo = ordered.any { CoachPhotoBankHelper.isSupportedVideo(it.name) }
+        val cleanCaptions = captions.map { it.trim().take(200) }.filter { it.isNotEmpty() }
 
         fun decodeSlide(f: File): Bitmap? = try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -536,15 +546,15 @@ object FlashOverlayManager {
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
             var sample = 1
             while (maxDim / sample > 1440) sample *= 2
-            val raw = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }) ?: null
+            val raw = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
             raw?.let { applyFileExifOrientationLocal(it, f.absolutePath) }
         } catch (_: Throwable) { null }
 
-        val firstBmp = files.firstNotNullOfOrNull { decodeSlide(it) }
-            ?: return Pair(false, "Impossible de charger les photos du diaporama.")
-
         wakeScreenBriefly(appCtx)
-        fireHapticAndOptionalMediaKill(appCtx, killAudio = true)
+        fireHapticAndOptionalMediaKill(appCtx, killAudio = !hasAnyVideo)
+        if (hasAnyVideo && withAudio) {
+            try { CoachAudioControlHelper.pauseBackgroundMediaOnly(appCtx) } catch (_: Throwable) {}
+        }
 
         val overlayErr = runOnMainBlocking {
             try {
@@ -563,10 +573,14 @@ object FlashOverlayManager {
                 }
 
                 val iv = ImageView(uiCtx).apply {
-                    setImageBitmap(firstBmp)
                     scaleType = ImageView.ScaleType.CENTER_CROP
                 }
                 root.addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+                val videoContainer = FrameLayout(uiCtx).apply {
+                    visibility = View.GONE
+                }
+                root.addView(videoContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
                 val border = createPulsingNeonBorder(uiCtx, dp)
                 root.addView(border, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT).apply {
@@ -579,16 +593,53 @@ object FlashOverlayManager {
                     leftMargin = dp(16)
                 })
 
+                val countPill = TextView(uiCtx).apply {
+                    text = "1/${ordered.size}"
+                    setTextColor(Color.WHITE)
+                    textSize = 11.5f
+                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setPadding(dp(9), dp(6), dp(9), dp(6))
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(180, 15, 18, 30))
+                        cornerRadius = dp(99).toFloat()
+                    }
+                }
                 val timerPill = buildIntenseTimerPill(uiCtx, dp, if (isUnlimited) "🎞 ♾️" else "🎞 ${formatTimer(safeSec)}")
                 val closePill = buildDismissPill(uiCtx, dp, isUnlimited)
+
                 val topRightRow = LinearLayout(uiCtx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    addView(timerPill)
-                    addView(closePill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        leftMargin = dp(8)
+                }
+                if (hasAnyVideo) {
+                    val audioPill = TextView(uiCtx).apply {
+                        text = if (audioMuted) "🔇" else "🔊"
+                        setTextColor(Color.WHITE)
+                        textSize = 13f
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        background = GradientDrawable().apply {
+                            setColor(Color.argb(190, 15, 18, 30))
+                            cornerRadius = dp(99).toFloat()
+                            setStroke(dp(1), Color.argb(140, 255, 255, 255))
+                        }
+                        setOnClickListener { v ->
+                            audioMuted = !audioMuted
+                            val vol = if (audioMuted) 0f else 1f
+                            try { activeMediaPlayer?.setVolume(vol, vol) } catch (_: Throwable) {}
+                            (v as TextView).text = if (audioMuted) "🔇" else "🔊"
+                        }
+                    }
+                    topRightRow.addView(audioPill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        rightMargin = dp(6)
                     })
                 }
+                topRightRow.addView(countPill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = dp(6)
+                })
+                topRightRow.addView(timerPill)
+                topRightRow.addView(closePill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = dp(6)
+                })
                 root.addView(topRightRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
                     topMargin = dp(44)
                     rightMargin = dp(16)
@@ -600,29 +651,64 @@ object FlashOverlayManager {
                         GradientDrawable.Orientation.BOTTOM_TOP,
                         intArrayOf(Color.argb(242, 7, 8, 16), Color.argb(190, 10, 11, 20), Color.TRANSPARENT)
                     )
-                    setPadding(dp(20), dp(24), dp(20), dp(34))
+                    setPadding(dp(20), dp(22), dp(20), dp(30))
                     gravity = Gravity.CENTER_HORIZONTAL
                 }
-                if (cleanCaption.isNotEmpty()) {
-                    bottomWrap.addView(TextView(uiCtx).apply {
-                        text = cleanCaption
-                        setTextColor(Color.WHITE)
-                        textSize = 18f
-                        setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-                        gravity = Gravity.CENTER
-                    })
+                val captionTv = TextView(uiCtx).apply {
+                    text = cleanCaptions.firstOrNull().orEmpty()
+                    visibility = if (cleanCaptions.isEmpty()) View.GONE else View.VISIBLE
+                    setTextColor(Color.WHITE)
+                    textSize = 17f
+                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                    gravity = Gravity.CENTER
                 }
+                bottomWrap.addView(captionTv)
+
+                val navRow = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    visibility = if (ordered.size > 1) View.VISIBLE else View.GONE
+                }
+                val prevBtn = TextView(uiCtx).apply {
+                    text = "⏮"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(45, 255, 255, 255))
+                        cornerRadius = dp(99).toFloat()
+                    }
+                }
+                val nextBtn = TextView(uiCtx).apply {
+                    text = "⏭"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(45, 255, 255, 255))
+                        cornerRadius = dp(99).toFloat()
+                    }
+                }
+                navRow.addView(prevBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = dp(18)
+                })
+                navRow.addView(nextBtn)
+                bottomWrap.addView(navRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(10)
+                })
+
                 val (progTrack, progFill) = buildBottomProgressBar(uiCtx, dp)
                 bottomWrap.addView(progTrack, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6)).apply {
-                    topMargin = dp(14)
+                    topMargin = dp(12)
                 })
                 root.addView(bottomWrap, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
-                activeOverlaySummary = if (isUnlimited) "Diaporama imposé (illimité)" else "Diaporama imposé (${formatTimer(safeSec)})"
+                val cleanTitle = title.trim().ifEmpty { "Diaporama" }
+                activeOverlaySummary = if (isUnlimited) "Diapo « $cleanTitle » (illimité)" else "Diapo « $cleanTitle » (${formatTimer(safeSec)})"
                 attachWithTripleFailsafe(
                     wm = wm,
                     view = root,
-                    bitmap = firstBmp,
+                    bitmap = null,
                     durationMs = if (isUnlimited) 0L else safeSec * 1000L,
                     useA11y = useA11y,
                     timerPill = timerPill,
@@ -634,44 +720,153 @@ object FlashOverlayManager {
                     onFinished = onFinished
                 )
 
-                var idx = 1
-                val slideLoop = object : Runnable {
-                    override fun run() {
-                        if (activeView !== root || !isShowing) return
-                        Thread {
-                            val nextFile = files[idx % files.size]
-                            idx++
-                            val nextBmp = decodeSlide(nextFile)
-                            if (nextBmp != null) {
-                                mainHandler.post {
-                                    if (activeView === root && isShowing) {
-                                        val prev = activeBitmap
-                                        activeBitmap = nextBmp
-                                        iv.setImageBitmap(nextBmp)
-                                        if (prev != null && prev !== nextBmp) {
-                                            try { if (!prev.isRecycled) prev.recycle() } catch (_: Throwable) {}
+                var curIdx = 0
+                var slideAdvanceTask: Runnable? = null
+
+                fun showSlideAt(targetIndex: Int) {
+                    if (activeView !== root || !isShowing) return
+                    val wrapped = ((targetIndex % ordered.size) + ordered.size) % ordered.size
+                    curIdx = wrapped
+                    val slideFile = ordered[wrapped]
+                    countPill.text = "${wrapped + 1}/${ordered.size}"
+                    if (cleanCaptions.isNotEmpty()) {
+                        captionTv.text = cleanCaptions[wrapped % cleanCaptions.size]
+                        captionTv.visibility = View.VISIBLE
+                    }
+                    slideAdvanceTask?.let { mainHandler.removeCallbacks(it) }
+                    releaseVideoPlayerLocked()
+                    videoContainer.removeAllViews()
+
+                    val isVideo = CoachPhotoBankHelper.isSupportedVideo(slideFile.name)
+                    if (isVideo) {
+                        iv.visibility = View.GONE
+                        videoContainer.visibility = View.VISIBLE
+                        val tv = TextureView(uiCtx).apply { isOpaque = false }
+                        tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                if (activeView !== root || !isShowing) return
+                                try {
+                                    val surf = Surface(st)
+                                    activeVideoSurface = surf
+                                    val mp = MediaPlayer().apply {
+                                        setDataSource(slideFile.absolutePath)
+                                        setSurface(surf)
+                                        isLooping = ordered.size == 1
+                                        val vol = if (audioMuted) 0f else 1f
+                                        setVolume(vol, vol)
+                                        setOnVideoSizeChangedListener { _, vw, vh ->
+                                            if (vw > 0 && vh > 0 && width > 0 && height > 0) {
+                                                val vr = width.toFloat() / height.toFloat()
+                                                val vidR = vw.toFloat() / vh.toFloat()
+                                                val sx = if (vidR > vr) vidR / vr else 1f
+                                                val sy = if (vidR > vr) 1f else vr / vidR
+                                                val m = Matrix()
+                                                m.setScale(sx, sy, width / 2f, height / 2f)
+                                                tv.setTransform(m)
+                                            }
                                         }
-                                    } else {
-                                        try { if (!nextBmp.isRecycled) nextBmp.recycle() } catch (_: Throwable) {}
+                                        setOnPreparedListener { p ->
+                                            try { p.start() } catch (_: Throwable) {}
+                                        }
+                                        setOnCompletionListener {
+                                            if (ordered.size > 1 && activeView === root && isShowing) {
+                                                mainHandler.post { showSlideAt(curIdx + 1) }
+                                            }
+                                        }
+                                        setOnErrorListener { _, _, _ ->
+                                            if (ordered.size > 1 && activeView === root && isShowing) {
+                                                mainHandler.post { showSlideAt(curIdx + 1) }
+                                            }
+                                            true
+                                        }
+                                        prepareAsync()
+                                    }
+                                    activeMediaPlayer = mp
+                                } catch (_: Throwable) {
+                                }
+                            }
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                releaseVideoPlayerLocked()
+                                return true
+                            }
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                        }
+                        videoContainer.addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                        if (ordered.size > 1) {
+                            val adv = Runnable { showSlideAt(curIdx + 1) }
+                            slideAdvanceTask = adv
+                            slideshowRunnable = adv
+                            mainHandler.postDelayed(adv, maxOf(intervalMs, 20_000L))
+                        }
+                    } else {
+                        videoContainer.visibility = View.GONE
+                        iv.visibility = View.VISIBLE
+                        Thread {
+                            val bmp = decodeSlide(slideFile)
+                            mainHandler.post {
+                                if (activeView !== root || !isShowing) {
+                                    try { if (bmp != null && !bmp.isRecycled) bmp.recycle() } catch (_: Throwable) {}
+                                    return@post
+                                }
+                                if (bmp != null) {
+                                    val prev = activeBitmap
+                                    activeBitmap = bmp
+                                    iv.setImageBitmap(bmp)
+                                    if (prev != null && prev !== bmp) {
+                                        try { if (!prev.isRecycled) prev.recycle() } catch (_: Throwable) {}
                                     }
                                 }
                             }
                         }.start()
-                        mainHandler.postDelayed(this, intervalMs)
+                        if (ordered.size > 1) {
+                            val adv = Runnable { showSlideAt(curIdx + 1) }
+                            slideAdvanceTask = adv
+                            slideshowRunnable = adv
+                            mainHandler.postDelayed(adv, intervalMs)
+                        }
                     }
                 }
-                slideshowRunnable = slideLoop
-                if (files.size > 1) {
-                    mainHandler.postDelayed(slideLoop, intervalMs)
-                }
+
+                prevBtn.setOnClickListener { showSlideAt(curIdx - 1) }
+                nextBtn.setOnClickListener { showSlideAt(curIdx + 1) }
+                showSlideAt(0)
                 null
             } catch (t: Throwable) {
-                try { if (!firstBmp.isRecycled) firstBmp.recycle() } catch (_: Throwable) {}
                 dismissImmediateLocked(fireCallback = false)
-                t.message ?: "slideshow_error"
+                t.message ?: "custom_slideshow_error"
             }
         }
         return if (overlayErr == null) Pair(true, null) else Pair(false, "Diaporama impossible ($overlayErr).")
+    }
+
+    /** Fullscreen cycling slideshow of photos from `folderPath` (durationSeconds <= 0 = unlimited!). */
+    fun showSlideshow(
+        context: Context,
+        folderPath: String,
+        durationSeconds: Int = 0,
+        slideIntervalSec: Int = 15,
+        caption: String = "",
+        onFinished: (() -> Unit)? = null,
+        speakerId: String? = null,
+        speakerName: String? = null
+    ): Pair<Boolean, String?> {
+        val files = CoachPhotoBankHelper.scanImagesRecursive(folderPath)
+        if (files.isEmpty()) return Pair(false, "Aucune photo trouvée dans le dossier.")
+        val caps = caption.trim().takeIf { it.isNotEmpty() }?.let { listOf(it) } ?: emptyList()
+        return showCustomSlideshow(
+            context = context,
+            mediaFiles = files,
+            title = "Galerie",
+            durationSeconds = durationSeconds,
+            slideIntervalSec = slideIntervalSec,
+            shuffle = true,
+            withAudio = false,
+            captions = caps,
+            onFinished = onFinished,
+            speakerId = speakerId,
+            speakerName = speakerName
+        )
     }
 
     /**

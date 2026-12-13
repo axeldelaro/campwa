@@ -283,6 +283,41 @@ data class CoachPsychArcItem(
     val note: String
 )
 
+data class GirlfriendSlideshow(
+    val id: String,
+    val name: String,
+    val sourceMode: String, // "folder" | "selection"
+    val folderPath: String,
+    val mediaPathsJson: String,
+    val slideIntervalSec: Int,
+    val durationSec: Int, // 0 = unlimited
+    val shuffle: Boolean,
+    val includeVideos: Boolean,
+    val withAudio: Boolean,
+    val captionsJson: String,
+    val autoCaptions: Boolean,
+    val createdAt: Long
+)
+
+data class GirlfriendAppRule(
+    val id: String,
+    val packageName: String, // exact pkg OR "__any_social__"
+    val appName: String,
+    val enabled: Boolean,
+    val triggerKind: String, // "on_open" | "session_minutes" | "daily_minutes" | "scroll_count"
+    val thresholdValue: Int,
+    val actionKind: String, // "slideshow" | "overlay_photo" | "overlay_video" | "floating_bubble" | "voice_call" | "chat_message" | "gentle_pause"
+    val slideshowId: String,
+    val overlayDurationSec: Int, // 0 = unlimited
+    val cooldownMin: Int,
+    val customMessage: String,
+    val scheduleStartMin: Int, // -1 if always
+    val scheduleEndMin: Int,   // -1 if always
+    val lastTriggeredAt: Long,
+    val triggerCountToday: Int,
+    val dayKey: String
+)
+
 /**
  * Dedicated SQLite WAL database for the Autonomous AI Coach:
  * stores SMS chat history, deterministic virtual wallet ledger, interactive pass quotes,
@@ -695,6 +730,49 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
                 expires_at INTEGER NOT NULL,
                 status TEXT NOT NULL DEFAULT 'active',
                 note TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS gf_slideshows (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                source_mode TEXT NOT NULL DEFAULT 'folder',
+                folder_path TEXT NOT NULL DEFAULT '',
+                media_paths_json TEXT NOT NULL DEFAULT '[]',
+                slide_interval_sec INTEGER NOT NULL DEFAULT 12,
+                duration_sec INTEGER NOT NULL DEFAULT 0,
+                shuffle INTEGER NOT NULL DEFAULT 1,
+                include_videos INTEGER NOT NULL DEFAULT 1,
+                with_audio INTEGER NOT NULL DEFAULT 1,
+                captions_json TEXT NOT NULL DEFAULT '[]',
+                auto_captions INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS gf_app_rules (
+                id TEXT PRIMARY KEY,
+                package_name TEXT NOT NULL,
+                app_name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                trigger_kind TEXT NOT NULL DEFAULT 'session_minutes',
+                threshold_value INTEGER NOT NULL DEFAULT 10,
+                action_kind TEXT NOT NULL DEFAULT 'slideshow',
+                slideshow_id TEXT NOT NULL DEFAULT '',
+                overlay_duration_sec INTEGER NOT NULL DEFAULT 45,
+                cooldown_min INTEGER NOT NULL DEFAULT 10,
+                custom_message TEXT NOT NULL DEFAULT '',
+                schedule_start_min INTEGER NOT NULL DEFAULT -1,
+                schedule_end_min INTEGER NOT NULL DEFAULT -1,
+                last_triggered_at INTEGER NOT NULL DEFAULT 0,
+                trigger_count_today INTEGER NOT NULL DEFAULT 0,
+                day_key TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -2214,6 +2292,171 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    /* ==================== V54 GIRLFRIEND SLIDESHOWS & APP USAGE RULES ==================== */
+
+    fun upsertGirlfriendSlideshow(item: GirlfriendSlideshow) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", item.id)
+                put("name", item.name.take(64))
+                put("source_mode", item.sourceMode)
+                put("folder_path", item.folderPath.take(500))
+                put("media_paths_json", item.mediaPathsJson)
+                put("slide_interval_sec", item.slideIntervalSec.coerceIn(3, 180))
+                put("duration_sec", if (item.durationSec <= 0) 0 else item.durationSec.coerceIn(5, 604_800))
+                put("shuffle", if (item.shuffle) 1 else 0)
+                put("include_videos", if (item.includeVideos) 1 else 0)
+                put("with_audio", if (item.withAudio) 1 else 0)
+                put("captions_json", item.captionsJson)
+                put("auto_captions", if (item.autoCaptions) 1 else 0)
+                put("created_at", item.createdAt)
+            }
+            writableDatabase.insertWithOnConflict("gf_slideshows", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryGirlfriendSlideshows(): List<GirlfriendSlideshow> {
+        val out = ArrayList<GirlfriendSlideshow>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT id, name, source_mode, folder_path, media_paths_json, slide_interval_sec,
+                       duration_sec, shuffle, include_videos, with_audio, captions_json, auto_captions, created_at
+                FROM gf_slideshows ORDER BY created_at DESC
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        GirlfriendSlideshow(
+                            id = c.getString(0),
+                            name = c.getString(1),
+                            sourceMode = c.getString(2),
+                            folderPath = c.getString(3),
+                            mediaPathsJson = c.getString(4),
+                            slideIntervalSec = c.getInt(5),
+                            durationSec = c.getInt(6),
+                            shuffle = c.getInt(7) == 1,
+                            includeVideos = c.getInt(8) == 1,
+                            withAudio = c.getInt(9) == 1,
+                            captionsJson = c.getString(10),
+                            autoCaptions = c.getInt(11) == 1,
+                            createdAt = c.getLong(12)
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun getGirlfriendSlideshow(id: String): GirlfriendSlideshow? =
+        queryGirlfriendSlideshows().firstOrNull { it.id == id }
+
+    fun findGirlfriendSlideshowByName(query: String): GirlfriendSlideshow? {
+        val clean = query.trim().lowercase(java.util.Locale.FRENCH)
+        if (clean.isEmpty()) return null
+        val all = queryGirlfriendSlideshows()
+        return all.firstOrNull { it.name.lowercase(java.util.Locale.FRENCH) == clean }
+            ?: all.firstOrNull { it.name.lowercase(java.util.Locale.FRENCH).contains(clean) }
+            ?: all.firstOrNull { clean.contains(it.name.lowercase(java.util.Locale.FRENCH)) }
+    }
+
+    fun deleteGirlfriendSlideshow(id: String) {
+        try {
+            writableDatabase.delete("gf_slideshows", "id = ?", arrayOf(id))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun upsertGirlfriendAppRule(rule: GirlfriendAppRule) {
+        try {
+            val cv = ContentValues().apply {
+                put("id", rule.id)
+                put("package_name", rule.packageName.take(180))
+                put("app_name", rule.appName.take(80))
+                put("enabled", if (rule.enabled) 1 else 0)
+                put("trigger_kind", rule.triggerKind)
+                put("threshold_value", rule.thresholdValue.coerceIn(0, 600))
+                put("action_kind", rule.actionKind)
+                put("slideshow_id", rule.slideshowId.take(80))
+                put("overlay_duration_sec", if (rule.overlayDurationSec <= 0) 0 else rule.overlayDurationSec.coerceIn(5, 604_800))
+                put("cooldown_min", rule.cooldownMin.coerceIn(1, 240))
+                put("custom_message", rule.customMessage.take(240))
+                put("schedule_start_min", rule.scheduleStartMin)
+                put("schedule_end_min", rule.scheduleEndMin)
+                put("last_triggered_at", rule.lastTriggeredAt)
+                put("trigger_count_today", rule.triggerCountToday)
+                put("day_key", rule.dayKey)
+            }
+            writableDatabase.insertWithOnConflict("gf_app_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun queryGirlfriendAppRules(): List<GirlfriendAppRule> {
+        val out = ArrayList<GirlfriendAppRule>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT id, package_name, app_name, enabled, trigger_kind, threshold_value, action_kind,
+                       slideshow_id, overlay_duration_sec, cooldown_min, custom_message,
+                       schedule_start_min, schedule_end_min, last_triggered_at, trigger_count_today, day_key
+                FROM gf_app_rules ORDER BY enabled DESC, app_name ASC
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        GirlfriendAppRule(
+                            id = c.getString(0),
+                            packageName = c.getString(1),
+                            appName = c.getString(2),
+                            enabled = c.getInt(3) == 1,
+                            triggerKind = c.getString(4),
+                            thresholdValue = c.getInt(5),
+                            actionKind = c.getString(6),
+                            slideshowId = c.getString(7),
+                            overlayDurationSec = c.getInt(8),
+                            cooldownMin = c.getInt(9),
+                            customMessage = c.getString(10),
+                            scheduleStartMin = c.getInt(11),
+                            scheduleEndMin = c.getInt(12),
+                            lastTriggeredAt = c.getLong(13),
+                            triggerCountToday = c.getInt(14),
+                            dayKey = c.getString(15)
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun deleteGirlfriendAppRule(id: String) {
+        try {
+            writableDatabase.delete("gf_app_rules", "id = ?", arrayOf(id))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun markGirlfriendAppRuleTriggered(id: String, nowMs: Long, todayKey: String) {
+        try {
+            val existing = queryGirlfriendAppRules().firstOrNull { it.id == id } ?: return
+            val nextCount = if (existing.dayKey == todayKey) existing.triggerCountToday + 1 else 1
+            val cv = ContentValues().apply {
+                put("last_triggered_at", nowMs)
+                put("trigger_count_today", nextCount)
+                put("day_key", todayKey)
+            }
+            writableDatabase.update("gf_app_rules", cv, "id = ?", arrayOf(id))
+        } catch (_: Throwable) {
+        }
+    }
+
     fun clearAll() {
         try {
             val db = writableDatabase
@@ -2240,13 +2483,15 @@ class CoachDb private constructor(context: Context) : SQLiteOpenHelper(
             db.delete("coach_promises", null, null)
             db.delete("coach_excuse_stats", null, null)
             db.delete("coach_psych_arcs", null, null)
+            db.delete("gf_slideshows", null, null)
+            db.delete("gf_app_rules", null, null)
         } catch (_: Throwable) {
         }
     }
 
     companion object {
         private const val DB_NAME = "coach_autonomous_v37.db"
-        private const val DB_VERSION = 9
+        private const val DB_VERSION = 10
 
         @Volatile
         private var instance: CoachDb? = null

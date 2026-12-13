@@ -2976,6 +2976,298 @@ class SentinelNativePlugin : Plugin() {
         }.start()
     }
 
+    @PluginMethod
+    fun saveGirlfriendSlideshow(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val id = call.getString("id")?.trim().orEmpty()
+                    .ifEmpty { "diapo-${CryptoProtocol.randomHex(6)}" }
+                val name = call.getString("name", "Mon Diapo")?.trim().orEmpty().ifEmpty { "Mon Diapo" }.take(64)
+                val sourceMode = call.getString("sourceMode", "folder")?.trim().orEmpty()
+                    .let { if (it in setOf("folder", "selection")) it else "folder" }
+                val folderPath = call.getString("folderPath", "")?.trim().orEmpty()
+                val mediaArr = org.json.JSONArray()
+                call.getArray("mediaPaths")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optString(i, "").trim()
+                        if (p.isNotEmpty()) mediaArr.put(p)
+                    }
+                }
+                val capsArr = org.json.JSONArray()
+                call.getArray("captions")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val c = arr.optString(i, "").trim()
+                        if (c.isNotEmpty()) capsArr.put(c)
+                    }
+                }
+                val slideIntervalSec = (call.getInt("slideIntervalSec") ?: 12).coerceIn(3, 180)
+                val rawDur = call.getInt("durationSec") ?: 0
+                val durationSec = if (rawDur <= 0) 0 else rawDur.coerceIn(5, 604_800)
+                val shuffle = call.getBoolean("shuffle", true) ?: true
+                val includeVideos = call.getBoolean("includeVideos", true) ?: true
+                val withAudio = call.getBoolean("withAudio", true) ?: true
+                val autoCaptions = call.getBoolean("autoCaptions", true) ?: true
+
+                store.db.upsertGirlfriendSlideshow(
+                    com.sentinelcam.app.coach.GirlfriendSlideshow(
+                        id = id,
+                        name = name,
+                        sourceMode = sourceMode,
+                        folderPath = folderPath,
+                        mediaPathsJson = mediaArr.toString(),
+                        slideIntervalSec = slideIntervalSec,
+                        durationSec = durationSec,
+                        shuffle = shuffle,
+                        includeVideos = includeVideos,
+                        withAudio = withAudio,
+                        captionsJson = capsArr.toString(),
+                        autoCaptions = autoCaptions,
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible d’enregistrer le diaporama.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun deleteGirlfriendSlideshow(call: PluginCall) {
+        val id = call.getString("id", "")?.trim().orEmpty()
+        Thread {
+            try {
+                if (id.isNotEmpty()) {
+                    CoachStore(context).db.deleteGirlfriendSlideshow(id)
+                }
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Suppression impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun launchGirlfriendSlideshow(call: PluginCall) {
+        val id = call.getString("id", "")?.trim().orEmpty()
+        val hasDur = call.hasOption("durationSec")
+        val rawDur = if (hasDur) (call.getInt("durationSec") ?: 0) else -1
+        val overrideDur = if (!hasDur) null else if (rawDur <= 0) 0 else rawDur.coerceIn(5, 604_800)
+        Thread {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                    call.reject("Autorise d’abord l’affichage par-dessus les applis.")
+                    return@Thread
+                }
+                val store = CoachStore(context)
+                val slide = store.db.getGirlfriendSlideshow(id)
+                if (slide == null) {
+                    call.reject("Diaporama introuvable.")
+                    return@Thread
+                }
+                val (ok, detail) = com.sentinelcam.app.coach.GirlfriendUsageEngine.launchSlideshowByObject(
+                    context = context,
+                    store = store,
+                    slideshow = slide,
+                    overrideDurationSec = overrideDur
+                )
+                CoachEventEngine.notifyCoachStateChanged()
+                call.resolve(JSObject().apply {
+                    put("ok", ok)
+                    put("detail", detail ?: "")
+                })
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible de lancer le diaporama.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun saveGirlfriendAppRule(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                val id = call.getString("id")?.trim().orEmpty()
+                    .ifEmpty { "rule-${CryptoProtocol.randomHex(6)}" }
+                val pkg = call.getString("packageName", "__any_social__")?.trim().orEmpty().ifEmpty { "__any_social__" }
+                val appName = call.getString("appName", pkg)?.trim().orEmpty().ifEmpty { pkg }
+                val enabled = call.getBoolean("enabled", true) ?: true
+                val trigKind = call.getString("triggerKind", "session_minutes")?.trim().orEmpty()
+                    .let { if (it in setOf("on_open", "session_minutes", "daily_minutes", "scroll_count")) it else "session_minutes" }
+                val thresh = (call.getInt("thresholdValue") ?: 10).coerceIn(1, 600)
+                val actKind = call.getString("actionKind", "slideshow")?.trim().orEmpty()
+                    .let { if (it in setOf("slideshow", "overlay_photo", "overlay_video", "floating_bubble", "voice_call", "chat_message", "gentle_pause")) it else "slideshow" }
+                val slideshowId = call.getString("slideshowId", "")?.trim().orEmpty()
+                val rawDur = call.getInt("overlayDurationSec") ?: 45
+                val durSec = if (rawDur <= 0) 0 else rawDur.coerceIn(5, 604_800)
+                val coolMin = (call.getInt("cooldownMin") ?: 10).coerceIn(1, 240)
+                val customMsg = call.getString("customMessage", "")?.trim().orEmpty().take(240)
+                val schedStart = call.getInt("scheduleStartMin") ?: -1
+                val schedEnd = call.getInt("scheduleEndMin") ?: -1
+
+                store.db.upsertGirlfriendAppRule(
+                    com.sentinelcam.app.coach.GirlfriendAppRule(
+                        id = id,
+                        packageName = pkg,
+                        appName = appName,
+                        enabled = enabled,
+                        triggerKind = trigKind,
+                        thresholdValue = thresh,
+                        actionKind = actKind,
+                        slideshowId = slideshowId,
+                        overlayDurationSec = durSec,
+                        cooldownMin = coolMin,
+                        customMessage = customMsg,
+                        scheduleStartMin = schedStart,
+                        scheduleEndMin = schedEnd,
+                        lastTriggeredAt = 0L,
+                        triggerCountToday = 0,
+                        dayKey = ""
+                    )
+                )
+                CoachEventEngine.ensureCompanionTickerArmed(context)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Impossible d’enregistrer la règle.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun deleteGirlfriendAppRule(call: PluginCall) {
+        val id = call.getString("id", "")?.trim().orEmpty()
+        Thread {
+            try {
+                if (id.isNotEmpty()) CoachStore(context).db.deleteGirlfriendAppRule(id)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Suppression impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun toggleGirlfriendAppRule(call: PluginCall) {
+        val id = call.getString("id", "")?.trim().orEmpty()
+        val enabled = call.getBoolean("enabled", true) ?: true
+        Thread {
+            try {
+                val db = CoachStore(context).db
+                val existing = db.queryGirlfriendAppRules().firstOrNull { it.id == id }
+                if (existing != null) {
+                    db.upsertGirlfriendAppRule(existing.copy(enabled = enabled))
+                    CoachEventEngine.ensureCompanionTickerArmed(context)
+                }
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Modification impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun applyGirlfriendPresetRoutine(call: PluginCall) {
+        val presetKey = call.getString("presetKey", "tiktok_jalouse")?.trim().orEmpty()
+        Thread {
+            try {
+                com.sentinelcam.app.coach.GirlfriendUsageEngine.applyPresetRoutine(context, presetKey)
+                CoachEventEngine.ensureCompanionTickerArmed(context)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Routine impossible à activer.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun startGirlfriendFocus(call: PluginCall) {
+        val durMin = (call.getInt("durationMin") ?: 25).coerceIn(5, 240)
+        val slideshowId = call.getString("slideshowId", "")?.trim().orEmpty()
+        val pkgs = ArrayList<String>()
+        call.getArray("apps")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i, "").trim()
+                if (p.isNotEmpty()) pkgs.add(p)
+            }
+        }
+        Thread {
+            try {
+                val store = CoachStore(context)
+                store.gfFocusAppsCsv = pkgs.distinct().joinToString(",").ifEmpty { "__any_social__" }
+                store.gfFocusSlideshowId = slideshowId
+                store.gfFocusUntilMs = System.currentTimeMillis() + durMin * 60_000L
+                CoachEventEngine.ensureCompanionTickerArmed(context)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Focus impossible à démarrer.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun stopGirlfriendFocus(call: PluginCall) {
+        Thread {
+            try {
+                CoachStore(context).gfFocusUntilMs = 0L
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Arrêt Focus impossible.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateAutoDiapoSettings(call: PluginCall) {
+        Thread {
+            try {
+                val store = CoachStore(context)
+                call.getBoolean("enabled")?.let { store.gfAutoDiapoEnabled = it }
+                call.getInt("intervalMin")?.let { store.gfAutoDiapoIntervalMin = it }
+                call.getString("slideshowId")?.let { store.gfAutoDiapoSlideshowId = it.trim() }
+                call.getInt("durationSec")?.let { store.gfAutoDiapoDurationSec = it }
+                CoachEventEngine.ensureCompanionTickerArmed(context)
+                CoachEventEngine.notifyCoachStateChanged()
+                resolveCoachState(call)
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Paramètres Auto-Diapo impossibles.")
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun listInstalledAppsSimple(call: PluginCall) {
+        Thread {
+            try {
+                val raw = CoachControlExecutor.listInstalledUserApps(context)
+                val socialSet = com.sentinelcam.app.coach.GirlfriendUsageEngine.SOCIAL_PACKAGES
+                val sorted = raw.sortedWith(
+                    compareByDescending<com.sentinelcam.app.coach.ResolvedApp> {
+                        it.packageName.lowercase() in socialSet
+                    }.thenBy { it.appName.lowercase() }
+                )
+                val arr = JSArray()
+                for (app in sorted) {
+                    arr.put(JSObject().apply {
+                        put("packageName", app.packageName)
+                        put("appName", app.appName)
+                    })
+                }
+                call.resolve(JSObject().put("apps", arr))
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Liste applis indisponible.")
+            }
+        }.start()
+    }
+
     private fun buildPortalStateObject(): JSObject {
         val running = CameraForegroundService.isRunning
         val streaming = CameraForegroundService.isStreaming

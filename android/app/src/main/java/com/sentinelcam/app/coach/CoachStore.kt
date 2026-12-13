@@ -1849,6 +1849,42 @@ class CoachStore(context: Context) {
         get() = prefs.getBoolean(K_V53_GF_MIGRATED, false)
         set(value) { prefs.edit().putBoolean(K_V53_GF_MIGRATED, value).commit() }
 
+    // V54 Mimi IA Focus Session & Periodic Auto-Diapo
+    var gfFocusUntilMs: Long
+        get() = prefs.getLong(K_GF_FOCUS_UNTIL, 0L)
+        set(value) { prefs.edit().putLong(K_GF_FOCUS_UNTIL, value.coerceAtLeast(0L)).commit() }
+
+    var gfFocusAppsCsv: String
+        get() = prefs.getString(K_GF_FOCUS_APPS, "__any_social__") ?: "__any_social__"
+        set(value) { prefs.edit().putString(K_GF_FOCUS_APPS, value.take(600)).commit() }
+
+    var gfFocusSlideshowId: String
+        get() = prefs.getString(K_GF_FOCUS_SLIDESHOW, "") ?: ""
+        set(value) { prefs.edit().putString(K_GF_FOCUS_SLIDESHOW, value.take(80)).commit() }
+
+    var gfAutoDiapoEnabled: Boolean
+        get() = prefs.getBoolean(K_GF_AUTO_DIAPO_ON, false)
+        set(value) { prefs.edit().putBoolean(K_GF_AUTO_DIAPO_ON, value).commit() }
+
+    var gfAutoDiapoIntervalMin: Int
+        get() = prefs.getInt(K_GF_AUTO_DIAPO_MIN, 30).coerceIn(5, 240)
+        set(value) { prefs.edit().putInt(K_GF_AUTO_DIAPO_MIN, value.coerceIn(5, 240)).commit() }
+
+    var gfAutoDiapoSlideshowId: String
+        get() = prefs.getString(K_GF_AUTO_DIAPO_ID, "") ?: ""
+        set(value) { prefs.edit().putString(K_GF_AUTO_DIAPO_ID, value.take(80)).commit() }
+
+    var gfAutoDiapoDurationSec: Int
+        get() = prefs.getInt(K_GF_AUTO_DIAPO_DUR, 45).let { if (it <= 0) 0 else it.coerceIn(10, 604_800) }
+        set(value) {
+            val clean = if (value <= 0) 0 else value.coerceIn(10, 604_800)
+            prefs.edit().putInt(K_GF_AUTO_DIAPO_DUR, clean).commit()
+        }
+
+    var gfLastAutoDiapoAtMs: Long
+        get() = prefs.getLong(K_GF_AUTO_DIAPO_LAST, 0L)
+        set(value) { prefs.edit().putLong(K_GF_AUTO_DIAPO_LAST, value.coerceAtLeast(0L)).commit() }
+
     /** Cleanly strips all legacy parental / MDM / app-blocking restrictions while keeping profile, folder & memories! */
     fun migrateToGirlfriendV53(context: Context, portalPrefs: com.sentinelcam.app.storage.PortalPreferences) {
         if (v53GirlfriendMigrated) return
@@ -2387,6 +2423,14 @@ class CoachStore(context: Context) {
         private const val K_GF_LAST_MEDIA_PATH = "v53_gf_last_media_path"
         private const val K_GF_LAST_MEDIA_TYPE = "v53_gf_last_media_type"
         private const val K_V53_GF_MIGRATED = "v53_gf_migrated"
+        private const val K_GF_FOCUS_UNTIL = "v54_gf_focus_until"
+        private const val K_GF_FOCUS_APPS = "v54_gf_focus_apps"
+        private const val K_GF_FOCUS_SLIDESHOW = "v54_gf_focus_slideshow"
+        private const val K_GF_AUTO_DIAPO_ON = "v54_gf_auto_diapo_on"
+        private const val K_GF_AUTO_DIAPO_MIN = "v54_gf_auto_diapo_min"
+        private const val K_GF_AUTO_DIAPO_ID = "v54_gf_auto_diapo_id"
+        private const val K_GF_AUTO_DIAPO_DUR = "v54_gf_auto_diapo_dur"
+        private const val K_GF_AUTO_DIAPO_LAST = "v54_gf_auto_diapo_last"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

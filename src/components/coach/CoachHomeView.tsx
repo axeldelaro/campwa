@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Heart, Images, MessageCircle, Tv, User } from 'lucide-react';
+import { Flame, Heart, Images, MessageCircle, SlidersHorizontal, Tv, User } from 'lucide-react';
 import { SentinelNative } from '../../native/sentinelPlugin';
 import type { CoachState } from '../../types/coach';
 import type { NativePortalState } from '../../types/sentinel';
@@ -8,6 +8,7 @@ import { CoachChatTab } from './CoachChatTab';
 import { CoachSettingsTab } from './CoachSettingsTab';
 import { CoachSetupWizard } from './CoachSetupWizard';
 import { GirlfriendGalleryTab } from './GirlfriendGalleryTab';
+import { GirlfriendUsagesTab } from './GirlfriendUsagesTab';
 
 interface CoachHomeViewProps {
   onOpenLegacyWebMode?: () => void;
@@ -24,7 +25,7 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = () => {
   const [coachState, setCoachState] = useState<CoachState | null>(null);
   const [portal, setPortal] = useState<NativePortalState | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'chat' | 'galerie' | 'profil'>('chat');
+  const [tab, setTab] = useState<'chat' | 'galerie' | 'usages' | 'profil'>('chat');
   const [prefillPrompt, setPrefillPrompt] = useState<string | null>(null);
   const [seenMsgCount, setSeenMsgCount] = useState<number>(0);
   const [forceWizard, setForceWizard] = useState(false);
@@ -104,6 +105,10 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = () => {
 
   const unreadBadge = tab !== 'chat' ? Math.max(0, coachState.messages.length - seenMsgCount) : 0;
   const persLabel = PERSONALITY_LABELS[coachState.gfPersonality || 'caline'] || 'Câline';
+  const focusActiveMin =
+    coachState.gfFocusUntilMs && coachState.gfFocusUntilMs > Date.now()
+      ? Math.max(1, Math.ceil((coachState.gfFocusUntilMs - Date.now()) / 60_000))
+      : 0;
 
   const handleDismissOverlay = async () => {
     try {
@@ -143,16 +148,28 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = () => {
           </div>
         </div>
 
-        {coachState.activeOverlayShowing && (
-          <button
-            type="button"
-            onClick={() => void handleDismissOverlay()}
-            className="shrink-0 inline-flex items-center gap-1 rounded-full bg-rose-500/20 border border-rose-400/40 px-2.5 py-1 text-[11px] font-bold text-rose-200 active:scale-95"
-          >
-            <Tv className="w-3 h-3 text-rose-400" />
-            <span>Fermer overlay ✕</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {focusActiveMin > 0 && (
+            <button
+              type="button"
+              onClick={() => setTab('usages')}
+              className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 border border-amber-400/35 px-2.5 py-1 text-[10px] font-bold text-amber-200"
+            >
+              <Flame className="w-3 h-3 text-amber-400" />
+              <span>Focus {focusActiveMin}m</span>
+            </button>
+          )}
+          {coachState.activeOverlayShowing && (
+            <button
+              type="button"
+              onClick={() => void handleDismissOverlay()}
+              className="shrink-0 inline-flex items-center gap-1 rounded-full bg-rose-500/20 border border-rose-400/40 px-2.5 py-1 text-[11px] font-bold text-rose-200 active:scale-95"
+            >
+              <Tv className="w-3 h-3 text-rose-400" />
+              <span>Fermer ✕</span>
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Main Content */}
@@ -169,6 +186,14 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = () => {
         {tab === 'galerie' && (
           <GirlfriendGalleryTab state={coachState} onStateChange={setCoachState} />
         )}
+        {tab === 'usages' && (
+          <GirlfriendUsagesTab
+            state={coachState}
+            portal={portal}
+            onStateChange={setCoachState}
+            onRefreshAll={refreshAll}
+          />
+        )}
         {tab === 'profil' && (
           <CoachSettingsTab
             state={coachState}
@@ -180,19 +205,19 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = () => {
         )}
       </div>
 
-      {/* Clean 3-Tab Bottom Navigation */}
-      <nav className="shrink-0 bg-[#111119]/95 backdrop-blur-md border-t border-white/10 px-4 py-1.5 flex items-center justify-around">
+      {/* Clean 4-Tab Bottom Navigation */}
+      <nav className="shrink-0 bg-[#111119]/95 backdrop-blur-md border-t border-white/10 px-2 py-1.5 flex items-center justify-around">
         <button
           type="button"
           onClick={() => setTab('chat')}
-          className={`relative flex flex-col items-center gap-0.5 px-5 py-1 rounded-xl transition ${
+          className={`relative flex flex-col items-center gap-0.5 px-4 py-1 rounded-xl transition ${
             tab === 'chat' ? 'text-rose-400' : 'text-white/50'
           }`}
         >
           <MessageCircle className="w-5 h-5" />
           <span className="text-[10px] font-semibold">Chat</span>
           {unreadBadge > 0 && (
-            <span className="absolute -top-0.5 right-2 h-4 min-w-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+            <span className="absolute -top-0.5 right-1 h-4 min-w-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
               {unreadBadge > 9 ? '9+' : unreadBadge}
             </span>
           )}
@@ -201,7 +226,7 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = () => {
         <button
           type="button"
           onClick={() => setTab('galerie')}
-          className={`flex flex-col items-center gap-0.5 px-5 py-1 rounded-xl transition ${
+          className={`flex flex-col items-center gap-0.5 px-4 py-1 rounded-xl transition ${
             tab === 'galerie' ? 'text-rose-400' : 'text-white/50'
           }`}
         >
@@ -211,8 +236,19 @@ export const CoachHomeView: React.FC<CoachHomeViewProps> = () => {
 
         <button
           type="button"
+          onClick={() => setTab('usages')}
+          className={`flex flex-col items-center gap-0.5 px-4 py-1 rounded-xl transition ${
+            tab === 'usages' ? 'text-rose-400' : 'text-white/50'
+          }`}
+        >
+          <SlidersHorizontal className="w-5 h-5" />
+          <span className="text-[10px] font-semibold">Usages</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setTab('profil')}
-          className={`flex flex-col items-center gap-0.5 px-5 py-1 rounded-xl transition ${
+          className={`flex flex-col items-center gap-0.5 px-4 py-1 rounded-xl transition ${
             tab === 'profil' ? 'text-rose-400' : 'text-white/50'
           }`}
         >

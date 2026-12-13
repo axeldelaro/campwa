@@ -124,17 +124,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v53.0.${{ github.run_number }}
-          name: "Mimi IA v53.0.${{ github.run_number }} (Petite Copine IA Mimico · Partage Photos/Vidéos en Chat · Overlays Sans Limite)"
+          tag_name: v54.0.${{ github.run_number }}
+          name: "Mimi IA v54.0.${{ github.run_number }} (Diapos Personnalisés & Compagnon d’Usage TikTok/Applis + Mode Focus)"
           body: |
-            ### Mimi IA v53.0 (`v53.0.${{ github.run_number }}`)
+            ### Mimi IA v54.0 (`v54.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Petite Copine IA Style Mimico (`Gemini 2.5 Flash`)** : conversations naturelles et affectueuses en français avec 4 personnalités (*Câline*, *Taquine*, *Romantique*, *Complice*).
-            - **Photos & Vidéos du dossier dans le Chat** : demandez-lui ses photos ou vidéos et elle les envoie directement dans le fil de discussion.
-            - **Écran Imposé Sans Limite (`♾️ Sans limite` ou durée personnalisée)** : affichez ses photos, vidéos avec son ou diaporamas sur votre écran pour 30s, 15 min, 2h ou sans limite jusqu’à fermeture.
-            - **Onglet Galerie dédiée & Vision IA** : parcourez tous vos médias (même dossiers cachés) et envoyez vos propres photos.
+            - **Diapos personnalisés (« Mes Diapos »)** : créez vos propres diaporamas mixtes photos + vidéos (dossier, sous-dossier ou sélection manuelle), réglez la vitesse par slide, la durée (ou `♾️ Sans limite`), l’audio, le mode aléatoire et des légendes tendres.
+            - **Compagnon d’Usage TikTok & Applis (« Usages »)** : définissez des règles sur mesure pour TikTok, Instagram, YouTube, Snapchat ou toute appli (à l’ouverture, après X min de session ou par jour, ou après X scrolls/vidéos) avec Diapo, photo/vidéo imposée, bulle flottante, appel ou message.
+            - **Mode Focus avec elle & Diapo surprise automatique** : lancez une session Focus (15m–1h) où elle vous ramène vers elle si vous ouvrez une distraction, plus 3 routines en 1 tap et pilotage complet par le Chat !
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

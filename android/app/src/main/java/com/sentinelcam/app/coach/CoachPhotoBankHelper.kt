@@ -380,6 +380,26 @@ object CoachPhotoBankHelper {
         return names.toList()
     }
 
+    /** Returns (subfolderName, absolutePath) pairs for custom slideshow source selection. */
+    fun listSubfolderEntries(folderPath: String, maxCount: Int = 30): List<Pair<String, String>> {
+        val trimmed = folderPath.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val rootDir = resolveFolder(trimmed)
+        if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
+        val rootCanonical = try { rootDir.canonicalPath } catch (_: Throwable) { rootDir.absolutePath }
+        val seen = LinkedHashMap<String, String>()
+        val files = scanImagesRecursive(trimmed, maxFiles = 500) + scanVideosRecursive(trimmed, maxFiles = 200)
+        for (f in files) {
+            val parent = f.parentFile ?: continue
+            val pCanonical = try { parent.canonicalPath } catch (_: Throwable) { parent.absolutePath }
+            if (pCanonical != rootCanonical && !seen.containsKey(pCanonical)) {
+                seen[pCanonical] = parent.name
+                if (seen.size >= maxCount) break
+            }
+        }
+        return seen.entries.map { Pair(it.value, it.key) }.sortedBy { it.first.lowercase(Locale.FRENCH) }
+    }
+
     /** Picks a photo or video optionally matching a keyword hint (filename or subfolder name), avoiding repeats. */
     fun pickMediaByHint(
         store: CoachStore,
@@ -476,7 +496,7 @@ object CoachPhotoBankHelper {
         Normalizer.normalize(s.lowercase(Locale.FRENCH), Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
 
-    private fun isSupportedVideo(fileName: String): Boolean {
+    fun isSupportedVideo(fileName: String): Boolean {
         val dot = fileName.lastIndexOf('.')
         if (dot <= 0 || dot >= fileName.length - 1) return false
         val ext = fileName.substring(dot + 1).lowercase(Locale.US)

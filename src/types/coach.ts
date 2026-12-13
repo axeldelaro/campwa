@@ -45,6 +45,59 @@ export interface GalleryPageResult {
   items: GalleryMediaItem[];
 }
 
+export interface GirlfriendSlideshowItem {
+  id: string;
+  name: string;
+  sourceMode: 'folder' | 'selection';
+  folderPath: string;
+  mediaPaths: string[];
+  slideIntervalSec: number;
+  durationSec: number; // 0 = unlimited
+  shuffle: boolean;
+  includeVideos: boolean;
+  withAudio: boolean;
+  captions: string[];
+  autoCaptions: boolean;
+  createdAt: number;
+  itemCount: number;
+  coverThumb?: string | null;
+}
+
+export interface GirlfriendAppRuleItem {
+  id: string;
+  packageName: string; // exact packageName OR "__any_social__"
+  appName: string;
+  enabled: boolean;
+  triggerKind: 'on_open' | 'session_minutes' | 'daily_minutes' | 'scroll_count';
+  thresholdValue: number;
+  actionKind:
+    | 'slideshow'
+    | 'overlay_photo'
+    | 'overlay_video'
+    | 'floating_bubble'
+    | 'voice_call'
+    | 'chat_message'
+    | 'gentle_pause';
+  slideshowId: string;
+  overlayDurationSec: number; // 0 = unlimited
+  cooldownMin: number;
+  customMessage: string;
+  scheduleStartMin: number;
+  scheduleEndMin: number;
+  lastTriggeredAt: number;
+  triggerCountToday: number;
+}
+
+export interface GirlfriendSubfolderItem {
+  name: string;
+  path: string;
+}
+
+export interface InstalledAppEntry {
+  packageName: string;
+  appName: string;
+}
+
 export interface CoachCouncilMemberItem {
   id: string;
   name: string;
@@ -481,6 +534,17 @@ export interface CoachState {
   activeOverlaySummary?: string;
   activeOverlayUntilMs?: number;
   activeOverlayUnlimited?: boolean;
+
+  slideshows?: GirlfriendSlideshowItem[];
+  appUsageRules?: GirlfriendAppRuleItem[];
+  subfolders?: GirlfriendSubfolderItem[];
+  gfFocusUntilMs?: number;
+  gfFocusApps?: string[];
+  gfFocusSlideshowId?: string;
+  gfAutoDiapoEnabled?: boolean;
+  gfAutoDiapoIntervalMin?: number;
+  gfAutoDiapoSlideshowId?: string;
+  gfAutoDiapoDurationSec?: number;
 
   messages: CoachMessageItem[];
   quotes: CoachQuoteItem[];

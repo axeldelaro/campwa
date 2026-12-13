@@ -404,6 +404,11 @@ object CoachControlExecutor {
         "overlay_photo", "trigger_photo_order", "photo_order", "show_overlay_photo", "impose_photo" -> "show_overlay_photo"
         "overlay_video", "trigger_video_order", "video_order", "show_overlay_video", "impose_video" -> "show_overlay_video"
         "slideshow", "diaporama", "show_overlay_slideshow", "trigger_media_order", "media_order" -> "show_overlay_slideshow"
+        "launch_slideshow", "launch_named_slideshow", "play_slideshow", "diapo", "mon_diapo" -> "launch_named_slideshow"
+        "upsert_app_usage_rule", "set_app_usage_rule", "add_app_rule", "app_rule" -> "upsert_app_usage_rule"
+        "remove_app_usage_rule", "delete_app_rule" -> "remove_app_usage_rule"
+        "start_girlfriend_focus", "start_focus", "mode_focus" -> "start_girlfriend_focus"
+        "stop_girlfriend_focus", "stop_focus", "arreter_focus" -> "stop_girlfriend_focus"
         "stop_overlay", "close_overlay", "dismiss_overlay", "hide_overlay" -> "dismiss_overlay"
         "call", "sim_call", "simulated_call", "trigger_simulated_call", "start_voice_call", "appel", "appeler" -> "start_voice_call"
         "wallpaper", "change_wallpaper", "change_device_wallpaper", "fond_ecran" -> "change_device_wallpaper"
@@ -723,6 +728,169 @@ object CoachControlExecutor {
                     )
                 )
             }
+
+            "launch_named_slideshow" -> {
+                val rawName = args.optString("name", args.optString("slideshow_name", "")).trim()
+                val rawDur = when {
+                    args.has("duration_sec") -> args.optInt("duration_sec", -1)
+                    args.has("seconds") -> args.optInt("seconds", -1)
+                    else -> -1
+                }
+                val durOverride = if (rawDur >= 0) (if (rawDur == 0) 0 else rawDur.coerceIn(5, 604_800)) else null
+                val found = store.db.findGirlfriendSlideshowByName(rawName)
+                    ?: store.db.queryGirlfriendSlideshows().firstOrNull()
+                if (found != null) {
+                    val (ok, err) = GirlfriendUsageEngine.launchSlideshowByObject(context, store, found, overrideDurationSec = durOverride)
+                    val effDur = durOverride ?: found.durationSec
+                    val durLabel = if (effDur <= 0) "♾️ Sans limite" else formatDurationSec(effDur)
+                    return listOf(
+                        ExecutedCoachAction(
+                            tool = "overlay",
+                            op = op,
+                            ok = ok,
+                            badge = if (ok) "🎞 Diapo « ${found.name} » ($durLabel)" else "",
+                            detail = err ?: "Diaporama « ${found.name} » lancé."
+                        )
+                    )
+                }
+                val fallbackDur = durOverride ?: 0
+                val (ok, err) = FlashOverlayManager.showSlideshow(context, store.photoBankFolderPath, fallbackDur, 12, "", speakerId = "lead", speakerName = spkName)
+                return listOf(ExecutedCoachAction("overlay", op, ok, if (ok) "🎞 Diaporama lancé" else "", err ?: "Diaporama lancé."))
+            }
+
+            "upsert_app_usage_rule" -> {
+                val rawApp = args.optString("app_name", args.optString("pkg", "TikTok")).trim().ifEmpty { "TikTok" }
+                val normApp = normalize(rawApp)
+                val (pkg, appLabel) = when {
+                    matchesAnyText(normApp, "reseau", "social", "socials", "tous", "tout") -> Pair("__any_social__", "Réseaux sociaux")
+                    else -> {
+                        val res = resolveInstalledApp(context, rawApp)
+                        if (res != null) Pair(res.packageName, res.appName)
+                        else if (normApp.contains("tiktok") || normApp == "tt") Pair("com.zhiliaoapp.musically", "TikTok")
+                        else if (normApp.contains("insta")) Pair("com.instagram.android", "Instagram")
+                        else if (normApp.contains("youtube") || normApp == "yt") Pair("com.google.android.youtube", "YouTube")
+                        else if (normApp.contains("snap")) Pair("com.snapchat.android", "Snapchat")
+                        else Pair(rawApp, rawApp)
+                    }
+                }
+                val trigRaw = args.optString("trigger_kind", "session_minutes").trim().lowercase(Locale.US)
+                val trigKind = if (trigRaw in setOf("on_open", "session_minutes", "daily_minutes", "scroll_count")) trigRaw else "session_minutes"
+                val thresh = when (trigKind) {
+                    "on_open" -> 1
+                    "scroll_count" -> args.optInt("threshold", 15).coerceIn(3, 200)
+                    else -> args.optInt("threshold", args.optInt("minutes", 10)).coerceIn(1, 300)
+                }
+                val actRaw = args.optString("action_kind", "slideshow").trim().lowercase(Locale.US)
+                val actKind = if (actRaw in setOf("slideshow", "overlay_photo", "overlay_video", "floating_bubble", "voice_call", "chat_message", "gentle_pause")) actRaw else "slideshow"
+                val slideName = args.optString("slideshow_name", "").trim()
+                val linkedSlide = slideName.takeIf { it.isNotEmpty() }?.let { store.db.findGirlfriendSlideshowByName(it) }
+                    ?: store.db.queryGirlfriendSlideshows().firstOrNull()
+                val rawDur = if (args.has("duration_sec")) args.optInt("duration_sec", 45) else 45
+                val durSec = if (rawDur <= 0) 0 else rawDur.coerceIn(5, 604_800)
+                val cool = args.optInt("cooldown_min", 10).coerceIn(1, 240)
+                val customMsg = args.optString("custom_message", "").trim().take(240)
+                val ruleId = "chat-${pkg.take(24)}-$trigKind"
+                store.db.upsertGirlfriendAppRule(
+                    GirlfriendAppRule(
+                        id = ruleId,
+                        packageName = pkg,
+                        appName = appLabel,
+                        enabled = true,
+                        triggerKind = trigKind,
+                        thresholdValue = thresh,
+                        actionKind = actKind,
+                        slideshowId = linkedSlide?.id ?: "",
+                        overlayDurationSec = durSec,
+                        cooldownMin = cool,
+                        customMessage = customMsg,
+                        scheduleStartMin = -1,
+                        scheduleEndMin = -1,
+                        lastTriggeredAt = 0L,
+                        triggerCountToday = 0,
+                        dayKey = ""
+                    )
+                )
+                CoachEventEngine.ensureCompanionTickerArmed(context)
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "usage",
+                        op = op,
+                        ok = true,
+                        badge = "📱 Règle $appLabel ($trigKind=$thresh)",
+                        detail = "Règle $appLabel active : $actKind."
+                    )
+                )
+            }
+
+            "remove_app_usage_rule" -> {
+                val rawApp = normalize(args.optString("app_name", args.optString("pkg", "")))
+                val rules = store.db.queryGirlfriendAppRules()
+                var removed = 0
+                for (r in rules) {
+                    if (rawApp.isEmpty() || normalize(r.appName).contains(rawApp) || normalize(r.packageName).contains(rawApp)) {
+                        store.db.deleteGirlfriendAppRule(r.id)
+                        removed++
+                    }
+                }
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "usage",
+                        op = op,
+                        ok = removed > 0,
+                        badge = if (removed > 0) "🗑 Règle retirée" else "",
+                        detail = if (removed > 0) "$removed règle(s) supprimée(s)." else "Aucune règle correspondante."
+                    )
+                )
+            }
+
+            "start_girlfriend_focus" -> {
+                val durMin = args.optInt("duration_min", 25).coerceIn(5, 240)
+                val rawApps = args.optString("apps", "__any_social__").trim()
+                val pkgsCsv = if (rawApps.isBlank() || normalize(rawApps).contains("reseau") || normalize(rawApps).contains("social")) {
+                    "__any_social__"
+                } else {
+                    rawApps.split(',').mapNotNull { tok ->
+                        val t = tok.trim()
+                        val nt = normalize(t)
+                        when {
+                            t.isEmpty() -> null
+                            nt.contains("tiktok") -> "com.zhiliaoapp.musically"
+                            nt.contains("insta") -> "com.instagram.android"
+                            nt.contains("youtube") -> "com.google.android.youtube"
+                            nt.contains("snap") -> "com.snapchat.android"
+                            else -> resolveInstalledApp(context, t)?.packageName ?: t
+                        }
+                    }.distinct().joinToString(",").ifEmpty { "__any_social__" }
+                }
+                val slideName = args.optString("slideshow_name", "").trim()
+                val slideId = slideName.takeIf { it.isNotEmpty() }?.let { store.db.findGirlfriendSlideshowByName(it)?.id } ?: ""
+                store.gfFocusAppsCsv = pkgsCsv
+                store.gfFocusSlideshowId = slideId
+                store.gfFocusUntilMs = System.currentTimeMillis() + durMin * 60_000L
+                CoachEventEngine.ensureCompanionTickerArmed(context)
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "usage",
+                        op = op,
+                        ok = true,
+                        badge = "🎯 Focus ${durMin} min",
+                        detail = "Session Focus lancée pendant $durMin minutes."
+                    )
+                )
+            }
+
+            "stop_girlfriend_focus" -> {
+                store.gfFocusUntilMs = 0L
+                return listOf(
+                    ExecutedCoachAction(
+                        tool = "usage",
+                        op = op,
+                        ok = true,
+                        badge = "✓ Focus terminé",
+                        detail = "Session Focus arrêtée."
+                    )
+                )
+            }
         }
         return null
     }
@@ -816,7 +984,69 @@ object CoachControlExecutor {
                 "affiche sur", "impose ", "mets-la", "mets la ", "diaporama", "slideshow",
                 "reste a l'ecran", "affiche la", "affiche-la"
             )
-            if (!alreadyOverlay && wantsOverlay) {
+            val alreadyFocus = doneOps.any { it in setOf("start_girlfriend_focus", "stop_girlfriend_focus") }
+            val alreadyRule = doneOps.any { it in setOf("upsert_app_usage_rule", "remove_app_usage_rule") }
+            val alreadyNamedSlide = "launch_named_slideshow" in doneOps
+
+            if (!alreadyFocus && matchesAnyText(uNorm, "arrete le focus", "stop focus", "fin du focus")) {
+                extra.put(JSONObject().put("tool", "usage").put("op", "stop_girlfriend_focus"))
+            } else if (!alreadyFocus && matchesAnyText(uNorm, "mode focus", "lance un focus", "session focus")) {
+                val min = Regex("(\\d{1,3})\\s*(?:min|mn|minute|minutes)\\b").find(uNorm)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: Regex("(\\d{1,2})\\s*(?:h|heure|heures)\\b").find(uNorm)?.groupValues?.get(1)?.toIntOrNull()?.times(60)
+                    ?: 25
+                extra.put(JSONObject().put("tool", "usage").put("op", "start_girlfriend_focus").put("duration_min", min))
+            }
+
+            if (!alreadyRule && matchesAnyText(uNorm, "tiktok", "instagram", "insta", "youtube", "snapchat") &&
+                matchesAnyText(uNorm, "quand j'ouvre", "quand je suis sur", "apres ", "au bout de", "scroll", "swipes", "videos d'affilee", "rappelle moi", "diapo quand")
+            ) {
+                val targetApp = when {
+                    uNorm.contains("tiktok") -> "TikTok"
+                    uNorm.contains("insta") -> "Instagram"
+                    uNorm.contains("youtube") -> "YouTube"
+                    else -> "Snapchat"
+                }
+                val isScroll = matchesAnyText(uNorm, "scroll", "swipe", "videos")
+                val trigKind = when {
+                    matchesAnyText(uNorm, "quand j'ouvre", "des que j'ouvre") -> "on_open"
+                    isScroll -> "scroll_count"
+                    else -> "session_minutes"
+                }
+                val thresh = Regex("(\\d{1,3})").find(uNorm)?.groupValues?.get(1)?.toIntOrNull() ?: if (isScroll) 15 else 10
+                val actKind = when {
+                    uNorm.contains("appelle") -> "voice_call"
+                    uNorm.contains("bulle") -> "floating_bubble"
+                    uNorm.contains("video") && !uNorm.contains("diapo") -> "overlay_video"
+                    uNorm.contains("photo") && !uNorm.contains("diapo") -> "overlay_photo"
+                    else -> "slideshow"
+                }
+                extra.put(JSONObject().apply {
+                    put("tool", "usage")
+                    put("op", "upsert_app_usage_rule")
+                    put("app_name", targetApp)
+                    put("trigger_kind", trigKind)
+                    put("threshold", thresh)
+                    put("action_kind", actKind)
+                    put("duration_sec", parseUnlimitedOrDurationSec(uNorm, 45))
+                })
+            }
+
+            if (!alreadyOverlay && !alreadyNamedSlide && matchesAnyText(uNorm, "diapo ", "mon diapo", "diaporama ")) {
+                val savedSlides = store.db.queryGirlfriendSlideshows()
+                val matched = savedSlides.firstOrNull { uNorm.contains(normalize(it.name)) }
+                if (matched != null) {
+                    extra.put(JSONObject().apply {
+                        put("tool", "overlay")
+                        put("op", "launch_named_slideshow")
+                        put("name", matched.name)
+                        if (matchesAnyText(uNorm, "sans limite", "illimit") || extractSecFromText(uNorm) != null) {
+                            put("duration_sec", parseUnlimitedOrDurationSec(uNorm, matched.durationSec))
+                        }
+                    })
+                }
+            }
+
+            if (!alreadyOverlay && wantsOverlay && !alreadyNamedSlide) {
                 val durSec = parseUnlimitedOrDurationSec(uNorm, defaultSec = 0)
                 val useLast = matchesAnyText(uNorm, "celle-la", "celle la", "cette photo", "cette video", "mets-la", "mets la", "garde-la", "affiche-la", "affiche la", "photo d'avant")
                 val isSlide = matchesAnyText(uNorm, "diaporama", "slideshow", "plusieurs photos", "defiler")
