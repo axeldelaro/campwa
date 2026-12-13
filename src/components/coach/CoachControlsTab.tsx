@@ -268,7 +268,7 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
                       <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
                         {ap.appName}{' '}
                         <span className="font-mono text-[10.5px] font-semibold text-rose-600 dark:text-rose-400">
-                          · {remMin} min rest.
+                          · {remMin} min rest. · 🌐 Web coupé
                         </span>
                       </p>
                       {ap.disabledReason && (
@@ -332,6 +332,97 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* V51 Live Psychological Dossier: Active Psych Arc, Verbatim Promises, Excuse Counter & Notification Hostages */}
+      {(state.activeArcLabel ||
+        (state.promises && state.promises.length > 0) ||
+        (state.excuseStats && state.excuseStats.length > 0) ||
+        (state.shieldedUndeliveredCount || 0) > 0) && (
+        <div className="sc-card p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              🎭 Dossier Psychologique Live
+            </span>
+            {state.activeArcLabel && (
+              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                {state.activeArcLabel}
+              </span>
+            )}
+          </div>
+
+          {(state.shieldedUndeliveredCount || 0) > 0 && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 dark:border-amber-500/30 dark:bg-amber-500/10">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                  🔕 {state.shieldedUndeliveredCount} notification(s) retenue(s) en otage
+                </p>
+                <p className="text-[10px] text-amber-700/90 dark:text-amber-300/80">
+                  Négocie dans le chat si tu veux qu’elle te les libère.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNegotiateApp('mes notifications retenues en otage')}
+                className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1.5 text-[10px] font-bold text-white sc-solid-white"
+              >
+                Négocier
+              </button>
+            </div>
+          )}
+
+          {state.promises && state.promises.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                Promesses surveillées
+              </p>
+              {state.promises.slice(0, 3).map((pr) => (
+                <div
+                  key={pr.id}
+                  className="flex items-start justify-between gap-2 rounded-xl bg-slate-50 px-2.5 py-2 text-[11px] dark:bg-white/[0.03]"
+                >
+                  <div className="min-w-0">
+                    <p className="italic text-slate-800 dark:text-slate-200">
+                      « {pr.verbatimQuote} »
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-slate-400">
+                      Dit à {pr.clockLabel} · cible : {pr.targetName}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                      pr.status === 'broken'
+                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        : pr.status === 'kept'
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                          : 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+                    }`}
+                  >
+                    {pr.status === 'broken' ? 'Trahie' : pr.status === 'kept' ? 'Tenue' : 'Active'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {state.excuseStats && state.excuseStats.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                Excuses répétitives fichées
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {state.excuseStats.map((ex, idx) => (
+                  <span
+                    key={idx}
+                    className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300"
+                  >
+                    {ex.labelFr} <b className="text-rose-600 dark:text-rose-400">×{ex.count}</b>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

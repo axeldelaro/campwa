@@ -46,6 +46,8 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
   const [capturingProof, setCapturingProof] = useState(false);
   const [listeningVoice, setListeningVoice] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [expandedTranscriptId, setExpandedTranscriptId] = useState<string | null>(null);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
@@ -466,7 +468,73 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({
                       )}
                     </div>
                   )}
-                  <p className="whitespace-pre-wrap break-words">{msg.body}</p>
+                  {msg.isRetracted ? (
+                    <p className="italic text-xs text-slate-400 dark:text-slate-500">
+                      ⊘ {msg.body}
+                    </p>
+                  ) : msg.voiceNoteText ? (
+                    <div className="space-y-1.5 min-w-[205px]">
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (playingVoiceId === msg.id) {
+                              setPlayingVoiceId(null);
+                              void SentinelNative.stopCoachVoiceNote().catch(() => {});
+                            } else {
+                              setPlayingVoiceId(msg.id);
+                              void SentinelNative.playCoachVoiceNote({
+                                text: msg.voiceNoteText || msg.body,
+                                speakerId: msg.speakerId || 'lead',
+                                speakerName: msg.speakerName || state.coachName,
+                              }).catch(() => {});
+                              const estMs = Math.min(18_000, Math.max(3_500, (msg.voiceNoteText?.length || 40) * 65));
+                              window.setTimeout(() => {
+                                setPlayingVoiceId((cur) => (cur === msg.id ? null : cur));
+                              }, estMs);
+                            }
+                          }}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-rose-600 text-xs font-bold text-white sc-solid-white shadow-xs active:scale-95"
+                        >
+                          {playingVoiceId === msg.id ? '■' : '▶'}
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-end gap-[2.5px] h-5">
+                            {[5, 11, 8, 16, 12, 6, 14, 18, 9, 13, 7, 15, 10, 6, 12, 8].map((h, bIdx) => (
+                              <span
+                                key={bIdx}
+                                style={{ height: `${h}px` }}
+                                className={`w-[3px] rounded-full transition-colors ${
+                                  playingVoiceId === msg.id
+                                    ? 'bg-rose-500 animate-pulse'
+                                    : 'bg-slate-400/70 dark:bg-slate-500'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
+                            <span>🎙 Message vocal · 0:{Math.max(4, Math.min(59, Math.round((msg.voiceNoteText.length || 40) / 14))).toString().padStart(2, '0')}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedTranscriptId((cur) => (cur === msg.id ? null : msg.id))
+                              }
+                              className="font-semibold text-rose-500 hover:underline"
+                            >
+                              {expandedTranscriptId === msg.id ? 'Masquer' : 'Lire'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                      {expandedTranscriptId === msg.id && (
+                        <p className="border-t border-slate-200/70 pt-1.5 text-[11.5px] italic text-slate-600 dark:border-white/10 dark:text-slate-300">
+                          « {msg.voiceNoteText} »
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="whitespace-pre-wrap break-words">{msg.body}</p>
+                  )}
                   {(!groupedWithNext || isUser) && (
                     <div
                       className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${

@@ -320,6 +320,33 @@ class AppLockMonitor(
                     }
                 }
 
+                // A2. V51 Browser App-Mirror Anti-Bypass (e.g. opening youtube.com/tiktok.com in Chrome while app is disabled!)
+                if (com.sentinelcam.app.coach.CoachScreenContextSniffer.isBrowserPackage(fgPkg)) {
+                    val liveCtx = com.sentinelcam.app.coach.CoachScreenContextSniffer.captureNow(appContext, now)
+                    val mirroredPkg = liveCtx?.mirroredAppPkg
+                    if (!mirroredPkg.isNullOrBlank() && !coachStore.hasActivePassFor(mirroredPkg, now)) {
+                        val mirroredProf = coachStore.db.getAppProfile(mirroredPkg)
+                        val mirroredUntil = when {
+                            mirroredProf != null && mirroredProf.disabledUntilMs > now -> mirroredProf.disabledUntilMs
+                            mirroredProf != null && mirroredProf.sessionCooldownUntilMs > now -> mirroredProf.sessionCooldownUntilMs
+                            coachStore.getScrollCooldownUntilMs(mirroredPkg, now) > now -> coachStore.getScrollCooldownUntilMs(mirroredPkg, now)
+                            else -> 0L
+                        }
+                        if (mirroredUntil > now) {
+                            val mirroredName = mirroredProf?.appName ?: ScreenTimeHelper.resolveAppName(appContext.packageManager, mirroredPkg)
+                            launchShield(
+                                mode = AppBlockActivity.MODE_APP_LOCK,
+                                pkg = mirroredPkg,
+                                appName = "$mirroredName (via $fgNameV50)",
+                                untilMs = mirroredUntil,
+                                customReason = "Tu pensais contourner la coupure de $mirroredName en passant par $fgNameV50 ? Raté, je bloque aussi la version Web.",
+                                speakerName = mirroredProf?.disabledBy.orEmpty()
+                            )
+                            break
+                        }
+                    }
+                }
+
                 // B. Newly installed app quarantine (works even when legacy scOn == false!)
                 if (scStore.getQuarantinedPackages().contains(fgPkg)) {
                     launchShield(

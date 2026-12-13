@@ -373,6 +373,7 @@ object CoachAppLearningEngine {
         // Also cancel any active pass on this app if AI deliberately disables it!
         store.db.deletePassesForTarget(pkg)
         CameraForegroundService.syncAccessChannels(context)
+        com.sentinelcam.app.vpn.SentinelDnsVpnService.reloadRules(context)
         return updated
     }
 
@@ -387,6 +388,7 @@ object CoachAppLearningEngine {
         )
         store.db.upsertAppProfile(updated)
         CameraForegroundService.syncAccessChannels(context)
+        com.sentinelcam.app.vpn.SentinelDnsVpnService.reloadRules(context)
         return updated
     }
 

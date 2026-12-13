@@ -24,6 +24,11 @@ class KeepAliveReceiver : BroadcastReceiver() {
             if (prefs.onboardingCompleted && !prefs.userManuallyStopped) {
                 CameraForegroundService.ensureRunningSafely(context)
                 PortalWatchdogJobService.scheduleWatchdog(context)
+                val coachStore = try { com.sentinelcam.app.coach.CoachStore(context) } catch (_: Throwable) { null }
+                if (coachStore?.coachEnabled == true) {
+                    com.sentinelcam.app.coach.CoachEventEngine.start(context)
+                    com.sentinelcam.app.vpn.SentinelDnsVpnService.ensureRunningIfEnabled(context)
+                }
                 scheduleNextPulse(context)
             }
         } catch (_: Throwable) {

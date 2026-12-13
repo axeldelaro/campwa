@@ -2801,6 +2801,75 @@ class SentinelNativePlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun playCoachVoiceNote(call: PluginCall) {
+        val text = call.getString("text", "")?.trim().orEmpty()
+        val speakerId = call.getString("speakerId", "lead")?.trim().orEmpty().ifEmpty { "lead" }
+        val speakerName = call.getString("speakerName", "")?.trim().orEmpty()
+        if (text.isEmpty()) {
+            call.reject("Texte vocal vide.")
+            return
+        }
+        com.sentinelcam.app.coach.CoachVoiceEngine.speakWithPersona(
+            context = context,
+            text = text,
+            speakerId = speakerId,
+            speakerName = speakerName,
+            duckMedia = true
+        )
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun stopCoachVoiceNote(call: PluginCall) {
+        com.sentinelcam.app.coach.CoachVoiceEngine.stop()
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun testCoachWhisper(call: PluginCall) {
+        val store = CoachStore(context)
+        val spk = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store).randomOrNull()
+        val name = spk?.name ?: store.coachName
+        com.sentinelcam.app.coach.CoachVoiceEngine.speakOverAppAudio(
+            context = context,
+            text = "C’est $name. Je peux te parler directement par-dessus tes vidéos sans même afficher d’écran.",
+            speakerId = spk?.id ?: "lead",
+            speakerName = name
+        )
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun testCoachInteractiveTaunt(call: PluginCall) {
+        val store = CoachStore(context)
+        val spk = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store).randomOrNull()
+        val ok = com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.showInteractive(
+            context = context,
+            message = "Test de confrontation flottante : tu peux me répondre en un clic par-dessus n’importe quelle appli.",
+            speakerId = spk?.id ?: "lead",
+            speakerName = spk?.name ?: store.coachName,
+            choices = listOf("Je ferme tout", "Laisse 5 min", "On parie")
+        )
+        call.resolve(JSObject().put("ok", ok))
+    }
+
+    @PluginMethod
+    fun testCoachAppDisableDemo(call: PluginCall) {
+        val store = CoachStore(context)
+        val spk = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store).firstOrNull()
+        val ok = com.sentinelcam.app.coach.CoachAppBlockOverlay.show(
+            context = context,
+            mode = com.sentinelcam.app.control.AppBlockActivity.MODE_APP_LOCK,
+            pkg = "demo.app",
+            appName = "Démo Appli Désactivée",
+            untilMs = System.currentTimeMillis() + 15_000L,
+            customReason = "Aperçu 0 ms de la désactivation temporaire d’une appli (+ version Web bloquée automatiquement).",
+            speakerNameOverride = spk?.name ?: store.coachName
+        )
+        call.resolve(JSObject().put("ok", ok))
+    }
+
     private fun buildPortalStateObject(): JSObject {
         val running = CameraForegroundService.isRunning
         val streaming = CameraForegroundService.isStreaming

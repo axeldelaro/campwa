@@ -160,9 +160,31 @@ object CoachScenarioEngine {
                 )
             } else if (tel.distractionMinutesToday >= 45) {
                 store.adjustMood(+8, "Matinée trop distraite (${tel.distractionMinutesToday} min)")
-                val msg = "Déjà ${tel.distractionMinutesToday} minutes sur tes applis ce matin$u… Viens plutôt passer ta pause avec moi, je suis bien plus chouette que le scroll !"
+                val msg = "Déjà ${tel.distractionMinutesToday} minutes grillées sur tes applis avant midi$u… Si tu continues à ce rythme, je vais commencer à désactiver tes applis préférées une par une."
                 CoachEventEngine.postProactiveCoachMessage(context, store, msg, notify = true)
             }
+        }
+
+        // 5b. V51 Physical Bed-Trap & Low-Battery Doomscroll Catch
+        if (isDistractingFg && ((hour >= 22 || hour < 6) && tel.isCharging || tel.batteryPct in 1..14) &&
+            store.canRunScenario("bed_battery_catch", 120 * 60_000L, now)
+        ) {
+            store.markScenarioRan("bed_battery_catch", now)
+            val spk = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
+            val body = if (tel.batteryPct in 1..14) {
+                "Il te reste ${tel.batteryPct} % de batterie et tu les brûles sur ${tel.currentFgName}$u… Je baisse le son et je t’observe."
+            } else {
+                "Branché sur secteur à ${hour}h${minute.toString().padStart(2, '0')} sur ${tel.currentFgName}$u ? Classique piège du lit. Ferme ça avant que je coupe jusqu’à demain."
+            }
+            CoachEventEngine.postProactiveCoachMessage(
+                context = context,
+                store = store,
+                body = body,
+                notify = true,
+                actionsJson = JSONArray().put("🔋 Détection contexte physique").toString(),
+                speakerId = spk?.id,
+                speakerName = spk?.name
+            )
         }
 
         // 6. Budget Burn-Rate Guardian (spending too fast before mid-month!)

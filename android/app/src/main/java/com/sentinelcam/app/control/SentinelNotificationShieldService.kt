@@ -51,11 +51,18 @@ class SentinelNotificationShieldService : NotificationListenerService() {
                 CoachContractEngine.hasActiveMonkOrStrictContract(store, now)
 
             val isLockedPkg = prefs.getActiveAppLockRules(now).any { it.packageName == pkg }
+            val appProfile = store.db.getAppProfile(pkg)
+            val isProfileRestricted = appProfile != null && (
+                appProfile.disabledUntilMs > now ||
+                    appProfile.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_QUARANTINE ||
+                    appProfile.sessionCooldownUntilMs > now ||
+                    appProfile.addictionScore >= 65
+                )
             val isManagedDistraction = pkg in store.getManagedDistractionPackages() ||
                 ScreenTimeHelper.getAppCategoryForPackage(applicationContext, pkg) in setOf("social", "video", "games", "shopping")
 
-            // Shield whenever: app is actively locked OR (focus/curfew/monk is active AND app is a distraction)!
-            val shouldShield = isLockedPkg || (focusOrCurfewActive && isManagedDistraction)
+            // V51 Notification Hostage: intercept whenever app is disabled/restricted OR focus/curfew/monk is active!
+            val shouldShield = isLockedPkg || isProfileRestricted || (focusOrCurfewActive && isManagedDistraction)
             if (!shouldShield) return
 
             // Allow if user currently has an active paid pass for this specific app!
@@ -73,6 +80,26 @@ class SentinelNotificationShieldService : NotificationListenerService() {
             try {
                 cancelNotification(sbn.key)
             } catch (_: Throwable) {
+            }
+
+            // V51 Psychological Hostage Tease: taunt user in chat when 2+ notifications are held hostage!
+            val heldCount = store.db.queryShieldedNotifs(onlyUndelivered = true, limit = 30).size
+            if (heldCount >= 2 && store.canRunScenario("notif_hostage_tease", 18 * 60_000L, now)) {
+                store.markScenarioRan("notif_hostage_tease", now)
+                val spk = com.sentinelcam.app.coach.CoachCouncilEngine.getActiveMembers(store).randomOrNull()
+                CoachEventEngine.postProactiveCoachMessage(
+                    context = applicationContext,
+                    store = store,
+                    body = "Je viens d’intercepter $heldCount notifications (dont $appName). Tu brûles de savoir ce qu’il y a dedans ? Termine un défi ou négocie si tu veux que je te les rende.",
+                    notify = true,
+                    actionsJson = org.json.JSONArray().put("🔕 $heldCount notifs en otage").toString(),
+                    speakerId = spk?.id,
+                    speakerName = spk?.name,
+                    choicesJson = org.json.JSONArray()
+                        .put("Rends-moi mes notifications")
+                        .put("Garde-les, je reste concentré")
+                        .toString()
+                )
             }
             CoachEventEngine.notifyCoachStateChanged()
         } catch (_: Throwable) {

@@ -427,6 +427,13 @@ object CoachControlExecutor {
         "torch", "flash_led", "flashlight", "lampe" -> "flash_torch_signal"
         "ring", "ring_alert", "sonnerie", "sonner" -> "ring_alert_short"
         "speak", "tts", "voice", "annonce_vocale" -> "speak_voice_announcement"
+        "whisper", "whisper_audio", "chuchoter", "voix_audio" -> "whisper_over_audio"
+        "voice_note", "note_vocale", "audio_message" -> "send_voice_note"
+        "psych_arc", "start_arc", "lancer_arc" -> "start_psych_arc"
+        "hostage_notifs", "notifs_otage" -> "hold_notifications_hostage"
+        "dim_sabotage", "progressive_dim", "assombrir" -> "progressive_dim_sabotage"
+        "sneaky_pause", "media_pulse", "pause_discrete" -> "sneaky_media_pause"
+        "interactive_taunt", "bulle_interactive" -> "show_interactive_taunt"
         "vibrate", "vibration" -> "haptic_pattern"
         "brightness", "luminosite" -> "set_brightness"
         "curfew", "night_curfew", "couvre_feu" -> "set_night_curfew"
@@ -465,7 +472,9 @@ object CoachControlExecutor {
             "propose_challenge", "activate_challenge", "complete_challenge", "fail_challenge" -> "manage_challenges"
 
             "send_flash_message", "trigger_photo_order", "trigger_video_order", "trigger_media_order",
-            "show_floating_presence", "send_mandatory_ack", "update_mood", "save_memory",
+            "show_floating_presence", "show_interactive_taunt", "whisper_over_audio", "send_voice_note",
+            "start_psych_arc", "hold_notifications_hostage", "progressive_dim_sabotage", "sneaky_media_pause",
+            "send_mandatory_ack", "update_mood", "save_memory",
             "vibrate_nudge" -> "manage_nudges_and_presence"
 
             else -> "manage_device_discipline"
@@ -630,9 +639,9 @@ object CoachControlExecutor {
             }
             if (!alreadyVoice && matchesAnyText(uNorm, "annonce vocale", "parle fort", "dis a voix haute")) {
                 extra.put(JSONObject().apply {
-                    put("tool", "manage_device_discipline")
-                    put("op", "speak_voice_announcement")
-                    put("text", "Coucou, c’est ${speakerName ?: store.coachName} ! Je suis là avec toi.")
+                    put("tool", "manage_nudges_and_presence")
+                    put("op", "whisper_over_audio")
+                    put("text", "C’est ${speakerName ?: store.coachName}. Je t’ai à l’œil, ne fais pas semblant de ne pas m’entendre.")
                 })
             }
             if (!alreadyPause && !isNegUser && matchesAnyText(uNorm, "pause totale", "mets le tel en pause", "mets mon telephone en pause")) {
@@ -1664,11 +1673,87 @@ object CoachControlExecutor {
             }
 
             "show_floating_presence" -> {
-                val msg = args.optString("message", "Coucou ! Viens me voir plutôt que tes applis.").trim().take(120)
+                val msg = args.optString("message", "Je vois exactement ce que tu fais. Ne fais pas semblant.").trim().take(130)
                 val spkId = args.optString("speaker_id", "").trim().takeIf { it.isNotEmpty() }
                 val spkName = args.optString("speaker_name", "").trim().takeIf { it.isNotEmpty() }
                 val ok = CoachFloatingPresenceOverlay.show(context, msg, 9_500L, spkId, spkName)
-                ExecutedCoachAction("manage_nudges_and_presence", op, ok, if (ok) "👁 Présence flottante" else "", msg)
+                ExecutedCoachAction("manage_nudges_and_presence", op, ok, if (ok) "👁 Pique flottante" else "", msg)
+            }
+
+            "show_interactive_taunt" -> {
+                val msg = args.optString("message", "Tu choisis maintenant : tu fermes ou je décide à ta place ?").trim().take(145)
+                val spkId = args.optString("speaker_id", "").trim().takeIf { it.isNotEmpty() }
+                val spkName = args.optString("speaker_name", "").trim().takeIf { it.isNotEmpty() }
+                val choices = ArrayList<String>()
+                args.optJSONArray("choices")?.let { arr ->
+                    for (i in 0 until minOf(arr.length(), 3)) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotEmpty()) choices.add(s)
+                    }
+                }
+                if (choices.isEmpty()) choices.addAll(listOf("Je ferme", "5 min contre crédit", "On parie"))
+                val ok = CoachFloatingPresenceOverlay.showInteractive(context, msg, spkId, spkName, choices)
+                ExecutedCoachAction("manage_nudges_and_presence", op, ok, if (ok) "👁 Confrontation flottante" else "", msg)
+            }
+
+            "whisper_over_audio" -> {
+                val txt = args.optString("text", args.optString("message", "")).trim().take(240)
+                if (txt.isEmpty()) return ExecutedCoachAction("manage_nudges_and_presence", op, false, "", "Texte vocal vide")
+                val members = CoachCouncilEngine.getActiveMembers(store)
+                val spk = members.firstOrNull { it.id == args.optString("speaker_id", "") } ?: members.firstOrNull()
+                val spkId = spk?.id ?: "lead"
+                val spkName = args.optString("speaker_name", "").ifBlank { spk?.name ?: store.coachName }
+                CoachVoiceEngine.speakOverAppAudio(context, txt, spkId, spkName)
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "🎙 Chuchotement audio ($spkName)", txt)
+            }
+
+            "send_voice_note" -> {
+                val txt = args.optString("text", args.optString("message", "")).trim().take(360)
+                if (txt.isEmpty()) return ExecutedCoachAction("manage_nudges_and_presence", op, false, "", "Note vocale vide")
+                val members = CoachCouncilEngine.getActiveMembers(store)
+                val spk = members.firstOrNull { it.id == args.optString("speaker_id", "") } ?: members.firstOrNull()
+                val spkId = spk?.id ?: "lead"
+                val spkName = args.optString("speaker_name", "").ifBlank { spk?.name ?: store.coachName }
+                CoachEventEngine.postProactiveCoachMessage(
+                    context = context,
+                    store = store,
+                    body = txt,
+                    notify = true,
+                    actionsJson = JSONArray().put("🎙 Note vocale ($spkName)").toString(),
+                    speakerId = spkId,
+                    speakerName = spkName,
+                    voiceNoteText = txt
+                )
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "🎙 Note vocale envoyée", txt)
+            }
+
+            "start_psych_arc" -> {
+                val arcKind = args.optString("arc_kind", args.optString("kind", CoachPsychArcEngine.pickAutoArcKind())).trim()
+                val rawTarget = args.optString("pkg", args.optString("app_name", "")).trim()
+                val resolved = if (rawTarget.isNotEmpty()) resolveInstalledApp(context, rawTarget) else null
+                val fallbackProf = store.db.queryAppProfiles(5).firstOrNull()
+                val tPkg = resolved?.packageName ?: fallbackProf?.packageName ?: "__any_distraction__"
+                val tName = resolved?.appName ?: fallbackProf?.appName ?: "tes applis"
+                val arc = CoachPsychArcEngine.startArc(context, store, arcKind, tPkg, tName)
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "🎭 Arc lancé : ${CoachPsychArcEngine.arcLabelFr(arc.arcKind)}", "Scénario psychologique armé sur $tName.")
+            }
+
+            "hold_notifications_hostage" -> {
+                store.notifShieldEnabled = true
+                val held = store.db.queryShieldedNotifs(onlyUndelivered = true, limit = 30).size
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "🔕 Notifs retenues ($held en otage)", "Les notifications distrayantes restent en otage.")
+            }
+
+            "progressive_dim_sabotage" -> {
+                val lvl = args.optInt("level", 3).coerceIn(1, 4)
+                store.screenTintMode = "dim_gray"
+                CoachScreenTintOverlay.syncLevel(context, "dim_gray", lvl)
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "🌫 Voile gris niv. $lvl/4", "Écran assombri progressivement (niv. $lvl/4).")
+            }
+
+            "sneaky_media_pause" -> {
+                CoachAudioControlHelper.sabotageMediaPulse(context)
+                ExecutedCoachAction("manage_nudges_and_presence", op, true, "⏸ Lecture sabotée", "Média mis en pause discrètement.")
             }
 
             "send_mandatory_ack" -> {

@@ -55,14 +55,21 @@ object CoachNotificationHelper {
     fun showCoachMessageNotification(
         context: Context,
         messageText: String,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        speakerId: String? = null,
+        speakerName: String? = null
     ) {
         try {
             val appCtx = context.applicationContext
             ensureChannel(appCtx)
             val store = CoachStore(appCtx)
-            val coachName = store.coachName
-            val avatarRaw = store.loadAvatarBitmap(192)
+            val coachName = speakerName?.trim().orEmpty().ifEmpty { store.coachName }
+            val avatarRaw = if (!speakerId.isNullOrBlank() && speakerId != "lead") {
+                val bytes = store.getCouncilAvatarBytes(speakerId)
+                if (bytes != null) android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else store.loadAvatarBitmap(192)
+            } else {
+                store.loadAvatarBitmap(192)
+            }
             val circular = avatarRaw?.let { toCircularBitmap(it) }
             if (avatarRaw != null && circular !== avatarRaw) {
                 try { avatarRaw.recycle() } catch (_: Throwable) {}

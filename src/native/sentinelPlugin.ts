@@ -262,6 +262,11 @@ export interface SentinelNativePluginContract {
     delaySec?: number;
   }): Promise<CoachState>;
   abortCoachLiveTakeoverNow(): Promise<CoachState>;
+  playCoachVoiceNote(options: { text: string; speakerId?: string; speakerName?: string }): Promise<{ ok: boolean }>;
+  stopCoachVoiceNote(): Promise<{ ok: boolean }>;
+  testCoachWhisper(): Promise<{ ok: boolean }>;
+  testCoachInteractiveTaunt(): Promise<{ ok: boolean }>;
+  testCoachAppDisableDemo(): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void

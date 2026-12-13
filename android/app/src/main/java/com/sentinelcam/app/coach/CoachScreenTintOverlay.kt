@@ -26,19 +26,39 @@ object CoachScreenTintOverlay {
     private var activeView: View? = null
     private var activeWm: WindowManager? = null
     private var currentMode: String = "off"
+    private var currentLevel: Int = 2
 
     fun syncMode(context: Context, mode: String) {
+        syncLevel(context, mode, if (mode == "off") 0 else 2)
+    }
+
+    /** V51 Progressive Stealth Dimming & Desaturation Ramp (`level 1..4`: subtle -> heavy). */
+    fun syncLevel(context: Context, mode: String, level: Int) {
         val clean = when (mode) {
             "dim_gray", "amber_night" -> mode
             else -> "off"
         }
+        val safeLevel = level.coerceIn(1, 4)
         val appCtx = context.applicationContext
         mainHandler.post {
             if (clean == "off") {
                 removeLocked()
                 return@post
             }
-            if (clean == currentMode && activeView != null) return@post
+            val color = if (clean == "amber_night") {
+                val a = when (safeLevel) { 1 -> 58; 2 -> 92; 3 -> 125; else -> 155 }
+                Color.argb(a, 180, 75, 10)
+            } else {
+                val a = when (safeLevel) { 1 -> 44; 2 -> 88; 3 -> 132; else -> 174 }
+                Color.argb(a, 18, 22, 32)
+            }
+            if (clean == currentMode && activeView != null) {
+                if (currentLevel != safeLevel) {
+                    currentLevel = safeLevel
+                    try { activeView?.setBackgroundColor(color) } catch (_: Throwable) {}
+                }
+                return@post
+            }
             removeLocked()
 
             val a11yCtx = SentinelAccessibilityService.getServiceContext()
@@ -51,11 +71,6 @@ object CoachScreenTintOverlay {
             try {
                 val uiCtx = if (useA11y) a11yCtx!! else appCtx
                 val wm = if (useA11y) a11yWm!! else appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                val color = if (clean == "amber_night") {
-                    Color.argb(92, 180, 75, 10)
-                } else {
-                    Color.argb(98, 28, 34, 46)
-                }
                 val v = View(uiCtx).apply { setBackgroundColor(color) }
                 val type = when {
                     useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
@@ -76,6 +91,7 @@ object CoachScreenTintOverlay {
                 activeView = v
                 activeWm = wm
                 currentMode = clean
+                currentLevel = safeLevel
             } catch (_: Throwable) {
                 removeLocked()
             }

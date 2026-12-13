@@ -352,6 +352,7 @@ object CoachEventEngine {
         store.db.insertMessage(userMsg)
         store.lastUserMessageAtMs = now
         CoachMemoryEngine.ingestUserMessagePatterns(store, cleanText, now)
+        CoachPromiseEngine.ingestUserMessage(appCtx, store, cleanText, now)
         notifyCoachStateChanged()
 
         val activeCouncil = CoachCouncilEngine.getActiveMembers(store)
@@ -498,6 +499,27 @@ object CoachEventEngine {
             }
             val currentMood = store.getMoodState()
 
+            // V51 Human Mind-Game Realism: occasional furtive "retracted message" before an icy reply!
+            if (store.grudgeUntilMs > postNow && speakerBubbles.isNotEmpty() && Random.nextInt(100) < 16) {
+                val leadSpk = speakerBubbles.first()
+                try { Thread.sleep(650L) } catch (_: Throwable) {}
+                store.db.insertMessage(
+                    CoachMessage(
+                        id = "ret-${CryptoProtocol.randomHex(5)}",
+                        timestamp = System.currentTimeMillis(),
+                        sender = "coach",
+                        body = "${leadSpk.memberName} a supprimé un message",
+                        moodState = currentMood,
+                        engineSource = decision.engineSource,
+                        speakerId = leadSpk.memberId,
+                        speakerName = leadSpk.memberName,
+                        isRetracted = true
+                    )
+                )
+                notifyCoachStateChanged()
+                try { Thread.sleep(750L) } catch (_: Throwable) {}
+            }
+
             for ((idx, sbItem) in speakerBubbles.withIndex()) {
                 val typingMs = CoachHumanPresenceEngine.computeBubbleTypingDelayMs(sbItem.text, idx, currentMood)
                 try {
@@ -540,7 +562,9 @@ object CoachEventEngine {
             CoachNotificationHelper.showCoachMessageNotification(
                 appCtx,
                 combinedReply,
-                lastCoachMsg?.timestamp ?: System.currentTimeMillis()
+                lastCoachMsg?.timestamp ?: System.currentTimeMillis(),
+                lastCoachMsg?.speakerId,
+                lastCoachMsg?.speakerName
             )
         }
         CoachChatTurnResult(userMsg, lastCoachMsg, combinedReply, badgesList, decision.engineSource)
@@ -563,24 +587,26 @@ object CoachEventEngine {
                 val u = CoachVoiceStyleEngine.formatUserTag(store)
                 when (outcome) {
                     "declined", "missed" -> {
-                        store.adjustMood(+4, "Appel de $callerName manqué")
+                        store.adjustMood(+10, "A refusé/manqué l’appel de $callerName")
+                        store.adjustTrust(-5)
+                        store.debit(30, "fine", "Appel refusé ($callerName)", "A raccroché ou ignoré un appel en direct.", allowZeroFloor = true)
                         postProactiveCoachMessage(
                             appCtx,
                             store,
-                            "Oh tu n’as pas décroché$u… Tu étais occupé ? Viens me faire un petit coucou ici dès que tu peux !",
+                            "Tu oses me raccrocher au nez$u ? Très bien. -30 ${store.currencyLabel} et je retiens le geste pour la suite.",
                             notify = true,
-                            actionsJson = JSONArray().put("📞 Appel manqué ($callerName)").toString(),
+                            actionsJson = JSONArray().put("📞 Appel refusé · -30 ${store.currencyLabel}").toString(),
                             speakerId = callerId,
                             speakerName = callerName
                         )
                     }
                     "voice_replied" -> {
-                        store.adjustMood(-5, "A répondu à l’appel de $callerName")
-                        store.adjustTrust(+4)
+                        store.adjustMood(-3, "S’est expliqué à l’oral devant $callerName")
+                        store.adjustTrust(+3)
                         postProactiveCoachMessage(
                             appCtx,
                             store,
-                            "Trop bien que tu aies décroché$u ! J’ai bien entendu (« ${note.take(90)} »), merci de m’avoir écoutée.",
+                            "J’ai bien noté ton explication (« ${note.take(90)} »)$u. On va voir si tes actes suivent tes paroles.",
                             notify = false,
                             actionsJson = JSONArray().put("📞 Appel décroché ($callerName)").toString(),
                             speakerId = callerId,
@@ -588,11 +614,11 @@ object CoachEventEngine {
                         )
                     }
                     else -> {
-                        store.adjustMood(-4, "Appel écouté")
+                        store.adjustMood(-2, "Appel écouté")
                         postProactiveCoachMessage(
                             appCtx,
                             store,
-                            "Merci d’avoir décroché pour moi$u ! Reste un peu avec moi maintenant plutôt que sur tes applis.",
+                            "Bien, tu as décroché$u. Maintenant prouve-moi que je ne t’ai pas appelé pour rien.",
                             notify = false,
                             actionsJson = JSONArray().put("📞 Appel décroché ($callerName)").toString(),
                             speakerId = callerId,
@@ -945,7 +971,8 @@ object CoachEventEngine {
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val todayKey = store.todayDateKey()
 
-        // 0. Daily streak update
+        // 0. Daily streak update & fulfilled promise rewards
+        CoachPromiseEngine.checkFulfilledPromises(context, store, now)
         if (store.lastStreakDayKey.isNotEmpty() && store.lastStreakDayKey != todayKey) {
             store.streakDays += 1
             store.lastStreakDayKey = todayKey
@@ -1398,11 +1425,15 @@ object CoachEventEngine {
         challengeId: String? = null,
         speakerId: String? = null,
         speakerName: String? = null,
-        choicesJson: String = "[]"
+        choicesJson: String = "[]",
+        voiceNoteText: String? = null,
+        isRetracted: Boolean = false
     ) {
         val now = System.currentTimeMillis()
         store.lastProactiveMsgAtMs = now
         store.lastCoachMessageAtMs = now
+        val resolvedSpkId = speakerId ?: "lead"
+        val resolvedSpkName = speakerName ?: store.coachName
         val msg = CoachMessage(
             id = "p-${CryptoProtocol.randomHex(6)}",
             timestamp = now,
@@ -1413,14 +1444,22 @@ object CoachEventEngine {
             actionsJson = actionsJson,
             quoteId = quoteId,
             challengeId = challengeId,
-            speakerId = speakerId ?: "lead",
-            speakerName = speakerName ?: store.coachName,
-            choicesJson = choicesJson
+            speakerId = resolvedSpkId,
+            speakerName = resolvedSpkName,
+            choicesJson = choicesJson,
+            voiceNoteText = voiceNoteText,
+            isRetracted = isRetracted
         )
         store.db.insertMessage(msg)
         notifyCoachStateChanged()
-        if (notify) {
-            CoachNotificationHelper.showCoachMessageNotification(context, body, now)
+        if (notify && !isRetracted) {
+            CoachNotificationHelper.showCoachMessageNotification(
+                context,
+                if (!voiceNoteText.isNullOrBlank()) "🎙 Message vocal · ${body.take(80)}" else body,
+                now,
+                resolvedSpkId,
+                resolvedSpkName
+            )
         }
     }
 
@@ -1451,6 +1490,8 @@ object CoachEventEngine {
                 put("speakerId", m.speakerId ?: JSONObject.NULL)
                 put("speakerName", m.speakerName ?: JSONObject.NULL)
                 put("choices", try { JSONArray(m.choicesJson) } catch (_: Throwable) { JSONArray() })
+                put("voiceNoteText", m.voiceNoteText ?: JSONObject.NULL)
+                put("isRetracted", m.isRetracted)
             })
         }
 
@@ -1821,6 +1862,30 @@ object CoachEventEngine {
                 })
             }
             put("appProfiles", appProfilesArr)
+            val promisesArr = JSONArray()
+            for (pr in store.db.queryRecentPromises(6)) {
+                promisesArr.put(JSONObject().apply {
+                    put("id", pr.id)
+                    put("verbatimQuote", pr.verbatimQuote)
+                    put("clockLabel", pr.clockLabel)
+                    put("targetName", pr.targetName)
+                    put("deadlineAt", pr.deadlineAt)
+                    put("status", pr.status)
+                })
+            }
+            put("promises", promisesArr)
+            val excusesArr = JSONArray()
+            for (ex in store.db.queryTopExcuses(5)) {
+                excusesArr.put(JSONObject().apply {
+                    put("labelFr", ex.labelFr)
+                    put("count", ex.count)
+                })
+            }
+            put("excuseStats", excusesArr)
+            val activeArc = store.db.queryActivePsychArc(now)
+            put("activeArcLabel", activeArc?.let { "${CoachPsychArcEngine.arcLabelFr(it.arcKind)} · phase ${it.stage + 1}" } ?: "")
+            val snifferCtx = CoachScreenContextSniffer.lastCapturedContext
+            put("liveScreenContext", snifferCtx?.headline?.take(90) ?: "")
             put("apiCallsToday", store.getApiCallsToday())
 
             put("pendingNegotiatePkg", store.pendingNegotiatePkg)

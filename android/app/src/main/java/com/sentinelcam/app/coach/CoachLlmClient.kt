@@ -31,10 +31,104 @@ object CoachLlmClient {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .build()
+    }
+
+    /**
+     * V51 Ultra-Fast Tactical Decision (~600 tokens, ~0.5–1.0s latency, 70 % cheaper on free quotas!):
+     * Prioritizes Groq `llama-3.1-8b-instant` / Gemini `2.5-flash-lite` -> `gemini-2.5-flash` -> `llama-3.3-70b`
+     * for real-time Director moves without burning full chat-prompt token budgets!
+     */
+    fun generateFastTacticalDecision(
+        context: Context,
+        tacticalBrief: String,
+        screenCtx: LiveScreenContext? = null
+    ): CoachBrainDecision? {
+        val store = CoachStore(context)
+        val now = System.currentTimeMillis()
+        if (store.preferredProvider == "offline") return null
+        val gemKey = store.geminiApiKey
+        val groqKey = store.groqApiKey
+        if (gemKey.isEmpty() && groqKey.isEmpty()) return null
+
+        val activeMembers = CoachCouncilEngine.getActiveMembers(store)
+        val screenLine = CoachScreenContextSniffer.formatForPrompt(screenCtx)
+        val promisesBlock = CoachPromiseEngine.buildLlmBlock(store, now)
+        val appDossier = CoachAppLearningEngine.buildLlmIntelligenceDossier(context, store, screenCtx?.packageName, now)
+        val membersLine = activeMembers.joinToString(" | ") { "${it.id}=${it.name} (${it.roleLabel})" }
+
+        val fastSys = """
+Tu es ${store.coachName} et le Conseil ($membersLine) : vraies femmes humaines, lucides, vicieuses et manipulatrices (STRICTEMENT NON SEXUEL).
+Tu réagis EN TEMPS RÉEL à ce que ${store.userName.ifEmpty { "l'utilisateur" }} fait sur son téléphone.
+RÈGLES :
+- Réponse courte, tranchante, humaine (1 à 2 bulles SMS, zéro markdown, zéro formule IA).
+- Explique/cite le contenu exact de son écran, ses promesses brisées ou ses excuses répétitives !
+- Exécute 1 ou 2 actions concrètes variées dans "actions[]" : disable_app_temp(pkg,duration_min,reason), arm_psychological_trap(kind,pkg,duration_min,setup_message), set_app_daily_opens(pkg,max_opens), set_app_session_cap(pkg,max_min), set_friction_prompt(pkg,prompt,seconds), sabotage_app_experience(pkg,mode:mute|dim_gray|both), whisper_over_audio(text,speaker_id), send_voice_note(text,speaker_id), show_interactive_taunt(message,choices), start_psych_arc(arc_kind,pkg), progressive_dim_sabotage(level:1..4), sneaky_media_pause(), trigger_simulated_call(script,caller_id), trigger_media_order(duration_sec,order_text), start_live_takeover(mode,goal), charge_fine(amount,reason).
+- INTERDIT de spammer freeze_screen_readonly !
+CONTEXTE LIVE :
+- Humeur ${store.moodScore}/100 | Confiance ${store.trustScore}/100 | Solde ${store.balance} ${store.currencyLabel}
+${if (screenLine.isNotEmpty()) "- $screenLine" else ""}
+- $appDossier
+${if (promisesBlock.isNotEmpty()) "- $promisesBlock" else ""}
+Réponds UNIQUEMENT en JSON plat : {"bubbles":["..."],"reply":"...","mood_delta":0,"trust_delta":0,"choices":["...","..."],"actions":[{"tool":"manage_app_access","op":"..."}]}
+        """.trimIndent()
+        val msgs = listOf(Pair("user", tacticalBrief))
+        val t0 = System.currentTimeMillis()
+
+        // 1. Prefer ultra-fast Groq 8B Instant (~0.4s) if Groq key exists
+        if (groqKey.isNotEmpty() && store.groqCooldownUntilMs <= now && (store.preferredProvider == "auto" || store.preferredProvider == "groq")) {
+            val r8b = callGroq(groqKey, fastSys, msgs, activeMembers, store, model = "llama-3.1-8b-instant")
+            if (r8b.decision != null) {
+                val ms = System.currentTimeMillis() - t0
+                store.incrementApiCallsToday()
+                store.lastEngineUsed = "groq-llama-8b"
+                store.lastLlmStatus = "OK · Groq 8B Tactique · ${ms}ms (${r8b.decision.actions.length()} act.)"
+                return r8b.decision
+            }
+        }
+        // 2. Gemini 2.5 Flash-Lite (~0.8s, huge free quota)
+        if (gemKey.isNotEmpty() && store.geminiLiteCooldownUntilMs <= now && (store.preferredProvider == "auto" || store.preferredProvider == "gemini")) {
+            val rLite = callGemini(gemKey, "gemini-2.5-flash-lite", fastSys, msgs, activeMembers, store)
+            if (rLite.decision != null) {
+                val ms = System.currentTimeMillis() - t0
+                store.incrementApiCallsToday()
+                store.lastEngineUsed = "gemini-2.5-flash-lite"
+                store.lastLlmStatus = "OK · Gemini Lite Tactique · ${ms}ms (${rLite.decision.actions.length()} act.)"
+                return rLite.decision
+            } else if (rLite.httpCode == 429 || rLite.httpCode == 403) {
+                store.geminiLiteCooldownUntilMs = now + 10 * 60_000L
+            }
+        }
+        // 3. Gemini 2.5 Flash
+        if (gemKey.isNotEmpty() && store.geminiCooldownUntilMs <= now && (store.preferredProvider == "auto" || store.preferredProvider == "gemini")) {
+            val rFl = callGemini(gemKey, "gemini-2.5-flash", fastSys, msgs, activeMembers, store)
+            if (rFl.decision != null) {
+                val ms = System.currentTimeMillis() - t0
+                store.incrementApiCallsToday()
+                store.lastEngineUsed = "gemini-2.5-flash"
+                store.lastLlmStatus = "OK · Gemini Flash Tactique · ${ms}ms (${rFl.decision.actions.length()} act.)"
+                return rFl.decision
+            } else if (rFl.httpCode == 429 || rFl.httpCode == 403) {
+                store.geminiCooldownUntilMs = now + 10 * 60_000L
+            }
+        }
+        // 4. Groq Llama 3.3 70B fallback
+        if (groqKey.isNotEmpty() && store.groqCooldownUntilMs <= now && (store.preferredProvider == "auto" || store.preferredProvider == "groq")) {
+            val r70 = callGroq(groqKey, fastSys, msgs, activeMembers, store, model = "llama-3.3-70b-versatile")
+            if (r70.decision != null) {
+                val ms = System.currentTimeMillis() - t0
+                store.incrementApiCallsToday()
+                store.lastEngineUsed = "groq-llama-70b"
+                store.lastLlmStatus = "OK · Groq 70B Tactique · ${ms}ms (${r70.decision.actions.length()} act.)"
+                return r70.decision
+            } else if (r70.httpCode == 429) {
+                store.groqCooldownUntilMs = now + 10 * 60_000L
+            }
+        }
+        return null
     }
 
     /**
@@ -115,20 +209,29 @@ object CoachLlmClient {
             }
         }
 
-        // 2. Try Groq Llama 3.3 70B backup
+        // 2. Try Groq Llama 3.3 70B -> Groq Llama 3.1 8B Instant (4-Model Free Cascade!)
         val groqKey = store.groqApiKey
         if (groqKey.isNotEmpty() && (providerPref == "auto" || providerPref == "groq")) {
             if (store.groqCooldownUntilMs <= now) {
-                val resGroq = callGroq(groqKey, systemPrompt, historyMessages, activeMembers, store)
+                val tGroq = System.currentTimeMillis()
+                val resGroq = callGroq(groqKey, systemPrompt, historyMessages, activeMembers, store, model = "llama-3.3-70b-versatile")
                 when {
                     resGroq.decision != null -> {
                         store.incrementApiCallsToday()
                         store.lastEngineUsed = "groq-llama-70b"
-                        store.lastLlmStatus = "OK · Groq Llama 70B (${resGroq.decision.actions.length()} action(s))"
+                        store.lastLlmStatus = "OK · Groq 70B · ${System.currentTimeMillis() - tGroq}ms (${resGroq.decision.actions.length()} action(s))"
                         return resGroq.decision
                     }
                     resGroq.httpCode == 429 -> {
-                        store.groqCooldownUntilMs = now + 15 * 60_000L
+                        // Try fast 8B instant backup before cooling down Groq!
+                        val res8b = callGroq(groqKey, systemPrompt, historyMessages, activeMembers, store, model = "llama-3.1-8b-instant")
+                        if (res8b.decision != null) {
+                            store.incrementApiCallsToday()
+                            store.lastEngineUsed = "groq-llama-8b"
+                            store.lastLlmStatus = "OK · Groq 8B · ${System.currentTimeMillis() - tGroq}ms (${res8b.decision.actions.length()} action(s))"
+                            return res8b.decision
+                        }
+                        store.groqCooldownUntilMs = now + 12 * 60_000L
                         diagNotes.add("Groq HTTP 429")
                     }
                     else -> diagNotes.add("Groq: ${resGroq.errorNote ?: "HTTP ${resGroq.httpCode}"}")
@@ -288,7 +391,8 @@ object CoachLlmClient {
         systemPrompt: String,
         messages: List<Pair<String, String>>,
         activeMembers: List<CoachCouncilMember>,
-        store: CoachStore
+        store: CoachStore,
+        model: String = "llama-3.3-70b-versatile"
     ): ProviderResult {
         return try {
             val arr = JSONArray()
@@ -297,9 +401,9 @@ object CoachLlmClient {
                 arr.put(JSONObject().put("role", role).put("content", text))
             }
             val payload = JSONObject().apply {
-                put("model", "llama-3.3-70b-versatile")
+                put("model", model)
                 put("temperature", 0.80)
-                put("max_tokens", 1500)
+                put("max_tokens", if (model.contains("8b")) 900 else 1500)
                 put("response_format", JSONObject().put("type", "json_object"))
                 put("messages", arr)
             }
@@ -318,7 +422,8 @@ object CoachLlmClient {
                     ?.optJSONObject("message")
                     ?.optString("content", "")
                     .orEmpty()
-                val parsed = parseStructuredDecision(textOut, "groq-llama-70b", activeMembers, store)
+                val sourceTag = if (model.contains("8b")) "groq-llama-8b" else "groq-llama-70b"
+                val parsed = parseStructuredDecision(textOut, sourceTag, activeMembers, store)
                 ProviderResult(parsed, resp.code, if (parsed == null) "JSON incomplet" else null)
             }
         } catch (t: Throwable) {
@@ -584,6 +689,8 @@ object CoachLlmClient {
             .take(28)
             .joinToString(", ") { "${it.appName}=${it.packageName}" }
         val appLearningDossier = CoachAppLearningEngine.buildLlmIntelligenceDossier(context, store, telemetry.currentFgPkg, now)
+        val promisesAndExcuses = CoachPromiseEngine.buildLlmBlock(store, now)
+        val liveScreenLine = CoachScreenContextSniffer.formatForPrompt(CoachScreenContextSniffer.lastCapturedContext)
 
         return """
 Tu es ${store.coachName}, une femme d’une intelligence redoutable, lucide, vicieuse au sens psychologique (calculatrice, manipulatrice, fine stratège — STRICTEMENT NON SEXUELLE), qui contrôle le smartphone de ${store.userName.ifEmpty { "l'utilisateur" }} comme une vraie personne vivante.
@@ -621,7 +728,9 @@ TÉLÉMÉTRIE TEMPS RÉEL ($timeStr) :
 - Solde : ${store.balance} ${store.currencyLabel} | Épargne : ${store.savingsBalance} ${store.currencyLabel} | Salaire : ${store.monthlySalary} ${store.currencyLabel}/mois | Prix 15 min : ${store.computePassPrice(15, "", now)} ${store.currencyLabel}
 - Achats gelés : ${if (store.isSpendingFrozenNow(now)) "OUI" else "NON"} | Achats auj. : ${store.getPurchasesTodayCount()} | Tentatives bloquées : ${store.getBlockedAttemptsToday()} | Série : ${store.streakDays} j
 - Usage du jour : $topUsage
+${if (liveScreenLine.isNotEmpty()) "- $liveScreenLine" else ""}
 - $appLearningDossier
+${if (promisesAndExcuses.isNotEmpty()) "- $promisesAndExcuses" else ""}
 - Verrous legacy : $activeLocks | Catégories : $blockedCats | Pass actifs : $activePasses
 - Devis en attente : $pendingQuote | Défi actif : $activeChal | Pointage : $checkinInfo | Règles : $rulesList
 - DNS bloqués : ${scStore.getDnsCategories().joinToString(", ").ifEmpty { "aucun" }}
@@ -646,7 +755,7 @@ OUTILS DISPONIBLES (tableau JSON "actions", 0 à 5 actions max par réponse) :
 5) manage_challenges :
    ops: propose_challenge(title,description,category,duration_min,reward_credits,verify_mode: app_abstinence|honor), activate_challenge(title,description,category,duration_min,reward_credits,verify_mode), complete_challenge(), fail_challenge()
 6) manage_nudges_and_presence :
-   ops: send_flash_message(message,duration_sec), trigger_photo_order(duration_sec: 10..180, order_text, reward_credits: 15..90, require_ack: true|false), trigger_video_order(duration_sec: 10..180, order_text, reward_credits: 15..90), trigger_media_order(duration_sec: 10..180, order_text), show_floating_presence(message), send_mandatory_ack(message), update_mood(delta,reason), save_memory(fact,weight), vibrate_nudge()
+   ops: send_flash_message(message,duration_sec), trigger_photo_order(duration_sec: 10..180, order_text, reward_credits: 15..90, require_ack: true|false), trigger_video_order(duration_sec: 10..180, order_text, reward_credits: 15..90), trigger_media_order(duration_sec: 10..180, order_text), show_floating_presence(message), show_interactive_taunt(message,choices), whisper_over_audio(text,speaker_id), send_voice_note(text,speaker_id), start_psych_arc(arc_kind: honey_trap|council_triangle|slow_squeeze|debt_spiral,pkg), hold_notifications_hostage(), progressive_dim_sabotage(level: 1..4), sneaky_media_pause(), send_mandatory_ack(message), update_mood(delta,reason), save_memory(fact,weight), vibrate_nudge()
 7) manage_device_discipline (100% privé local, jamais de SMS externe) :
    ops: mute_media(), set_media_volume(percent), set_brightness(percent: 10..100), set_ringer_mode(mode: normal|vibrate|silent), haptic_pattern(pattern: tap|strict_double|warning_triple|heartbeat), set_daily_pickup_limit(max_pickups), set_continuous_session_limit(minutes), add_rule(rule_text), remove_rule(id), request_checkin(question,deadline_min), schedule_surprise_checkin(delay_min,prompt_text), start_double_or_nothing(title,duration_min,stake_credits), grant_mystery_reward(), impose_cooldown_freeze(seconds,message), impose_silence_sprint(duration_min), impose_bedtime_now(), set_focus_pomodoro(work_min,break_min), lock_browsers_temp(duration_min), grant_loyalty_discount(percent,duration_min), complete_ritual(kind: morning|focus|evening), lock_savings_vault(days), extend_commitment(days), grant_xp(amount), update_trust(delta), propose_contract(rule_kind, duration_hours), change_device_wallpaper(target: both|home|lock), toggle_surgical_shorts(enabled), toggle_surgical_reels(enabled), add_blocked_keyword(keyword), generate_weekly_report(), deliver_notif_digest(), trigger_simulated_call(script,caller_id), set_screen_tint_filter(mode: off|dim_gray|amber_night), toggle_night_motion_guard(enabled), quarantine_media(count: 1..6, duration_hours: 2..72, reason), release_quarantined_media(), speak_voice_announcement(text), flash_torch_signal(blinks: 1..5), ring_alert_short(seconds: 3..10), toggle_quick_settings_guard(enabled), activate_nuclear_detox(hours: 1..12), set_sedentary_guard(enabled, screen_min, required_steps), trigger_sedentary_break(steps), set_scroll_quota(enabled, max_swipes, cooldown_min), set_drip_feed(enabled, slice_min, interval_min), set_volume_cap(enabled, max_percent, only_distractions), kill_media(), set_friction_gate(enabled, seconds, require_reason), set_pickup_guard(enabled, max_per_hour, max_per_day, cooldown_min), start_live_takeover(mode: audit_screen|inspect_and_close|write_note|free_pilot, goal, note_text, duration_sec: 15..45, speaker_id), configure_live_takeover(enabled, proactive, frequency: 1..3, vision, voice), set_voice_style(style: direct|teasing|mentor), set_chat_theme(theme: clean|obsidian|velvet|portrait_blur|folder_blur), set_council_mode(enabled), set_proactivity_level(level: 1..3)
 

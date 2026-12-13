@@ -404,17 +404,18 @@ object CoachLiveTakeoverAgent {
                     }
 
                     "lock_current_app" -> {
-                        if (store.isDistractionPackage(snap.packageName)) {
-                            val durMin = 45
+                        if (store.isDistractionPackage(snap.packageName) || snap.packageName != context.packageName) {
+                            val durMin = 35
+                            val reason = "Prise en main Live terminée : j’ai vu ce que tu faisais sur ${snap.appName}. Désactivée $durMin min."
                             prefs.setAppLockRule(snap.packageName, snap.appName, System.currentTimeMillis() + durMin * 60_000L)
-                            CameraForegroundService.syncAccessChannels(context)
+                            CoachAppLearningEngine.disableAppTemporarily(context, store, snap.packageName, durMin, reason, speaker.name)
                             lockedAppLabel = "${snap.appName} (${durMin}m)"
                         }
                         CoachLiveTakeoverOverlay.moveCursorTo(sw * 0.50f, sh * 0.92f, 340L)
                         sleepSafe(360L)
                         CoachLiveTakeoverOverlay.playTapRipple(sw * 0.50f, sh * 0.92f)
                         SentinelAccessibilityService.performSafeGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                        historySteps.add("Verrouillage et fermeture de ${snap.appName}")
+                        historySteps.add("Désactivation 0 ms et fermeture de ${snap.appName}")
                         sleepSafe(800L)
                     }
 

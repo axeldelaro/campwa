@@ -1,6 +1,7 @@
 package com.sentinelcam.app.coach
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -15,6 +16,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -22,6 +24,9 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
@@ -48,6 +53,7 @@ object CoachSimulatedCallOverlay {
     private var ringPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var tts: TextToSpeech? = null
+    private var speechRecognizer: SpeechRecognizer? = null
     private var avatarBmp: Bitmap? = null
     private var autoMissRunnable: Runnable? = null
     private var callTimerRunnable: Runnable? = null
@@ -90,7 +96,7 @@ object CoachSimulatedCallOverlay {
                 val cleanName = callerName.trim().ifEmpty { store.coachName }
                 val cleanRole = callerRole.trim().ifEmpty { "Appel entrant" }
                 val cleanScript = script.trim().ifEmpty {
-                    "Allô ? C’est $cleanName ! J’avais envie que tu décroches pour moi. Viens me parler dans le chat !"
+                    "Allô ? C’est $cleanName. Explique-moi exactement ce que tu fais sur ton téléphone au lieu de tenir parole."
                 }
 
                 var answered = false
@@ -222,7 +228,7 @@ object CoachSimulatedCallOverlay {
                             if (!isShowing || !answered) return
                             callSec++
                             statusTv.text = "En ligne · %02d:%02d".format(callSec / 60, callSec % 60)
-                            if (callSec >= 40) {
+                            if (callSec >= 90) {
                                 endWithOutcome("completed", "Appel terminé (${callSec}s)")
                             } else {
                                 mainHandler.postDelayed(this, 1_000L)
@@ -232,36 +238,118 @@ object CoachSimulatedCallOverlay {
                     callTimerRunnable = tick
                     mainHandler.postDelayed(tick, 1_000L)
 
-                    tts = TextToSpeech(appCtx) { st ->
-                        if (st == TextToSpeech.SUCCESS) {
-                            try {
-                                tts?.language = Locale.FRANCE
-                                tts?.setPitch(1.06f)
-                                tts?.setSpeechRate(0.97f)
-                                tts?.speak(cleanScript, TextToSpeech.QUEUE_FLUSH, null, "coach_call_overlay_tts")
-                            } catch (_: Throwable) {}
-                        }
-                    }
+                    CoachVoiceEngine.speakWithPersona(appCtx, cleanScript, callerId, cleanName, duckMedia = true)
                 }
 
                 incomingRow.addView(declineBtn, LinearLayout.LayoutParams(0, dp(56), 1f).apply { rightMargin = dp(10) })
                 incomingRow.addView(answerBtn, LinearLayout.LayoutParams(0, dp(56), 1f).apply { leftMargin = dp(10) })
                 root.addView(incomingRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-                val okBtn = makePill("✓ Compris, j’arrive dans le chat", "#10B981") {
-                    endWithOutcome("answered_ack", "J’arrive dans le chat !")
+                // V51 TWO-WAY LIVE CALL DIALOG: Speak out loud OR tap an instant verbal excuse -> live AI voice rebuttal!
+                val handleLiveReply: (String) -> Unit = { spokenText ->
+                    val cleanSpoken = spokenText.trim()
+                    if (cleanSpoken.isNotEmpty() && isShowing) {
+                        statusTv.text = "$cleanName t’écoute…"
+                        scriptTv.text = "Toi : « $cleanSpoken »\n\n$cleanName réfléchit…"
+                        Thread {
+                            try {
+                                val res = CoachEventEngine.handleUserMessage(appCtx, cleanSpoken, notifyReply = false)
+                                val reply = res.replyBody.replace(Regex("^[A-Za-zÀ-ÿ]+\\s*:\\s*"), "").trim()
+                                    .ifEmpty { "Bien essayé. On règle ça dans le chat." }
+                                mainHandler.post {
+                                    if (!isShowing) return@post
+                                    statusTv.text = "$cleanName te répond en direct"
+                                    scriptTv.text = "« $reply »"
+                                    CoachVoiceEngine.speakWithPersona(appCtx, reply, callerId, cleanName, duckMedia = true)
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }.start()
+                    }
+                }
+
+                val micBtn = makePill("🎙 Répondre à voix haute", "#2563EB") {
+                    if (!isShowing) return@makePill
+                    CoachVoiceEngine.stop()
                     try {
-                        val openChat = android.content.Intent(appCtx, com.sentinelcam.app.MainActivity::class.java).apply {
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        speechRecognizer?.destroy()
+                        val sr = SpeechRecognizer.createSpeechRecognizer(appCtx)
+                        speechRecognizer = sr
+                        statusTv.text = "🎙 Parle maintenant…"
+                        sr.setRecognitionListener(object : RecognitionListener {
+                            override fun onReadyForSpeech(params: Bundle?) {}
+                            override fun onBeginningOfSpeech() {}
+                            override fun onRmsChanged(rmsdB: Float) {}
+                            override fun onBufferReceived(buffer: ByteArray?) {}
+                            override fun onEndOfSpeech() {
+                                statusTv.text = "Analyse de ta voix…"
+                            }
+                            override fun onError(error: Int) {
+                                statusTv.text = "Micro indispo — utilise un bouton ci-dessous"
+                            }
+                            override fun onResults(results: Bundle?) {
+                                val said = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                                if (said.isNotBlank()) handleLiveReply(said)
+                                else statusTv.text = "Je n’ai rien entendu — réessaie"
+                            }
+                            override fun onPartialResults(partialResults: Bundle?) {}
+                            override fun onEvent(eventType: Int, params: Bundle?) {}
+                        })
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
+                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                        }
+                        sr.startListening(intent)
+                    } catch (_: Throwable) {
+                        statusTv.text = "Reconnaissance vocale indispo — choisis une réponse"
+                    }
+                }
+
+                val quickChipsRow = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                }
+                val quickReplies = listOf("Je ferme tout", "Laisse 5 min, je paie", "Tu bluffs")
+                for ((idx, qr) in quickReplies.withIndex()) {
+                    val chip = TextView(uiCtx).apply {
+                        text = qr
+                        setTextColor(Color.WHITE)
+                        textSize = 11.5f
+                        setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(8), dp(10), dp(8), dp(10))
+                        background = GradientDrawable().apply {
+                            setColor(Color.parseColor("#1E293B"))
+                            cornerRadius = dp(14).toFloat()
+                            setStroke(dp(1), Color.parseColor("#334155"))
+                        }
+                        setOnClickListener { handleLiveReply(qr) }
+                    }
+                    quickChipsRow.addView(
+                        chip,
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) leftMargin = dp(6)
+                        }
+                    )
+                }
+
+                val okBtn = makePill("💬 Basculer dans le chat", "#10B981") {
+                    endWithOutcome("answered_ack", "Basculé dans le chat.")
+                    try {
+                        val openChat = Intent(appCtx, com.sentinelcam.app.MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         }
                         appCtx.startActivity(openChat)
                     } catch (_: Throwable) {}
                 }
-                val hangBtn = makePill("Terminer l’appel", "#E11D48") {
+                val hangBtn = makePill("Raccrocher", "#E11D48") {
                     endWithOutcome("completed", "Appel terminé.")
                 }
-                activeRow.addView(okBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply { bottomMargin = dp(12) })
-                activeRow.addView(hangBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)))
+                activeRow.addView(micBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
+                activeRow.addView(quickChipsRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+                activeRow.addView(okBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply { bottomMargin = dp(8) })
+                activeRow.addView(hangBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)))
                 root.addView(activeRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
                 val winType = when {
@@ -360,6 +448,9 @@ object CoachSimulatedCallOverlay {
         autoMissRunnable = null
         callTimerRunnable = null
         stopRingingLocked()
+        CoachVoiceEngine.stop()
+        try { speechRecognizer?.destroy() } catch (_: Throwable) {}
+        speechRecognizer = null
         try { tts?.stop() } catch (_: Throwable) {}
         try { tts?.shutdown() } catch (_: Throwable) {}
         tts = null

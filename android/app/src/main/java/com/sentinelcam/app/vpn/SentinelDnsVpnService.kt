@@ -452,6 +452,22 @@ class SentinelDnsVpnService : VpnService() {
             if (coach?.coachEnabled == true && coach.hasActivePassFor(r.packageName, now)) continue
             blockedPkgs.add(r.packageName)
         }
+        // V51 Absolute App <-> Web Mirror Coupling for AI Temporary Disables, Quarantine, Opens & Session Caps!
+        if (coach?.coachEnabled == true) {
+            try {
+                for (ap in coach.db.queryAppProfiles(45)) {
+                    if (coach.hasActivePassFor(ap.packageName, now)) continue
+                    val isBlockedByProfile = ap.disabledUntilMs > now ||
+                        ap.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_QUARANTINE ||
+                        ap.sessionCooldownUntilMs > now ||
+                        (ap.maxDailyOpens > 0 && ap.opensToday > ap.maxDailyOpens) ||
+                        coach.getScrollCooldownUntilMs(ap.packageName, now) > now
+                    if (isBlockedByProfile) {
+                        blockedPkgs.add(ap.packageName)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
 
         // If Nuclear Detox, Bedtime, Curfew, Pause, or Focus Schedule/Geofence is active -> block all social/streaming web too!
         val activeSch = scStore.getActiveScheduleNow(now)
@@ -467,6 +483,7 @@ class SentinelDnsVpnService : VpnService() {
         val out = HashSet<String>()
         for (pkg in blockedPkgs) {
             DnsBlocklistCatalog.PACKAGE_TO_DOMAINS[pkg]?.let { out.addAll(it) }
+            com.sentinelcam.app.coach.CoachScreenContextSniffer.getDomainsForAppPackage(pkg).forEach { out.add(it) }
         }
         if (strictSocialWebCut) {
             DnsBlocklistCatalog.CATEGORY_DOMAINS["social"]?.let { out.addAll(it) }

@@ -122,23 +122,19 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v50.0.${{ github.run_number }}
-          name: "AdminHub v50.0.${{ github.run_number }} (Refonte IA Humaine & Manipulatrice · Apprentissage Applis · Directeur Temps Réel Anti-Spam · Contrôles 0 ms)"
+          tag_name: v51.0.${{ github.run_number }}
+          name: "AdminHub v51.0.${{ github.run_number }} (Refonte Ultime · 62 Améliorations Drastiques · Contexte d’Écran 0 ms · Voix 2 Sens · Promesses & Arcs IA · Couplage Web)"
           body: |
-            ### AdminHub v50.0 (`v50.0.${{ github.run_number }}`)
+            ### AdminHub v51.0 (`v51.0.${{ github.run_number }}`) — Refonte Ultime (62 Améliorations)
 
             Téléchargez et installez **`SentinelCam.apk`** (~22,5 Mo · Android 8.0 à Android 15+).
 
-            - **Refonte complète — Fini le spam de gel d’écran, place à un vrai Directeur IA temps réel (`CoachAutonomousDirector`)** :
-              - Supprime la boucle rigide qui gelait l’écran toutes les 35s : le Directeur IA observe en direct toutes les 3s, **invoque le vrai LLM (Gemini 2.5 Flash / Groq) et exécute réellement ses `actions[]`**, tout en imposant une **rotation anti-répétition sur 12 armes distinctes** (le gel d’écran devient une arme chirurgicale rare, minimum 4 min de cooldown).
-            - **Moteur d’Apprentissage Continu des Applis & Pièges Psychologiques (`CoachAppLearningEngine`)** :
-              - Profile chaque appli en SQLite (`coach_app_profiles`) : ouvertures/jour, durée, record de session, intensité de scroll, heure de faiblesse, **chaînes de fuite** (ex. *TikTok → Instagram*), score d’addiction (0–100) et **7 paliers dynamiques** (`Observation`, `Surveillance`, `Sas de friction`, `Compte-gouttes`, `Quota serré`, `Désactivée temp.`, `Quarantaine`).
-              - **Pièges réels armés à 0 ms (`coach_active_traps`)** : faux déblocage appât (`bait_unlock`), défi d’abstinence (`forbidden_dare`) et embuscade de fuite (`escape_ambush`) qui cueillent l’utilisateur à la seconde où il craque.
-            - **Personnalité humaine, vicieuse et manipulatrice (strictement non sexuelle)** :
-              - Chaud & froid (*Push-Pull*), dilemmes perdant-perdant, sabotage discret (écran grisé + son coupé), et **Conseil Good Cop / Bad Cop / Stratège** (`Claire`, `Léa`, `Nadia`).
-            - **100 % des restrictions unifiées & fiabilisées à 0 ms (`CoachAppBlockOverlay`)** :
-              - Nouvel overlay natif `WindowManager` impossible à ignorer par Android 14/15 / Xiaomi BAL pour la **désactivation temporaire d’applis**, quotas d’ouvertures/jour, limites de session, compte-gouttes, quota de scroll, pickups, sédentarité et quarantaine — avec le motif sarcastique personnalisé de l’IA, le chrono en direct et le bouton `Négocier`.
-              - Zéro réglage hors Code PIN d’urgence (Paramètres Android, Play Store, Appels d’urgence et Liste Rouge préservés).
+            - **Lecture 0 ms du contexte d’écran en RAM (`CoachScreenContextSniffer`)** : lit le titre exact YouTube, la légende TikTok/Insta, l’URL/recherche Chrome ou les achats impulsifs (strictement bloqué sur Banques/SMS/WhatsApp/Mots de passe) et respecte le vrai travail productif.
+            - **Détecteur de Promesses, Mensonges & Excuses Répétitives (`CoachPromiseEngine` · SQLite v8)** : enregistre tes promesses mot pour mot avec l’heure, te cueille à 0 ms dès que tu craques, récompense si tu tiens parole, et fiche le compteur exact de tes excuses (*« c’est urgent » ×4*).
+            - **Machine à Scénarios Psychologiques Multi-Étapes (`CoachPsychArcEngine`)** : déploie de vrais arcs sur 15–45 min (*La Fausse Liberté*, *Le Triangle du Conseil Good Cop / Bad Cop*, *L’Étau Progressif*, *La Spirale de Dette*).
+            - **Voix 2 Sens, 3 Signatures Vocales & Notes Vocales (`CoachVoiceEngine` + `CoachSimulatedCallOverlay`)** : appels vocaux interactifs avec reconnaissance vocale (`SpeechRecognizer`), voix distincte pour Claire / Léa / Nadia, chuchotements audio par-dessus tes vidéos sans popup, et **messages vocaux jouables** + **messages retirés** dans le chat.
+            - **Micro-sabotage discret & Confrontations flottantes interactives** : assombrissement progressif 4 niveaux (`CoachScreenTintOverlay`), micro-pauses média sournoises, prise d’otage des notifications avec rançon dans le chat, et bulles flottantes avec boutons de réponse directe par-dessus n’importe quelle appli.
+            - **Couplage Absolu Appli ↔ Web/DNS + Cascade 4 LLMs Rapides** : toute appli désactivée coupe instantanément sa version Web (DNS VPN + inspecteur URL Chrome), et le Directeur IA utilise un prompt tactique 4× plus rapide sur 4 modèles gratuits (`Groq 8B Instant`, `Gemini 2.5 Flash-Lite`, `Gemini 2.5 Flash`, `Groq 70B`) avec rotation anti-spam sur 15 armes distinctes.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

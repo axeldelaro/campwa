@@ -19,6 +19,8 @@ export interface CoachMessageItem {
   speakerId?: string | null;
   speakerName?: string | null;
   choices?: string[];
+  voiceNoteText?: string | null;
+  isRetracted?: boolean;
 }
 
 export interface CoachCouncilMemberItem {
@@ -211,6 +213,20 @@ export interface CoachAppProfileItem {
   topEscapeAppName: string;
 }
 
+export interface CoachPromiseItem {
+  id: string;
+  verbatimQuote: string;
+  clockLabel: string;
+  targetName: string;
+  deadlineAt: number;
+  status: 'active' | 'broken' | 'kept' | string;
+}
+
+export interface CoachExcuseStatItem {
+  labelFr: string;
+  count: number;
+}
+
 export interface CoachScheduledPingItem {
   id: string;
   triggerAt: number;
@@ -301,6 +317,10 @@ export interface CoachState {
   lastDirectorMove?: string;
   armedTrapsCount?: number;
   appProfiles?: CoachAppProfileItem[];
+  promises?: CoachPromiseItem[];
+  excuseStats?: CoachExcuseStatItem[];
+  activeArcLabel?: string;
+  liveScreenContext?: string;
   apiCallsToday: number;
 
   pendingNegotiatePkg: string;

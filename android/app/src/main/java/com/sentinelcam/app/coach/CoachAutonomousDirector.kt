@@ -10,33 +10,37 @@ import java.util.Calendar
 import kotlin.random.Random
 
 /**
- * V50 Real-Time Autonomous Manipulative AI Director (Replaces the v48/v49 hardcoded freeze-spam loop!):
- * - Continuously feeds `CoachAppLearningEngine` (0-ms entry + 3-second heartbeat: opens, duration, escape chains, traps).
- * - Runs at the fastest natural rhythm (~25–42s between distinct moves, 0 ms on sprung traps & escape chains)
- *   while ENFORCING strict anti-spam weapon rotation: NEVER repeats the same tactic twice in a row,
- *   and restricts full-screen freeze to rare surgical climaxes (>= 4 min cooldown!).
- * - Invokes the REAL LLM (Gemini 2.5 Flash / Groq) on key behavioral moments AND actually EXECUTES
- *   its `actions[]` (temp app disable, bait traps, daily opens/session caps, friction prompts, calls,
- *   media drops, sabotage, Live Takeover, fines, Good-Cop/Bad-Cop dilemmas)!
+ * V51 Ultimate Real-Time Autonomous Manipulative AI Director:
+ * - 0-ms Foreground Entry catches: (0) Active Psychological Traps, (1) Broken Verifiable Promises
+ *   (quoting exact verbatim text + clock time!), (2) Escape Chains (App A cut -> App B fled to!).
+ * - 0-ms RAM-Only Screen Context Sniffer (`CoachScreenContextSniffer`): sees exact YouTube video title,
+ *   TikTok caption, Chrome URL/search, shopping product — skips `productive_work` and cites real titles!
+ * - Multi-Stage Psychological Arcs (`CoachPsychArcEngine`): Honey Trap, Council Triangle, Slow Squeeze, Debt Spiral.
+ * - Fastest natural rhythm (`22s` tactical cadence, `38s` Fast Tactical 4-Model LLM ~0.5–1.0s) with
+ *   STRICT anti-repeat rotation across 15 distinct real weapons (surgical freeze strictly >= 4 min cooldown!).
  */
 object CoachAutonomousDirector {
 
-    private const val MIN_MOVE_INTERVAL_MS = 26_000L
-    private const val MIN_LLM_PROACTIVE_INTERVAL_MS = 55_000L
+    private const val MIN_MOVE_INTERVAL_MS = 22_000L
+    private const val MIN_LLM_PROACTIVE_INTERVAL_MS = 38_000L
     private const val MIN_FREEZE_COOLDOWN_MS = 4L * 60_000L
 
-    private val WEAPON_TEMP_DISABLE = "temp_disable_app"
-    private val WEAPON_BAIT_TRAP = "arm_bait_trap"
-    private val WEAPON_QUOTA_FRICTION = "tighten_quota_friction"
-    private val WEAPON_STEALTH_SABOTAGE = "stealth_sabotage"
-    private val WEAPON_FLOATING_TAUNT = "floating_mindgame"
-    private val WEAPON_COUNCIL_GOOD_BAD = "council_goodcop_badcop"
-    private val WEAPON_MEDIA_DROP = "media_drop"
-    private val WEAPON_SIM_CALL = "simulated_call"
-    private val WEAPON_LIVE_TAKEOVER = "live_takeover"
-    private val WEAPON_FINE_SURGE = "fine_or_price_surge"
-    private val WEAPON_DILEMMA = "dilemma_ultimatum"
-    private val WEAPON_SURGICAL_FREEZE = "surgical_freeze"
+    private const val WEAPON_TEMP_DISABLE = "temp_disable_app"
+    private const val WEAPON_BAIT_TRAP = "arm_bait_trap"
+    private const val WEAPON_QUOTA_FRICTION = "tighten_quota_friction"
+    private const val WEAPON_STEALTH_SABOTAGE = "stealth_sabotage"
+    private const val WEAPON_WHISPER_AUDIO = "whisper_over_audio"
+    private const val WEAPON_INTERACTIVE_TAUNT = "interactive_floating_taunt"
+    private const val WEAPON_VOICE_NOTE = "voice_note_drop"
+    private const val WEAPON_PSYCH_ARC = "psych_arc_launch"
+    private const val WEAPON_SNEAKY_PAUSE = "sneaky_media_pause"
+    private const val WEAPON_COUNCIL_GOOD_BAD = "council_goodcop_badcop"
+    private const val WEAPON_MEDIA_DROP = "media_drop"
+    private const val WEAPON_SIM_CALL = "simulated_call"
+    private const val WEAPON_LIVE_TAKEOVER = "live_takeover"
+    private const val WEAPON_FINE_SURGE = "fine_or_price_surge"
+    private const val WEAPON_DILEMMA = "dilemma_ultimatum"
+    private const val WEAPON_SURGICAL_FREEZE = "surgical_freeze"
 
     @Volatile
     private var lastTrackedPkg: String? = null
@@ -47,17 +51,8 @@ object CoachAutonomousDirector {
     fun onForegroundAppEntered(context: Context, pkg: String, nowMs: Long = System.currentTimeMillis()) {
         val store = CoachStore(context)
         if (!store.coachEnabled) return
-        if (pkg == context.packageName) {
-            // Returning to chat clears temporary stealth grayscale sabotage (unless curfew amber tint applies)
-            if (store.screenTintMode == "dim_gray") {
-                store.screenTintMode = "off"
-                CoachScreenTintOverlay.syncMode(context, "off")
-            }
-            lastTrackedPkg = pkg
-            lastHeartbeatAtMs = nowMs
-            return
-        }
-        if (ScreenTimeHelper.isProtectedSystemPackage(context, pkg) ||
+        if (pkg == context.packageName ||
+            ScreenTimeHelper.isProtectedSystemPackage(context, pkg) ||
             ScreenTimeHelper.isSettingsOrStorePackage(pkg) ||
             CoachLiveTakeoverRedList.isRedListedPackage(pkg)
         ) {
@@ -74,16 +69,23 @@ object CoachAutonomousDirector {
         lastTrackedPkg = pkg
         lastHeartbeatAtMs = nowMs
 
-        // PRIORITY #0: Active psychological trap sprung at 0 ms!
+        // PRIORITY #0A: Active psychological trap sprung at 0 ms!
         if (entry.sprungTrap != null) {
             handleSprungTrap(context, store, entry.profile, entry.sprungTrap, nowMs)
+            return
+        }
+
+        // PRIORITY #0B: Verifiable Promise Breach caught at 0 ms!
+        val promiseBreach = CoachPromiseEngine.checkBreachOnAppEntered(store, pkg, entry.profile.appName, nowMs)
+        if (promiseBreach != null) {
+            handlePromiseBreachCaught(context, store, entry.profile, promiseBreach, nowMs)
             return
         }
 
         // PRIORITY #1: Escape-chain caught red-handed (left/cut App A -> fled straight to App B!)
         if (entry.escapeFromPkg != null && entry.escapeFromName != null &&
             !CoachEventEngine.isAnyModalOverlayShowing() &&
-            (nowMs - store.lastDirectorAtMs) >= 18_000L
+            (nowMs - store.lastDirectorAtMs) >= 16_000L
         ) {
             handleEscapeChainCaught(context, store, entry.profile, entry.escapeFromName, nowMs)
         }
@@ -96,7 +98,6 @@ object CoachAutonomousDirector {
         val now = System.currentTimeMillis()
         CoachEventEngine.lastLiveWatchdogTickMs = now
 
-        // Check if any armed traps expired cleanly (user resisted!)
         checkSurvivedTraps(context, store, now)
 
         val snap = CoachTelemetryAnalyzer.captureFastWatchdogSnapshot(context, store, now)
@@ -112,14 +113,15 @@ object CoachAutonomousDirector {
             lastHeartbeatAtMs = now
             return
         }
-
-        val isRedListed = CoachLiveTakeoverRedList.isRedListedPackage(fgPkg)
-        if (isRedListed) {
+        if (CoachLiveTakeoverRedList.isRedListedPackage(fgPkg)) {
             lastHeartbeatAtMs = now
             return
         }
 
-        // Continuous App Learning heartbeat (accrues real time, updates addiction score & tier!)
+        // 0-ms RAM-only live screen content context (video title, Chrome URL/search, shopping item!)
+        val screenCtx = CoachScreenContextSniffer.captureNow(context, now)
+
+        // Continuous App Learning heartbeat
         val deltaSec = if (lastTrackedPkg == fgPkg && lastHeartbeatAtMs > 0L) {
             ((now - lastHeartbeatAtMs) / 1_000L).toInt().coerceIn(1, 10)
         } else 3
@@ -134,93 +136,125 @@ object CoachAutonomousDirector {
             nowMs = now
         )
 
-        // Subtle continuous environmental pressure (NOT spammy blocking!):
-        // 1. Volume cap on learned high-addiction or distraction apps
-        if (store.volumeCapEnabled && (snap.isDistraction || profile.addictionScore >= 55)) {
+        // Respect genuine productive work (coding, docs, notes, Wikipedia, study)!
+        val isProductiveNow = screenCtx?.topic == "productive_work" && !snap.isDistraction
+
+        // Save recurring distracting content headlines into long-term memory occasionally
+        if (screenCtx != null && screenCtx.headline.length >= 12 && !isProductiveNow &&
+            snap.sessionSeconds in 30..36 && store.canRunScenario("mem_screen_${fgPkg}", 25 * 60_000L, now)
+        ) {
+            store.markScenarioRan("mem_screen_${fgPkg}", now)
+            store.db.upsertLongMemory(
+                category = "trigger",
+                fact = "Consultait « ${screenCtx.headline.take(80)} » sur ${profile.appName}.",
+                importance = 2
+            )
+        }
+
+        // Continuous stealth environmental pressure (NO spam blocking!)
+        if (!isProductiveNow && store.volumeCapEnabled && (snap.isDistraction || profile.addictionScore >= 52)) {
             CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store, fgPkg)
         }
-        // 2. Progressive stealth anti-dopamine grayscale tint after 75s on an addictive/surveillance app
-        if (store.screenTintAutoEnabled &&
-            (snap.isDistraction || profile.controlTier == CoachAppLearningEngine.TIER_SURVEILLANCE || profile.addictionScore >= 50) &&
-            snap.sessionSeconds >= 75 &&
-            store.screenTintMode == "off"
+        // V51 Progressive Stealth Dimming & Desaturation Ramp (level 1 -> 2 -> 3 -> 4 as binge drags on!)
+        if (!isProductiveNow && store.screenTintAutoEnabled &&
+            (snap.isDistraction || profile.controlTier == CoachAppLearningEngine.TIER_SURVEILLANCE || profile.addictionScore >= 48)
         ) {
-            store.screenTintMode = "dim_gray"
-            CoachScreenTintOverlay.syncMode(context, "dim_gray")
+            val dimLevel = when {
+                snap.sessionSeconds >= 165 -> 4
+                snap.sessionSeconds >= 115 -> 3
+                snap.sessionSeconds >= 70 -> 2
+                snap.sessionSeconds >= 40 -> 1
+                else -> 0
+            }
+            if (dimLevel > 0) {
+                store.screenTintMode = "dim_gray"
+                CoachScreenTintOverlay.syncLevel(context, "dim_gray", dimLevel)
+            }
         }
 
-        // Never stack overlays on top of an already visible modal shield/call/video/freeze/takeover!
         if (CoachEventEngine.isAnyModalOverlayShowing()) return
+        if (isProductiveNow) return
 
-        // Enforce fast-yet-human director cadence (~26s minimum between distinct moves)
+        // Advance active Multi-Stage Psychological Arc if due!
+        if (CoachPsychArcEngine.advanceActiveArcIfDue(context, store, fgPkg, screenCtx, now)) {
+            store.lastDirectorAtMs = now
+            CoachEventEngine.notifyCoachStateChanged()
+            return
+        }
+
+        // Fast human cadence (~22s between distinct moves)
         if ((now - store.lastDirectorAtMs) < MIN_MOVE_INTERVAL_MS) return
 
-        // Detect meaningful behavioral trigger worth reacting to!
-        val trigger = detectBehavioralTrigger(snap, profile, now) ?: return
+        val trigger = detectBehavioralTrigger(snap, profile, screenCtx, now) ?: return
 
-        // Decide whether to consult the REAL LLM brain right now or execute a fast varied strategic move
+        // Fast Tactical 4-Model LLM (~0.5–1.0s, 70 % cheaper on free quotas!)
         val hasApiKey = store.preferredProvider != "offline" &&
             (store.geminiApiKey.isNotEmpty() || store.groqApiKey.isNotEmpty())
         val llmReady = hasApiKey && (now - store.lastDirectorLlmAtMs) >= MIN_LLM_PROACTIVE_INTERVAL_MS
 
         if (llmReady) {
-            val handledByLlm = runRealLlmDirectorTurn(context, store, snap, profile, trigger, now)
-            if (handledByLlm) return
+            if (runFastLlmDirectorTurn(context, store, profile, screenCtx, trigger, now)) return
         }
 
-        // Fast, varied, zero-repeat strategic engine between LLM beats (or when offline/quota-limited)
-        runVariedStrategicMove(context, store, snap, profile, trigger, now)
+        runVariedStrategicMove(context, store, snap, profile, screenCtx, trigger, now)
     }
 
     private data class DirectorTrigger(
         val code: String,
         val summaryFr: String,
-        val severity: Int // 1..3
+        val severity: Int
     )
 
     private fun detectBehavioralTrigger(
         snap: LiveWatchdogSnapshot,
         profile: CoachAppProfile,
+        screenCtx: LiveScreenContext?,
         nowMs: Long
     ): DirectorTrigger? {
         val hour = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY)
         val app = profile.appName.ifEmpty { snap.fgName }
+        val seenTxt = screenCtx?.headline?.takeIf { it.length >= 8 }?.let { " — contenu visible : « $it »" } ?: ""
         return when {
-            snap.recentAppSwitches90s >= 3 && snap.awayFromCoachSeconds >= 18 -> DirectorTrigger(
+            screenCtx?.topic == "shopping_impulse" && snap.sessionSeconds >= 15 -> DirectorTrigger(
+                code = "shopping_impulse",
+                summaryFr = "Achat impulsif repéré sur $app (${snap.sessionSeconds}s)$seenTxt.",
+                severity = 2
+            )
+            snap.recentAppSwitches90s >= 3 && snap.awayFromCoachSeconds >= 15 -> DirectorTrigger(
                 code = "app_hopping",
-                summaryFr = "L’utilisateur fait du zapping nerveux (${snap.recentAppSwitches90s} changements d’applis en 90s) et vient d’atterrir sur $app (addiction ${profile.addictionScore}/100, ${profile.opensToday} ouv. auj).",
+                summaryFr = "Zapping nerveux (${snap.recentAppSwitches90s} changements en 90s), vient d’atterrir sur $app$seenTxt (addiction ${profile.addictionScore}/100, ${profile.opensToday} ouv. auj).",
                 severity = 3
             )
-            (snap.isDistraction || profile.addictionScore >= 45) && snap.sessionSeconds >= 22 -> DirectorTrigger(
+            (snap.isDistraction || profile.addictionScore >= 42) && snap.sessionSeconds >= 18 -> DirectorTrigger(
                 code = "addictive_binge",
-                summaryFr = "L’utilisateur est scotché sur $app depuis ${snap.sessionSeconds}s (addiction ${profile.addictionScore}/100, ${profile.opensToday} ouvertures aujourd’hui, ${profile.todaySec / 60} min cumulées, palier=${profile.controlTier}).",
-                severity = if (snap.sessionSeconds >= 90 || profile.opensToday >= 4) 3 else 2
+                summaryFr = "Scotché sur $app depuis ${snap.sessionSeconds}s$seenTxt (addiction ${profile.addictionScore}/100, ${profile.opensToday} ouv. auj, ${profile.todaySec / 60}m, palier=${profile.controlTier}).",
+                severity = if (snap.sessionSeconds >= 80 || profile.opensToday >= 4) 3 else 2
             )
-            (hour >= 22 || hour < 6) && snap.awayFromCoachSeconds >= 25 -> DirectorTrigger(
+            (hour >= 22 || hour < 6) && snap.awayFromCoachSeconds >= 20 -> DirectorTrigger(
                 code = "night_drift",
-                summaryFr = "Il est ${hour}h et l’utilisateur traîne sur $app depuis ${snap.sessionSeconds}s (${snap.awayFromCoachSeconds}s loin du chat).",
+                summaryFr = "Il est ${hour}h et il traîne sur $app depuis ${snap.sessionSeconds}s$seenTxt.",
                 severity = 2
             )
-            profile.opensToday >= 3 && snap.sessionSeconds >= 12 -> DirectorTrigger(
+            profile.opensToday >= 3 && snap.sessionSeconds >= 10 -> DirectorTrigger(
                 code = "habit_repeat",
-                summaryFr = "Réflexe répétitif détecté : déjà ${profile.opensToday} ouvertures de $app aujourd’hui (pic habituel ${if (profile.peakHour >= 0) "${profile.peakHour}h" else "inconnu"}).",
+                summaryFr = "Réflexe compulsif : déjà ${profile.opensToday} ouvertures de $app aujourd’hui$seenTxt.",
                 severity = 2
             )
-            snap.isAnyNonEssentialApp && snap.awayFromCoachSeconds >= 38 -> DirectorTrigger(
+            snap.isAnyNonEssentialApp && snap.awayFromCoachSeconds >= 32 -> DirectorTrigger(
                 code = "wandering_away",
-                summaryFr = "L’utilisateur se promène librement sur $app depuis ${snap.sessionSeconds}s (${snap.awayFromCoachSeconds}s sans t’écrire).",
+                summaryFr = "Il se promène sur $app depuis ${snap.sessionSeconds}s$seenTxt (${snap.awayFromCoachSeconds}s loin du chat).",
                 severity = 1
             )
             else -> null
         }
     }
 
-    /** Calls the REAL Gemini/Groq LLM to react like a cunning human AND executes its chosen actions! */
-    private fun runRealLlmDirectorTurn(
+    /** Calls our ultra-fast ~600-token 4-model Tactical LLM and executes its chosen real actions! */
+    private fun runFastLlmDirectorTurn(
         context: Context,
         store: CoachStore,
-        snap: LiveWatchdogSnapshot,
         profile: CoachAppProfile,
+        screenCtx: LiveScreenContext?,
         trigger: DirectorTrigger,
         nowMs: Long
     ): Boolean {
@@ -232,37 +266,24 @@ object CoachAutonomousDirector {
             ?: ""
 
         val brief = buildString {
-            append("ÉVÉNEMENT TEMPS RÉEL SUR SON TÉLÉPHONE : ${trigger.summaryFr} ")
+            append("ÉVÉNEMENT LIVE : ${trigger.summaryFr} ")
             if (escapeHint.isNotEmpty()) append("$escapeHint ")
-            append("Dernières armes déjà utilisées (INTERDIT de répéter la même !) : ${recentWeapons.take(3).joinToString(", ").ifEmpty { "aucune" }}. ")
-            append("Choisis UNE stratégie psychologique fraîche, humaine et manipulatrice (chaud/froid, moquerie fine, piège, désactivation temporaire ciblée d’appli, quota d’ouvertures/session, sas personnalisé, sabotage volume/gris, appel vocal, drop photo/vidéo, Prise en main Live, dilemme perdant-perdant ou Conseil Good Cop/Bad Cop). ")
-            if (!freezeAllowed) {
-                append("INTERDIT d’utiliser freeze_screen_readonly sur ce tour : varie absolument avec une autre arme réelle (disable_app_temp, arm_psychological_trap, set_app_daily_opens, set_app_session_cap, set_friction_prompt, sabotage_app_experience, trigger_simulated_call, trigger_media_order, start_live_takeover, show_floating_presence, charge_fine…). ")
-            }
-            append("Exécute immédiatement 1 ou 2 actions concrètes dans \"actions\" + 1 message court et percutant (+ 2 ou 3 \"choices\" vicieux si pertinent).")
+            append("Armes déjà jouées (NE RÉPÈTE PAS) : ${recentWeapons.take(3).joinToString(", ").ifEmpty { "aucune" }}. ")
+            if (!freezeAllowed) append("INTERDIT : freeze_screen_readonly. ")
+            append("Choisis une réaction vicieuse, humaine et imprévisible (cite le titre exact de son écran s’il est connu !) + 1 ou 2 actions concrètes.")
         }
 
         store.lastDirectorLlmAtMs = nowMs
         store.lastDirectorAtMs = nowMs
 
         val decision = try {
-            CoachLlmClient.generateDecision(
-                context = context,
-                userText = "",
-                isProactiveTrigger = true,
-                proactiveEventDescription = brief
-            )
+            CoachLlmClient.generateFastTacticalDecision(context, brief, screenCtx)
         } catch (_: Throwable) {
-            return false
-        }
-        if (decision.engineSource == "offline") {
-            // Let our dedicated varied strategic engine handle offline turns cleanly
-            return false
-        }
+            null
+        } ?: return false
 
-        // Enforce anti-freeze-spam guardrail even if the LLM ignored the instruction!
         val sanitizedActions = JSONArray()
-        var chosenWeaponTag = "llm_mindgame"
+        var chosenWeaponTag = "llm_tactical"
         for (i in 0 until decision.actions.length()) {
             val act = decision.actions.optJSONObject(i) ?: continue
             val rawOp = act.optString("op", act.optString("action", "")).lowercase()
@@ -279,39 +300,34 @@ object CoachAutonomousDirector {
         val prefs = PortalPreferences(context)
         val executed = if (sanitizedActions.length() > 0) {
             CoachControlExecutor.executeActionList(context, sanitizedActions, store, prefs)
-        } else {
-            emptyList()
-        }
+        } else emptyList()
 
         if (decision.moodDelta != 0) store.adjustMood(decision.moodDelta, decision.moodReason)
         if (decision.trustDelta != 0) store.adjustTrust(decision.trustDelta)
-        if (!decision.memoryNote.isNullOrBlank()) {
-            store.db.insertMemory(decision.memoryNote, weight = 2)
-        }
+        if (!decision.memoryNote.isNullOrBlank()) store.db.insertMemory(decision.memoryNote, weight = 2)
 
         val badgesArr = JSONArray()
-        for (ex in executed) {
-            if (ex.badge.isNotEmpty()) badgesArr.put(ex.badge)
-        }
-        if (badgesArr.length() == 0) {
-            badgesArr.put("🧠 IA Live · ${profile.appName}")
-        }
+        for (ex in executed) if (ex.badge.isNotEmpty()) badgesArr.put(ex.badge)
+        if (badgesArr.length() == 0) badgesArr.put("🧠 IA Live · ${profile.appName}")
 
-        val choicesArr = JSONArray()
-        for (ch in decision.choices.take(3)) {
-            if (ch.isNotBlank()) choicesArr.put(ch.trim().take(48))
-        }
-
+        val choicesList = decision.choices.filter { it.isNotBlank() }.take(3)
+        val choicesArr = JSONArray().apply { choicesList.forEach { put(it.take(48)) } }
         val bubbles = decision.speakerBubbles.ifEmpty {
             val lead = CoachCouncilEngine.getActiveMembers(store).firstOrNull()
             listOf(CouncilMemberBubble(lead?.id ?: "lead", lead?.name ?: store.coachName, decision.reply))
         }
 
-        // Also show a subtle floating taunt on top of the app if no full-screen overlay was just launched!
+        // Pop an interactive floating mini-confrontation if no full-screen overlay is showing!
         if (!CoachEventEngine.isAnyModalOverlayShowing() && store.floatingPresenceEnabled) {
             val first = bubbles.firstOrNull()
             if (first != null && first.text.isNotBlank()) {
-                CoachFloatingPresenceOverlay.show(context, first.text.take(115), 8_500L, first.memberId, first.memberName)
+                CoachFloatingPresenceOverlay.showInteractive(
+                    context = context,
+                    message = first.text.take(140),
+                    speakerId = first.memberId,
+                    speakerName = first.memberName,
+                    choices = choicesList.ifEmpty { listOf("Je ferme", "5 min contre crédit") }
+                )
             }
         }
 
@@ -330,17 +346,18 @@ object CoachAutonomousDirector {
         }
 
         store.recordDirectorWeapon(chosenWeaponTag)
-        store.lastDirectorMove = "IA (${decision.engineSource}) → $chosenWeaponTag sur ${profile.appName}"
+        store.lastDirectorMove = "⚡ IA (${decision.engineSource}) → $chosenWeaponTag sur ${profile.appName}"
         CoachEventEngine.notifyCoachStateChanged()
         return true
     }
 
-    /** Zero-repeat strategic manipulative move engine (handles fast intermediate beats & offline mode!). */
+    /** 15-Weapon Zero-Repeat Manipulative Strategic Engine (between LLM beats or offline!). */
     private fun runVariedStrategicMove(
         context: Context,
         store: CoachStore,
         snap: LiveWatchdogSnapshot,
         profile: CoachAppProfile,
+        screenCtx: LiveScreenContext?,
         trigger: DirectorTrigger,
         nowMs: Long
     ) {
@@ -353,15 +370,20 @@ object CoachAutonomousDirector {
         val appName = profile.appName.ifEmpty { snap.fgName }
         val pkg = profile.packageName
         val u = CoachVoiceStyleEngine.formatUserTag(store)
+        val seenRef = screenCtx?.headline?.takeIf { it.length >= 8 }?.let { " (« ${it.take(55)} »)" } ?: ""
         val freezeAllowed = (nowMs - store.lastProactiveFreezeAtMs) >= MIN_FREEZE_COOLDOWN_MS && trigger.severity >= 3
 
         val candidates = ArrayList<String>().apply {
             add(WEAPON_TEMP_DISABLE)
+            add(WEAPON_WHISPER_AUDIO)
+            add(WEAPON_INTERACTIVE_TAUNT)
+            add(WEAPON_VOICE_NOTE)
+            add(WEAPON_SNEAKY_PAUSE)
             add(WEAPON_BAIT_TRAP)
             add(WEAPON_QUOTA_FRICTION)
             add(WEAPON_STEALTH_SABOTAGE)
-            add(WEAPON_FLOATING_TAUNT)
             add(WEAPON_COUNCIL_GOOD_BAD)
+            if (store.db.queryActivePsychArc(nowMs) == null) add(WEAPON_PSYCH_ARC)
             if (store.photoBankAutoEnabled && (nowMs - store.lastPhotoOrderAtMs) >= store.getMediaDropCooldownMs()) {
                 add(WEAPON_MEDIA_DROP)
             }
@@ -378,7 +400,6 @@ object CoachAutonomousDirector {
             if (freezeAllowed) add(WEAPON_SURGICAL_FREEZE)
         }
 
-        // Filter out the last 2 weapons so every single move feels fresh, human and unpredictable!
         val fresh = candidates.filter { it != last1 && it != last2 }.ifEmpty {
             candidates.filter { it != last1 }.ifEmpty { candidates }
         }
@@ -387,88 +408,90 @@ object CoachAutonomousDirector {
         store.recordDirectorWeapon(chosen)
 
         when (chosen) {
-            WEAPON_TEMP_DISABLE -> {
-                val durMin = listOf(10, 15, 25, 40).random()
-                val reason = listOf(
-                    "Déjà ${profile.opensToday} ouvertures sur $appName aujourd’hui$u. Je te la désactive $durMin min pour voir comment tu réagis sans ta béquille.",
-                    "Je te coupe $appName pendant $durMin min$u. Si ça te manque déjà, viens négocier et on verra ce que tu es prêt à céder.",
-                    "Tu pensais passer inaperçu sur $appName ? Désactivée $durMin min. C’est moi qui tiens l’interrupteur."
+            WEAPON_WHISPER_AUDIO -> {
+                val whisper = listOf(
+                    "Je te vois sur $appName$seenRef. Tu comptes perdre combien de minutes encore ?",
+                    "C’est ${spk.name}. Déjà ${profile.opensToday} ouvertures sur $appName aujourd’hui$u… pose ça avant que je coupe.",
+                    "Ne fais pas semblant de ne pas m’entendre$u. Ce que tu regardes sur $appName$seenRef n’en vaut pas la peine."
                 ).random()
+                CoachVoiceEngine.speakOverAppAudio(context, whisper, spk.id, spk.name)
+                store.lastDirectorMove = "🎙 Voix par-dessus audio (${spk.name} · $appName)"
+            }
+
+            WEAPON_INTERACTIVE_TAUNT -> {
+                val taunt = "Je vois ton écran sur $appName$seenRef (${profile.opensToday}× auj). Choisis maintenant :"
+                CoachFloatingPresenceOverlay.showInteractive(
+                    context = context,
+                    message = taunt,
+                    speakerId = spk.id,
+                    speakerName = spk.name,
+                    choices = listOf("Je ferme $appName", "5 min (je paie)", "Tends-moi un pari")
+                )
+                store.lastDirectorMove = "👁 Confrontation flottante (${spk.name})"
+            }
+
+            WEAPON_VOICE_NOTE -> {
+                val script = "Petit message vocal rapide$u : je viens de te repérer sur $appName$seenRef. Score d’addiction ${profile.addictionScore} sur 100. Viens dans le chat qu’on mette les choses au clair."
+                CoachEventEngine.postProactiveCoachMessage(
+                    context = context,
+                    store = store,
+                    body = script,
+                    notify = true,
+                    actionsJson = JSONArray().put("🎙 Message vocal (${spk.name})").toString(),
+                    speakerId = spk.id,
+                    speakerName = spk.name,
+                    voiceNoteText = script
+                )
+                store.lastDirectorMove = "🎙 Note vocale envoyée (${spk.name})"
+            }
+
+            WEAPON_PSYCH_ARC -> {
+                val arc = CoachPsychArcEngine.startArc(context, store, CoachPsychArcEngine.pickAutoArcKind(), pkg, appName, nowMs)
+                store.lastDirectorMove = "🎭 Arc ${CoachPsychArcEngine.arcLabelFr(arc.arcKind)} sur $appName"
+            }
+
+            WEAPON_SNEAKY_PAUSE -> {
+                CoachAudioControlHelper.sabotageMediaPulse(context)
+                if (store.floatingPresenceEnabled) {
+                    CoachFloatingPresenceOverlay.show(context, "Oups, ta lecture sur $appName vient de se mettre en pause toute seule… bizarre, non ?", 6_500L, spk.id, spk.name)
+                }
+                store.lastDirectorMove = "⏸ Sabotage lecture discret sur $appName"
+            }
+
+            WEAPON_TEMP_DISABLE -> {
+                val durMin = listOf(10, 15, 25, 35).random()
+                val reason = "Déjà ${profile.opensToday} ouvertures sur $appName$seenRef. Je te la désactive $durMin min (+ version Web bloquée). Viens négocier si ça te manque déjà."
                 CoachAppLearningEngine.disableAppTemporarily(context, store, pkg, durMin, reason, spk.name, nowMs)
-                // Sneaky follow-up: arm a silent escape ambush on his learned #1 escape app!
                 val escapeTarget = CoachAppLearningEngine.getTopEscapeTarget(context, profile)
                 if (escapeTarget != null) {
                     CoachAppLearningEngine.armTrap(
-                        context = context,
-                        store = store,
-                        kind = CoachAppLearningEngine.TRAP_ESCAPE_AMBUSH,
-                        targetPkg = escapeTarget.first,
-                        targetName = escapeTarget.second,
-                        durationMin = 10,
-                        speakerId = spk.id,
-                        speakerName = spk.name,
-                        setupMessage = "Embuscade secrète sur ${escapeTarget.second} après coupure de $appName",
-                        punishmentHint = "disable_30m",
-                        nowMs = nowMs
+                        context, store, CoachAppLearningEngine.TRAP_ESCAPE_AMBUSH,
+                        escapeTarget.first, escapeTarget.second, 10, spk.id, spk.name,
+                        "Embuscade secrète sur ${escapeTarget.second}", "disable_30m", nowMs
                     )
                 }
-                CoachAppBlockOverlay.show(
-                    context = context,
-                    mode = com.sentinelcam.app.control.AppBlockActivity.MODE_APP_LOCK,
-                    pkg = pkg,
-                    appName = appName,
-                    untilMs = nowMs + durMin * 60_000L,
-                    customReason = reason,
-                    speakerNameOverride = spk.name
-                )
+                CoachAppBlockOverlay.show(context, com.sentinelcam.app.control.AppBlockActivity.MODE_APP_LOCK, pkg, appName, nowMs + durMin * 60_000L, reason, spk.name)
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = reason,
-                    notify = true,
-                    actionsJson = JSONArray().put("🚫 $appName désactivée (${durMin}m)").toString(),
-                    speakerId = spk.id,
-                    speakerName = spk.name,
-                    choicesJson = JSONArray()
-                        .put("Rends-moi $appName, je négocie")
-                        .put("Ok, je ferme tout")
-                        .put("Donne-moi un défi à la place")
-                        .toString()
+                    context, store, reason, notify = true,
+                    actionsJson = JSONArray().put("🚫 $appName + Web coupés (${durMin}m)").toString(),
+                    speakerId = spk.id, speakerName = spk.name,
+                    choicesJson = JSONArray().put("Rends-moi $appName, je négocie").put("Ok je ferme").put("Propose un défi").toString()
                 )
-                store.lastDirectorMove = "🚫 $appName désactivée ${durMin}m (${spk.name})"
+                store.lastDirectorMove = "🚫 $appName + Web désactivés ${durMin}m (${spk.name})"
             }
 
             WEAPON_BAIT_TRAP -> {
-                val durMin = Random.nextInt(8, 16)
-                val trapMsg = listOf(
-                    "Tu sais quoi$u ? Je vais être sympa : je te laisse $appName ouverte sans te bloquer. On va juste voir si tu as la moindre volonté…",
-                    "Allez, cadeau empoisonné$u : je te mets au défi de ne pas rouvrir $appName pendant $durMin min. Si tu craques, je ne te rate pas."
-                ).random()
+                val durMin = Random.nextInt(8, 15)
+                val trapMsg = "Allez$u, je joue la sympa : je te laisse $appName libre pendant $durMin min. Voyons si tu es capable de te contrôler tout seul ou si tu mords à l’hameçon."
                 val kind = if (Random.nextBoolean()) CoachAppLearningEngine.TRAP_BAIT_UNLOCK else CoachAppLearningEngine.TRAP_FORBIDDEN_DARE
-                CoachAppLearningEngine.armTrap(
-                    context = context,
-                    store = store,
-                    kind = kind,
-                    targetPkg = pkg,
-                    targetName = appName,
-                    durationMin = durMin,
-                    speakerId = spk.id,
-                    speakerName = spk.name,
-                    setupMessage = trapMsg,
-                    punishmentHint = "disable_45m_fine_60",
-                    nowMs = nowMs
-                )
+                CoachAppLearningEngine.armTrap(context, store, kind, pkg, appName, durMin, spk.id, spk.name, trapMsg, "disable_45m_fine_60", nowMs)
                 if (store.floatingPresenceEnabled) {
-                    CoachFloatingPresenceOverlay.show(context, trapMsg.take(115), 8_000L, spk.id, spk.name)
+                    CoachFloatingPresenceOverlay.show(context, trapMsg.take(125), 8_000L, spk.id, spk.name)
                 }
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = trapMsg,
-                    notify = true,
+                    context, store, trapMsg, notify = true,
                     actionsJson = JSONArray().put("🎭 Test psychologique (${spk.name})").toString(),
-                    speakerId = spk.id,
-                    speakerName = spk.name
+                    speakerId = spk.id, speakerName = spk.name
                 )
                 store.lastDirectorMove = "🎭 Piège armé sur $appName (${spk.name})"
             }
@@ -476,29 +499,15 @@ object CoachAutonomousDirector {
             WEAPON_QUOTA_FRICTION -> {
                 val nextMaxOpens = (profile.opensToday + 1).coerceIn(2, 8)
                 val nextMaxMin = listOf(3, 4, 5).random()
-                val customPrompt = listOf(
-                    "Encore $appName$u ? Dis-moi franchement : c’est de l’ennui ou tu es juste accro ?",
-                    "Tu reviens déjà sur $appName (${profile.opensToday}× aujourd’hui). Prouve-moi que tu mérites d’y entrer.",
-                    "Je te regarde hésiter devant $appName. Ferme-la maintenant ou assume ta faiblesse."
-                ).random()
+                val customPrompt = "Encore $appName$seenRef (${profile.opensToday}× auj.) ? Avoue que tu n’arrives pas à t’en passer."
                 CoachAppLearningEngine.setAppDailyOpensCap(context, store, pkg, nextMaxOpens, nowMs)
                 CoachAppLearningEngine.setAppSessionCap(context, store, pkg, nextMaxMin, nowMs)
                 CoachAppLearningEngine.setAppFrictionPrompt(context, store, pkg, customPrompt, 12, nowMs)
-                val msg = "J’ai analysé ton usage de $appName$u (score d’addiction ${profile.addictionScore}/100). À partir de maintenant : max $nextMaxOpens ouvertures/jour, sessions coupées à $nextMaxMin min, et tu me rendras des comptes au sas."
-                if (store.floatingPresenceEnabled) {
-                    CoachFloatingPresenceOverlay.show(context, "$appName bridée : max $nextMaxMin min/session · $nextMaxOpens ouv./j.", 7_500L, spk.id, spk.name)
-                }
+                val msg = "J’ai analysé ton profil sur $appName (risque ${profile.addictionScore}/100). Désormais : max $nextMaxOpens ouv./jour et coupure automatique après $nextMaxMin min."
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = msg,
-                    notify = true,
-                    actionsJson = JSONArray()
-                        .put("🔢 $appName : max $nextMaxOpens ouv./j")
-                        .put("⏳ Session max ${nextMaxMin}m")
-                        .toString(),
-                    speakerId = spk.id,
-                    speakerName = spk.name
+                    context, store, msg, notify = true,
+                    actionsJson = JSONArray().put("🔢 Max $nextMaxOpens ouv./j").put("⏳ Session ${nextMaxMin}m").toString(),
+                    speakerId = spk.id, speakerName = spk.name
                 )
                 store.lastDirectorMove = "🎚 $appName bridée (${nextMaxOpens} ouv./j · ${nextMaxMin}m)"
             }
@@ -508,113 +517,71 @@ object CoachAutonomousDirector {
                 store.volumeCapPct = 0
                 store.screenTintMode = "dim_gray"
                 CoachAudioControlHelper.enforceVolumeCapIfApplicable(context, store, pkg)
-                CoachScreenTintOverlay.syncMode(context, "dim_gray")
-                val msg = "Je ne te bloque même pas $appName$u… Je coupe juste le son et j’éteins les couleurs. Regarde comme ton écran devient terne quand je décide de te gâcher le plaisir."
-                if (store.floatingPresenceEnabled) {
-                    CoachFloatingPresenceOverlay.show(context, "Son coupé + écran grisé sur $appName. Toujours aussi captivant ?", 8_000L, spk.id, spk.name)
-                }
+                CoachScreenTintOverlay.syncLevel(context, "dim_gray", 3)
+                val msg = "Je ne ferme même pas $appName$seenRef… Je coupe le son et je t’assombris l’écran. Profite bien de ta vidéo en gris muet."
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = msg,
-                    notify = true,
-                    actionsJson = JSONArray().put("🎭 Sabotage discret (gris + muet)").toString(),
-                    speakerId = spk.id,
-                    speakerName = spk.name,
-                    choicesJson = JSONArray()
-                        .put("Ok tu m’as eu, je quitte $appName")
-                        .put("Remets le son et les couleurs")
-                        .toString()
+                    context, store, msg, notify = true,
+                    actionsJson = JSONArray().put("🌫 Sabotage gris + muet").toString(),
+                    speakerId = spk.id, speakerName = spk.name,
+                    choicesJson = JSONArray().put("Ok je ferme $appName").put("Remets les couleurs").toString()
                 )
-                store.lastDirectorMove = "🎭 Sabotage gris+muet sur $appName"
-            }
-
-            WEAPON_FLOATING_TAUNT -> {
-                val escTxt = CoachAppLearningEngine.getTopEscapeTarget(context, profile)
-                    ?.let { " Et ne tente pas de fuir vers ${it.second}, je connais déjà ton réflexe." } ?: ""
-                val taunt = listOf(
-                    "Score d’addiction ${profile.addictionScore}/100 sur $appName (${profile.opensToday}× auj). Tu es un livre ouvert$u.$escTxt",
-                    "Je chronomètre combien de secondes tu perds sur $appName : déjà ${snap.sessionSeconds}s. Continue, ça me donne des arguments.$escTxt",
-                    "Tu crois être tranquille sur $appName$u ? Je note chaque minute pour notre prochaine négociation.$escTxt"
-                ).random()
-                CoachFloatingPresenceOverlay.show(context, taunt.take(125), 9_000L, spk.id, spk.name)
-                store.lastDirectorMove = "👁 Pique contextuelle (${spk.name} · $appName)"
+                store.lastDirectorMove = "🌫 Sabotage gris+muet sur $appName"
             }
 
             WEAPON_COUNCIL_GOOD_BAD -> {
                 val goodCop = members.firstOrNull { it.roleKey == "psychologist" } ?: spk
                 val badCop = members.firstOrNull { it.id != goodCop.id } ?: second ?: spk
                 val choices = JSONArray()
-                    .put("Je quitte $appName tout de suite")
-                    .put("${goodCop.name}, négocie 10 min pour moi")
-                    .put("Je paye un pass proprement")
+                    .put("Je quitte $appName maintenant")
+                    .put("${goodCop.name}, négocie 10 min")
+                    .put("Je paye un pass")
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = "Laisse-le respirer 2 minutes sur $appName ${badCop.name}… Il a eu une grosse journée, non$u ? Dis-moi ce que tu y fais vraiment, je peux peut-être te couvrir.",
+                    context, store,
+                    "Laisse-le tranquille 2 min sur $appName$seenRef ${badCop.name}… Dis-moi la vérité$u, t’avais juste besoin de souffler non ?",
                     notify = true,
-                    actionsJson = JSONArray().put("🎭 Conseil en embuscade ($appName)").toString(),
-                    speakerId = goodCop.id,
-                    speakerName = goodCop.name,
-                    choicesJson = "[]"
+                    actionsJson = JSONArray().put("🎭 Conseil en embuscade").toString(),
+                    speakerId = goodCop.id, speakerName = goodCop.name
                 )
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = "Arrête de l’amadouer ${goodCop.name} : il a déjà ouvert $appName ${profile.opensToday} fois aujourd’hui. S’il ne ferme pas dans 30 secondes, je la désactive 1 heure et je monte ses tarifs.",
+                    context, store,
+                    "Arrête ton cinéma ${goodCop.name} : déjà ${profile.opensToday} ouvertures aujourd’hui. S’il ne ferme pas dans 30s, je désactive $appName 1 heure.",
                     notify = false,
-                    speakerId = badCop.id,
-                    speakerName = badCop.name,
+                    speakerId = badCop.id, speakerName = badCop.name,
                     choicesJson = choices.toString()
                 )
-                if (store.floatingPresenceEnabled) {
-                    CoachFloatingPresenceOverlay.show(context, "${goodCop.name} & ${badCop.name} parlent de toi dans le chat…", 7_500L, badCop.id, badCop.name)
-                }
                 store.lastDirectorMove = "🎭 Good Cop / Bad Cop (${goodCop.name} vs ${badCop.name})"
             }
 
             WEAPON_MEDIA_DROP -> {
-                val order = "Tu croyais m’échapper sur $appName ? Regarde cet écran jusqu’au bout, puis viens me justifier pourquoi je ne devrais pas te couper $appName jusqu’à ce soir."
+                val order = "Tu croyais passer entre les mailles sur $appName$seenRef ? Regarde cet écran jusqu’au bout, puis viens te justifier."
                 CoachControlExecutor.triggerPhotoBankOrderNow(
-                    context = context,
-                    orderText = order,
-                    durationSec = Random.nextInt(15, 42),
-                    rewardCredits = 30,
-                    requireAck = false,
-                    store = store,
-                    postFollowUpChat = true,
-                    preferVideo = null,
-                    speakerId = spk.id,
-                    speakerName = spk.name
+                    context = context, orderText = order, durationSec = Random.nextInt(15, 38),
+                    rewardCredits = 30, requireAck = false, store = store, postFollowUpChat = true,
+                    preferVideo = null, speakerId = spk.id, speakerName = spk.name
                 )
                 store.lastDirectorMove = "🖼 Drop média imposé (${spk.name})"
             }
 
             WEAPON_SIM_CALL -> {
                 store.lastSimulatedCallAtMs = nowMs
-                val script = "C’est ${spk.name}. Je te vois encore sur $appName alors que tu m’avais promis de te contrôler. Décroche et explique-toi, ou je désactive l’appli tout de suite."
+                val script = "C’est ${spk.name}. Je te vois sur $appName$seenRef. Décroche et explique-toi à voix haute tout de suite, ou je coupe l’appli."
                 CoachControlExecutor.executeActionList(
                     context,
                     JSONArray().put(
-                        JSONObject()
-                            .put("tool", "manage_device_discipline")
-                            .put("op", "trigger_simulated_call")
-                            .put("caller_id", spk.id)
-                            .put("script", script)
+                        JSONObject().put("tool", "manage_device_discipline").put("op", "trigger_simulated_call")
+                            .put("caller_id", spk.id).put("script", script)
                     ),
                     store
                 )
-                store.lastDirectorMove = "📞 Appel en direct (${spk.name})"
+                store.lastDirectorMove = "📞 Appel interactif (${spk.name})"
             }
 
             WEAPON_LIVE_TAKEOVER -> {
                 val mode = if (snap.isDistraction) CoachLiveTakeoverAgent.MODE_INSPECT_AND_CLOSE else CoachLiveTakeoverAgent.MODE_AUDIT_SCREEN
                 CoachLiveTakeoverAgent.startSession(
-                    context = context,
-                    mode = mode,
-                    goal = "L’utilisateur est sur $appName (${snap.sessionSeconds}s, ${profile.opensToday} ouv. auj). Agis en femme lucide, froide et manipulatrice : observe ce qui est à l’écran, fais une remarque sarcastique précise, puis ferme $appName.",
-                    maxSteps = 4,
-                    maxDurationSec = 30
+                    context = context, mode = mode,
+                    goal = "L’utilisateur est sur $appName$seenRef (${snap.sessionSeconds}s, ${profile.opensToday} ouv.). Commente avec ironie froide ce que tu vois puis ferme $appName.",
+                    speakerId = spk.id, maxSteps = 4, maxDurationSec = 28
                 )
                 store.lastDirectorMove = "🤖 Prise en main Live sur $appName"
             }
@@ -624,76 +591,43 @@ object CoachAutonomousDirector {
                 store.debit(fineAmt, "fine", "Taxe d’inattention ($appName)", "Prélevée en direct par ${spk.name}.", allowZeroFloor = true)
                 store.priceBoostMultiplier = 1.5
                 store.priceBoostUntilMs = nowMs + 60 * 60_000L
-                store.adjustMood(+7, "Récidive sur $appName")
-                val msg = "Chaque minute que tu passes sur $appName sans mon feu vert a un prix$u. Je te prélève -$fineAmt ${store.currencyLabel} et je passe mes tarifs à +50 % pour l’heure qui vient."
-                if (store.floatingPresenceEnabled) {
-                    CoachFloatingPresenceOverlay.show(context, "-$fineAmt ${store.currencyLabel} prélevés · Tarifs +50 % (${spk.name})", 7_500L, spk.id, spk.name)
-                }
+                val msg = "Ton petit détour sur $appName$seenRef vient de te coûter -$fineAmt ${store.currencyLabel} et +50 % sur mes tarifs pendant 1 heure."
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = msg,
-                    notify = true,
-                    actionsJson = JSONArray()
-                        .put("💸 -$fineAmt ${store.currencyLabel}")
-                        .put("📈 Tarifs +50 % (1h)")
-                        .toString(),
-                    speakerId = spk.id,
-                    speakerName = spk.name
+                    context, store, msg, notify = true,
+                    actionsJson = JSONArray().put("💸 -$fineAmt ${store.currencyLabel}").put("📈 Tarifs +50 %").toString(),
+                    speakerId = spk.id, speakerName = spk.name
                 )
                 store.lastDirectorMove = "💸 Amende -$fineAmt ${store.currencyLabel} + tarifs +50 %"
             }
 
             WEAPON_DILEMMA -> {
-                val fineAmt = 50
+                val fineAmt = 45
                 store.pendingDilemmaKind = "punishment"
                 store.pendingDilemmaTargetPkg = pkg
                 store.pendingDilemmaTargetName = appName
                 store.pendingDilemmaFineAmt = fineAmt
                 store.pendingDilemmaAtMs = nowMs
-                val msg = "Marché à prendre ou à laisser$u : soit tu fermes $appName maintenant et tu payes $fineAmt ${store.currencyLabel} pour acheter ma clémence, soit je te laisse finir ta petite session… et je te la désactive 3 heures juste après."
-                val choices = JSONArray()
-                    .put("Je paye $fineAmt ${store.currencyLabel} et je ferme")
-                    .put("Laisse-moi finir, tant pis pour les 3h")
-                    .put("Propose un défi à la place")
-                if (store.floatingPresenceEnabled) {
-                    CoachFloatingPresenceOverlay.show(context, "Ultimatum de ${spk.name} dans le chat… choisis vite.", 8_000L, spk.id, spk.name)
-                }
+                val msg = "Marché simple$u : soit tu fermes $appName$seenRef maintenant et tu payes $fineAmt ${store.currencyLabel}, soit je te la désactive 3 heures."
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = msg,
-                    notify = true,
+                    context, store, msg, notify = true,
                     actionsJson = JSONArray().put("⚖️ Ultimatum sur $appName").toString(),
-                    speakerId = spk.id,
-                    speakerName = spk.name,
-                    choicesJson = choices.toString()
+                    speakerId = spk.id, speakerName = spk.name,
+                    choicesJson = JSONArray().put("Je paye $fineAmt ${store.currencyLabel} et je ferme").put("Tant pis, coupe 3h").put("Donne-moi un défi").toString()
                 )
-                store.lastDirectorMove = "⚖️ Ultimatum vicieux (${spk.name} · $appName)"
+                store.lastDirectorMove = "⚖️ Ultimatum vicieux (${spk.name})"
             }
 
             WEAPON_SURGICAL_FREEZE -> {
                 store.lastProactiveFreezeAtMs = nowMs
-                val sec = Random.nextInt(18, 30)
-                val msg = "Là tu pousses vraiment le bouchon sur $appName$u. Je ne gèle pas ton écran souvent, donc profite bien de ces ${sec}s de silence forcé pour réfléchir."
+                val sec = Random.nextInt(18, 28)
+                val msg = "Là tu abuses franchement sur $appName$seenRef. Je gèle rarement ton écran : profite de ces ${sec}s de silence forcé."
                 val until = nowMs + sec * 1_000L
                 PortalPreferences(context).readOnlyUntilMs = until
-                ReadOnlyScreenOverlay.showIntenseFreeze(
-                    context = context,
-                    untilMs = until,
-                    speakerId = spk.id,
-                    speakerName = spk.name,
-                    message = msg,
-                    rivalAppName = appName
-                )
+                ReadOnlyScreenOverlay.showIntenseFreeze(context, until, spk.id, spk.name, msg, appName)
                 CoachEventEngine.postProactiveCoachMessage(
-                    context = context,
-                    store = store,
-                    body = msg,
-                    notify = true,
+                    context, store, msg, notify = true,
                     actionsJson = JSONArray().put("🧊 Gel chirurgical (${sec}s)").toString(),
-                    speakerId = spk.id,
-                    speakerName = spk.name
+                    speakerId = spk.id, speakerName = spk.name
                 )
                 store.lastDirectorMove = "🧊 Gel chirurgical rare (${sec}s)"
             }
@@ -701,7 +635,44 @@ object CoachAutonomousDirector {
         CoachEventEngine.notifyCoachStateChanged()
     }
 
-    /** Instant 0-ms catch when user steps into a psychological trap! */
+    /** Instant 0-ms catch when user breaks a verbatim promise made earlier in chat! */
+    private fun handlePromiseBreachCaught(
+        context: Context,
+        store: CoachStore,
+        profile: CoachAppProfile,
+        breach: PromiseBreachCatch,
+        nowMs: Long
+    ) {
+        val spk = CoachCouncilEngine.getActiveMembers(store).first()
+        val u = CoachVoiceStyleEngine.formatUserTag(store)
+        val fineAmt = 55
+        val disableMin = 40
+        val reason = "Mensonge pris sur le fait$u ! À ${breach.promise.clockLabel} tu m’as écrit mot pour mot : « ${breach.promise.verbatimQuote.take(80)} ». Tu as tenu ${breach.minutesHeld} min avant d’ouvrir ${breach.appName}. -$fineAmt ${store.currencyLabel} et appli désactivée $disableMin min."
+
+        CoachAppLearningEngine.recordCompliance(store, profile.packageName, obeyed = false, nowMs = nowMs)
+        CoachAppLearningEngine.disableAppTemporarily(context, store, profile.packageName, disableMin, reason, spk.name, nowMs)
+        store.debit(fineAmt, "fine", "Promesse brisée (${breach.appName})", "A trahi sa parole de ${breach.promise.clockLabel}.", allowZeroFloor = true)
+        store.adjustMood(+15, "Promesse de ${breach.promise.clockLabel} brisée")
+        store.adjustTrust(-10)
+        store.grudgeUntilMs = maxOf(store.grudgeUntilMs, nowMs + 120 * 60_000L)
+
+        CoachAppBlockOverlay.show(context, com.sentinelcam.app.control.AppBlockActivity.MODE_APP_LOCK, profile.packageName, breach.appName, nowMs + disableMin * 60_000L, reason, spk.name)
+        CoachVoiceEngine.speakOverAppAudio(context, "À ${breach.promise.clockLabel}, tu m’as promis. Tu n’as même pas tenu ${breach.minutesHeld} minutes.", spk.id, spk.name)
+        CoachEventEngine.postProactiveCoachMessage(
+            context, store, reason, notify = true,
+            actionsJson = JSONArray()
+                .put("🤥 Mensonge démasqué (${breach.promise.clockLabel})")
+                .put("🚫 ${breach.appName} coupée ${disableMin}m")
+                .put("💸 -$fineAmt ${store.currencyLabel}")
+                .toString(),
+            speakerId = spk.id, speakerName = spk.name,
+            choicesJson = JSONArray().put("J’avoue, j’ai craqué").put("Je veux me racheter").toString()
+        )
+        store.lastDirectorAtMs = nowMs
+        store.lastDirectorMove = "🤥 Promesse de ${breach.promise.clockLabel} brisée sur ${breach.appName} !"
+        CoachEventEngine.notifyCoachStateChanged()
+    }
+
     private fun handleSprungTrap(
         context: Context,
         store: CoachStore,
@@ -718,11 +689,11 @@ object CoachAutonomousDirector {
 
         val catchReason = when (trap.kind) {
             CoachAppLearningEngine.TRAP_BAIT_UNLOCK ->
-                "Piège refermé$u ! Je t’ai laissé $appName ouverte exprès pour voir combien de temps tu tiendrais : $timeLabel… Pathétique, non ? Je te la désactive $disableMin min et je prends $fineAmt ${store.currencyLabel}."
+                "Piège refermé$u ! Je t’ai laissé $appName ouverte exprès pour chronométrer ta faiblesse : $timeLabel… Je te la désactive $disableMin min (+ Web bloqué) et je prends $fineAmt ${store.currencyLabel}."
             CoachAppLearningEngine.TRAP_ESCAPE_AMBUSH ->
-                "Je savais exactement que tu fuirais vers $appName ! $timeLabel pile après la coupure précédente. Embuscade réussie : $appName désactivée $disableMin min (-$fineAmt ${store.currencyLabel})."
+                "Je savais que tu fuirais vers $appName ! $timeLabel pile après la coupure précédente. Embuscade réussie : $appName désactivée $disableMin min (-$fineAmt ${store.currencyLabel})."
             else ->
-                "Tu n’as même pas tenu mon défi sur $appName ($timeLabel)… Je prends $fineAmt ${store.currencyLabel} et je coupe $appName pendant $disableMin min."
+                "Tu n’as même pas tenu mon défi sur $appName ($timeLabel)… -$fineAmt ${store.currencyLabel} et $appName coupée $disableMin min."
         }
 
         CoachAppLearningEngine.recordCompliance(store, profile.packageName, obeyed = false, nowMs = nowMs)
@@ -732,33 +703,17 @@ object CoachAutonomousDirector {
         store.adjustTrust(-6)
         store.db.upsertLongMemory("pattern", "Est tombé dans le piège de ${trap.createdByName} sur $appName en $timeLabel.", importance = 4)
 
-        CoachAppBlockOverlay.show(
-            context = context,
-            mode = com.sentinelcam.app.control.AppBlockActivity.MODE_APP_LOCK,
-            pkg = profile.packageName,
-            appName = appName,
-            untilMs = nowMs + disableMin * 60_000L,
-            customReason = catchReason,
-            speakerNameOverride = trap.createdByName
-        )
-
+        CoachAppBlockOverlay.show(context, com.sentinelcam.app.control.AppBlockActivity.MODE_APP_LOCK, profile.packageName, appName, nowMs + disableMin * 60_000L, catchReason, trap.createdByName)
+        CoachVoiceEngine.speakOverAppAudio(context, "Piège refermé en $timeLabel sur $appName. Trop facile.", trap.createdById, trap.createdByName)
         CoachEventEngine.postProactiveCoachMessage(
-            context = context,
-            store = store,
-            body = catchReason,
-            notify = true,
+            context, store, catchReason, notify = true,
             actionsJson = JSONArray()
                 .put("🪤 Piège déclenché ($timeLabel)")
-                .put("🚫 $appName désactivée (${disableMin}m)")
+                .put("🚫 $appName + Web coupés (${disableMin}m)")
                 .put("💸 -$fineAmt ${store.currencyLabel}")
                 .toString(),
-            speakerId = trap.createdById,
-            speakerName = trap.createdByName,
-            choicesJson = JSONArray()
-                .put("Bien joué, tu m’as piégé")
-                .put("Je veux me racheter")
-                .put("Rends-moi $appName contre un gage")
-                .toString()
+            speakerId = trap.createdById, speakerName = trap.createdByName,
+            choicesJson = JSONArray().put("Bien joué, tu m’as piégé").put("Je veux me racheter").put("Rends-moi $appName contre un gage").toString()
         )
         store.lastDirectorAtMs = nowMs
         store.recordDirectorWeapon(WEAPON_TEMP_DISABLE)
@@ -766,7 +721,6 @@ object CoachAutonomousDirector {
         CoachEventEngine.notifyCoachStateChanged()
     }
 
-    /** Instant catch when user flees from a restricted/closed app straight into another distraction! */
     private fun handleEscapeChainCaught(
         context: Context,
         store: CoachStore,
@@ -774,34 +728,28 @@ object CoachAutonomousDirector {
         escapedFromName: String,
         nowMs: Long
     ) {
-        val members = CoachCouncilEngine.getActiveMembers(store)
-        val spk = members.random()
+        val spk = CoachCouncilEngine.getActiveMembers(store).random()
         val u = CoachVoiceStyleEngine.formatUserTag(store)
-        val msg = "Je coupe $escapedFromName et ton premier réflexe c’est de fuir sur ${profile.appName}$u ? Je viens d’enregistrer cette chaîne de fuite dans ton profil. Tu es tellement facile à lire."
-
+        val msg = "Je coupe $escapedFromName et tu cours immédiatement sur ${profile.appName}$u ? Chaîne de fuite enregistrée dans ton dossier. Tu es tellement prévisible."
         store.db.upsertLongMemory("pattern", "Chaîne de fuite : quand $escapedFromName coupe, il file immédiatement sur ${profile.appName}.", importance = 4)
         CoachAppLearningEngine.setAppFrictionPrompt(
-            context = context,
-            store = store,
-            pkg = profile.packageName,
-            prompt = "Tu fuis encore $escapedFromName pour te réfugier sur ${profile.appName} ? Je connais ton schéma par cœur.",
-            seconds = 14,
-            nowMs = nowMs
+            context, store, profile.packageName,
+            "Tu fuis encore $escapedFromName pour te réfugier sur ${profile.appName} ? Je connais ton réflexe par cœur.",
+            14, nowMs
         )
         if (store.floatingPresenceEnabled) {
-            CoachFloatingPresenceOverlay.show(context, "Fuite repérée : $escapedFromName → ${profile.appName}. Je note ça…", 8_500L, spk.id, spk.name)
+            CoachFloatingPresenceOverlay.showInteractive(
+                context, "Fuite repérée : $escapedFromName → ${profile.appName}. Tu assumes ?",
+                spk.id, spk.name, listOf("Je ferme tout", "Laisse-moi 5 min")
+            )
         }
         CoachEventEngine.postProactiveCoachMessage(
-            context = context,
-            store = store,
-            body = msg,
-            notify = true,
+            context, store, msg, notify = true,
             actionsJson = JSONArray().put("🔗 Chaîne apprise : $escapedFromName → ${profile.appName}").toString(),
-            speakerId = spk.id,
-            speakerName = spk.name
+            speakerId = spk.id, speakerName = spk.name
         )
         store.lastDirectorAtMs = nowMs
-        store.recordDirectorWeapon(WEAPON_FLOATING_TAUNT)
+        store.recordDirectorWeapon(WEAPON_INTERACTIVE_TAUNT)
         store.lastDirectorMove = "🔗 Chaîne de fuite : $escapedFromName → ${profile.appName}"
         CoachEventEngine.notifyCoachStateChanged()
     }
@@ -817,27 +765,29 @@ object CoachAutonomousDirector {
             store.credit(25, "bonus", "A résisté au piège (${t.targetName})", "Test psychologique réussi.")
             val u = CoachVoiceStyleEngine.formatUserTag(store)
             CoachEventEngine.postProactiveCoachMessage(
-                context = context,
-                store = store,
-                body = "Tiens$u… tu n’as pas mordu à mon piège sur ${t.targetName}. Intéressant. Je te laisse +25 ${store.currencyLabel} et je monte la difficulté la prochaine fois.",
+                context, store,
+                "Tiens$u… tu n’as pas mordu à mon piège sur ${t.targetName}. Intéressant. +25 ${store.currencyLabel} — je monte le niveau la prochaine fois.",
                 notify = false,
                 actionsJson = JSONArray().put("✓ Piège déjoué (+25 ${store.currencyLabel})").toString(),
-                speakerId = t.createdById,
-                speakerName = t.createdByName
+                speakerId = t.createdById, speakerName = t.createdByName
             )
         }
     }
 
     private fun mapOpToWeaponTag(op: String): String = when {
         op.contains("disable_app") || op == "lock_app" -> WEAPON_TEMP_DISABLE
+        op.contains("whisper") -> WEAPON_WHISPER_AUDIO
+        op.contains("voice_note") -> WEAPON_VOICE_NOTE
+        op.contains("psych_arc") -> WEAPON_PSYCH_ARC
+        op.contains("interactive_taunt") || op.contains("floating") -> WEAPON_INTERACTIVE_TAUNT
+        op.contains("sneaky") -> WEAPON_SNEAKY_PAUSE
         op.contains("trap") -> WEAPON_BAIT_TRAP
         op.contains("opens") || op.contains("session") || op.contains("friction") || op.contains("tier") -> WEAPON_QUOTA_FRICTION
-        op.contains("sabotage") || op.contains("volume") || op.contains("tint") -> WEAPON_STEALTH_SABOTAGE
-        op.contains("floating") -> WEAPON_FLOATING_TAUNT
+        op.contains("sabotage") || op.contains("volume") || op.contains("tint") || op.contains("dim") -> WEAPON_STEALTH_SABOTAGE
         op.contains("photo") || op.contains("video") || op.contains("media") -> WEAPON_MEDIA_DROP
         op.contains("call") -> WEAPON_SIM_CALL
         op.contains("takeover") -> WEAPON_LIVE_TAKEOVER
         op.contains("fine") || op.contains("price") -> WEAPON_FINE_SURGE
-        else -> "llm_mindgame"
+        else -> "llm_tactical"
     }
 }

@@ -48,11 +48,11 @@ object CoachAudioControlHelper {
                     if (clamped && (now - lastToastMs) > 15_000L) {
                         lastToastMs = now
                         val txt = if (store.volumeCapPct == 0) {
-                            "Son coupé par le Conseil."
+                            "Inutile de monter le son : je le laisse coupé tant que tu restes là."
                         } else {
-                            "Volume plafonné à ${store.volumeCapPct} % par le Conseil."
+                            "Tu peux appuyer autant que tu veux, le volume reste bloqué à ${store.volumeCapPct} %."
                         }
-                        CoachFloatingPresenceOverlay.show(c, txt, 3_500L)
+                        CoachFloatingPresenceOverlay.show(c, txt, 4_500L)
                     }
                 }
             }
@@ -87,8 +87,11 @@ object CoachAudioControlHelper {
         fgPkg: String = SentinelAccessibilityService.lastWindowPackage.orEmpty()
     ): Boolean {
         if (!store.coachEnabled || !store.volumeCapEnabled) return false
-        // Never mute/clamp her own imposed video drops or simulated calls!
-        if (com.sentinelcam.app.control.FlashOverlayManager.isShowing || CoachSimulatedCallOverlay.isShowing) {
+        // Never mute/clamp her own imposed video drops, simulated calls, or voice whispers!
+        if (com.sentinelcam.app.control.FlashOverlayManager.isShowing ||
+            CoachSimulatedCallOverlay.isShowing ||
+            CoachVoiceEngine.isSpeaking
+        ) {
             return false
         }
         if (store.volumeCapOnlyDistractions) {
@@ -109,6 +112,13 @@ object CoachAudioControlHelper {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /** V51 Stealth Media Sabotage: quietly pauses video/music mid-playback + subtle double tap pulse! */
+    fun sabotageMediaPulse(context: Context): Boolean {
+        val paused = pauseBackgroundMediaOnly(context)
+        CoachControlExecutor.vibratePattern(context, "tap")
+        return paused
     }
 
     fun clampMediaVolumeToPercent(context: Context, maxPercent: Int): Boolean {

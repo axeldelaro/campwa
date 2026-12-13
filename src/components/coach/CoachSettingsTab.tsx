@@ -424,21 +424,57 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
               <span className="font-bold text-rose-600 dark:text-rose-400">{state.liveWatchedAppName}</span>
             </div>
           )}
+          {state.liveScreenContext && (
+            <div className="flex items-start justify-between gap-2">
+              <span className="shrink-0 font-semibold text-slate-500 dark:text-slate-400">Contexte lu</span>
+              <span className="truncate text-right font-medium italic text-slate-700 dark:text-slate-200">
+                « {state.liveScreenContext} »
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">
           {(
             [
               {
-                id: 'freeze',
-                label: 'Gel Écran (15s)',
-                icon: Snowflake,
-                run: () => SentinelNative.testCoachScreenFreeze({ durationSec: 15 }),
-                okMsg: 'Gel d’écran intense lancé (15s) ✓',
+                id: 'disable',
+                label: 'Coupure Appli 0 ms',
+                icon: ShieldAlert,
+                run: () => SentinelNative.testCoachAppDisableDemo(),
+                okMsg: 'Démo désactivation d’appli 0 ms affichée ✓',
+              },
+              {
+                id: 'whisper',
+                label: 'Voix sur Audio',
+                icon: Bell,
+                run: () => SentinelNative.testCoachWhisper(),
+                okMsg: 'Chuchotement vocal par-dessus l’audio lancé ✓',
+              },
+              {
+                id: 'taunt',
+                label: 'Bulle Interactive',
+                icon: Eye,
+                run: () => SentinelNative.testCoachInteractiveTaunt(),
+                okMsg: 'Confrontation flottante interactive affichée ✓',
+              },
+              {
+                id: 'call',
+                label: 'Appel Vocal 2 Sens',
+                icon: PhoneCall,
+                run: () => SentinelNative.testCoachSimulatedCall(),
+                okMsg: 'Appel vocal interactif déclenché ✓',
+              },
+              {
+                id: 'live',
+                label: 'Prise en main Live',
+                icon: MonitorPlay,
+                run: () => SentinelNative.triggerCoachLiveTakeoverNow({ mode: 'write_note', delaySec: 2 }),
+                okMsg: 'Prise en main Live lancée (2s) ✓',
               },
               {
                 id: 'photo',
-                label: 'Test Photo',
+                label: 'Test Photo / Vidéo',
                 icon: ImageIcon,
                 run: () => SentinelNative.testCoachPhotoOrder({ durationSec: 12 }),
                 okMsg: 'Photo imposée (12s) + ordre lancés ✓',
@@ -451,25 +487,11 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
                 okMsg: 'Vidéo imposée (12s) + ordre lancés ✓',
               },
               {
-                id: 'call',
-                label: 'Test Appel',
-                icon: PhoneCall,
-                run: () => SentinelNative.testCoachSimulatedCall(),
-                okMsg: 'Appel vocal simulé déclenché ✓',
-              },
-              {
-                id: 'live',
-                label: 'Prise en main Live',
-                icon: MonitorPlay,
-                run: () => SentinelNative.triggerCoachLiveTakeoverNow({ mode: 'write_note', delaySec: 2 }),
-                okMsg: 'Prise en main Live lancée (2s) ✓',
-              },
-              {
-                id: 'devil',
-                label: 'Petit Diable',
-                icon: Eye,
-                run: () => SentinelNative.testCoachFloatingPresence(),
-                okMsg: 'Apparition Petit Diable affichée ✓',
+                id: 'freeze',
+                label: 'Gel Chirurgical',
+                icon: Snowflake,
+                run: () => SentinelNative.testCoachScreenFreeze({ durationSec: 15 }),
+                okMsg: 'Gel d’écran chirurgical lancé (15s) ✓',
               },
             ] as const
           ).map((btn) => {
@@ -485,7 +507,9 @@ export const CoachSettingsTab: React.FC<CoachSettingsTabProps> = ({
                   void btn
                     .run()
                     .then((next) => {
-                      onStateUpdated(next);
+                      if (next && 'coachEnabled' in next) {
+                        onStateUpdated(next);
+                      }
                       setFeedback({ ok: true, text: btn.okMsg });
                     })
                     .catch((err) => {

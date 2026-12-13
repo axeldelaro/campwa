@@ -55,13 +55,28 @@ object CoachFloatingPresenceOverlay {
         durationMs: Long = 9_000L,
         speakerId: String? = null,
         speakerName: String? = null
+    ): Boolean = showInteractive(context, message, speakerId, speakerName, emptyList(), durationMs)
+
+    /**
+     * V51 Interactive Floating Mini-Confrontation Overlay:
+     * Pops over any app with her circular portrait, sharp comment, AND optional 2–3 live
+     * tappable reply buttons that immediately dispatch the user's choice to the AI without leaving the app!
+     */
+    fun showInteractive(
+        context: Context,
+        message: String,
+        speakerId: String? = null,
+        speakerName: String? = null,
+        choices: List<String> = emptyList(),
+        durationMs: Long = 11_000L
     ): Boolean {
         val appCtx = context.applicationContext
         if (!canShow(appCtx)) return false
         val store = CoachStore(appCtx)
-        val cleanText = message.trim().take(120)
+        val cleanText = message.trim().take(150)
         if (cleanText.isEmpty()) return false
         val activeName = speakerName?.trim().orEmpty().ifEmpty { store.coachName }
+        val cleanChoices = choices.map { it.trim().take(34) }.filter { it.isNotEmpty() }.take(3)
 
         mainHandler.post {
             try {
@@ -77,20 +92,24 @@ object CoachFloatingPresenceOverlay {
                 val moodColor = Color.parseColor("#F43F5E")
 
                 val root = LinearLayout(uiCtx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), dp(8), dp(12), dp(8))
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(10), dp(12), dp(10))
                     background = GradientDrawable().apply {
-                        setColor(Color.argb(244, 15, 18, 30))
-                        cornerRadius = dp(28).toFloat()
-                        setStroke(dp(2), moodColor)
+                        setColor(Color.argb(248, 13, 16, 28))
+                        cornerRadius = dp(22).toFloat()
+                        setStroke(dp(1.5f.toInt().coerceAtLeast(1)), moodColor)
                     }
-                    elevation = dp(12).toFloat()
+                    elevation = dp(14).toFloat()
                     alpha = 0f
                 }
 
+                val topRow = LinearLayout(uiCtx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+
                 // Circular portrait avatar of the speaking Council member!
-                val avatarSize = dp(46)
+                val avatarSize = dp(44)
                 val avatarBytes = if (!speakerId.isNullOrBlank() && speakerId != "lead") {
                     store.getCouncilAvatarBytes(speakerId) ?: store.getAvatarBytes()
                 } else {
@@ -103,7 +122,7 @@ object CoachFloatingPresenceOverlay {
                         setImageBitmap(circBmp)
                         scaleType = ImageView.ScaleType.CENTER_CROP
                     }
-                    root.addView(iv, LinearLayout.LayoutParams(avatarSize, avatarSize))
+                    topRow.addView(iv, LinearLayout.LayoutParams(avatarSize, avatarSize))
                 } else {
                     val badge = TextView(uiCtx).apply {
                         text = activeName.take(1).uppercase()
@@ -116,30 +135,30 @@ object CoachFloatingPresenceOverlay {
                             setColor(moodColor)
                         }
                     }
-                    root.addView(badge, LinearLayout.LayoutParams(avatarSize, avatarSize))
+                    topRow.addView(badge, LinearLayout.LayoutParams(avatarSize, avatarSize))
                 }
 
-                // Coach Name + Sharp 1-line comment
+                // Coach Name + Sharp Comment
                 val textCol = LinearLayout(uiCtx).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(10), 0, dp(8), 0)
                 }
                 val titleTv = TextView(uiCtx).apply {
-                    text = "💗 $activeName · Viens me voir"
+                    text = "👁️ $activeName · En direct"
                     setTextColor(Color.parseColor("#FDA4AF"))
-                    textSize = 11.5f
+                    textSize = 11f
                     setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 }
                 val bodyTv = TextView(uiCtx).apply {
                     text = cleanText
                     setTextColor(Color.WHITE)
-                    textSize = 13f
+                    textSize = 12.8f
                     maxLines = 3
-                    maxWidth = dp(215)
+                    maxWidth = dp(228)
                 }
                 textCol.addView(titleTv)
                 textCol.addView(bodyTv)
-                root.addView(textCol)
+                topRow.addView(textCol)
 
                 // Quick dismiss × button
                 val closeTv = TextView(uiCtx).apply {
@@ -149,7 +168,50 @@ object CoachFloatingPresenceOverlay {
                     setPadding(dp(8), dp(6), dp(4), dp(6))
                     setOnClickListener { dismissNow() }
                 }
-                root.addView(closeTv)
+                topRow.addView(closeTv)
+                root.addView(topRow)
+
+                // Optional live tappable reply chips right over the active app!
+                if (cleanChoices.isNotEmpty()) {
+                    val chipsRow = LinearLayout(uiCtx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(0, dp(8), 0, 0)
+                    }
+                    for ((idx, ch) in cleanChoices.withIndex()) {
+                        val chip = TextView(uiCtx).apply {
+                            text = ch
+                            setTextColor(Color.WHITE)
+                            textSize = 11f
+                            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                            gravity = Gravity.CENTER
+                            setPadding(dp(10), dp(7), dp(10), dp(7))
+                            background = GradientDrawable().apply {
+                                setColor(if (idx == 0) Color.parseColor("#BE123C") else Color.parseColor("#1E293B"))
+                                cornerRadius = dp(12).toFloat()
+                                setStroke(dp(1), if (idx == 0) Color.parseColor("#FB7185") else Color.parseColor("#334155"))
+                            }
+                            setOnClickListener {
+                                dismissNow()
+                                val normChoice = CoachControlExecutor.normalize(ch)
+                                if (normChoice.contains("ferme") || normChoice.contains("quitte") || normChoice.contains("pose")) {
+                                    SentinelAccessibilityService.requestPressHome()
+                                }
+                                Thread {
+                                    try {
+                                        CoachEventEngine.handleUserMessage(appCtx, ch, notifyReply = true)
+                                    } catch (_: Throwable) {}
+                                }.start()
+                            }
+                        }
+                        chipsRow.addView(
+                            chip,
+                            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                if (idx > 0) leftMargin = dp(6)
+                            }
+                        )
+                    }
+                    root.addView(chipsRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                }
 
                 val type = when {
                     useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
