@@ -378,27 +378,41 @@ class AppLockMonitor(
                     break
                 }
 
-                // F. Per-App Max Daily Opens (now LIVE in Coach Mode!)
-                if (profile != null && profile.maxDailyOpens > 0 && profile.opensToday > profile.maxDailyOpens) {
-                    launchShield(
-                        mode = AppBlockActivity.MODE_OPENS,
-                        pkg = fgPkg,
-                        appName = fgNameV50,
-                        untilMs = endOfTodayMs(now),
-                        customReason = "Tu as déjà ouvert $fgNameV50 ${profile.opensToday} fois aujourd’hui (max autorisé : ${profile.maxDailyOpens}). Reviens demain ou négocie."
-                    )
-                    break
+                // === V52 HUMAN GOVERNOR: warn -> grace -> joker -> explained cut (never an instant robotic wall) ===
+                val gov = com.sentinelcam.app.coach.CoachRestrictionGovernor
+                val isUtilityApp = gov.isLifeUtility(fgPkg)
+                val govClimate = gov.climate(coachStore, now)
+
+                // F. Per-App Max Daily Opens
+                if (!isUtilityApp && profile != null && profile.maxDailyOpens > 0 && profile.opensToday > profile.maxDailyOpens) {
+                    val v = gov.decideAtLimit(appContext, coachStore, fgPkg, fgNameV50, "opens", endOfTodayMs(now), now)
+                    if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.CUT) {
+                        launchShield(
+                            mode = AppBlockActivity.MODE_OPENS,
+                            pkg = fgPkg,
+                            appName = fgNameV50,
+                            untilMs = endOfTodayMs(now),
+                            customReason = v.line
+                        )
+                        break
+                    } else if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.WARN) {
+                        if (v.announce) gov.showSoftWarning(appContext, coachStore, fgPkg, fgNameV50, v.line)
+                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, v.reEvalMs.coerceAtLeast(3_000L))
+                    } else if (v.extraMin > 0) {
+                        coachStore.db.upsertAppProfile(profile.copy(maxDailyOpens = profile.maxDailyOpens + 1, updatedAt = now))
+                        com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(appContext, v.line, 7_500L)
+                    }
                 }
 
-                // G. Per-App Max Session Duration + Automatic Cooldown (now LIVE in Coach Mode!)
-                if (profile != null && profile.maxSessionMin > 0) {
+                // G. Per-App Max Session Duration (heads-up 60 s before, grace, joker, then a real pause)
+                if (!isUtilityApp && profile != null && profile.maxSessionMin > 0) {
                     if (profile.sessionCooldownUntilMs > now) {
                         launchShield(
                             mode = AppBlockActivity.MODE_SESSION,
                             pkg = fgPkg,
                             appName = fgNameV50,
                             untilMs = profile.sessionCooldownUntilMs,
-                            customReason = "Tu viens de griller ta session de ${profile.maxSessionMin} min sur $fgNameV50. Pause imposée."
+                            customReason = "Tu as eu ta session de ${profile.maxSessionMin} min sur $fgNameV50 : on fait une pause, tu reprendras après."
                         )
                         break
                     }
@@ -409,27 +423,47 @@ class AppLockMonitor(
                     val elapsedMs = now - activeSessionStartMs
                     val maxMs = profile.maxSessionMin * 60_000L
                     if (elapsedMs >= maxMs) {
-                        val coolUntil = now + 15 * 60_000L
-                        coachStore.db.upsertAppProfile(profile.copy(sessionCooldownUntilMs = coolUntil, updatedAt = now))
-                        activeSessionPkg = null
-                        activeSessionStartMs = 0L
-                        launchShield(
-                            mode = AppBlockActivity.MODE_SESSION,
-                            pkg = fgPkg,
-                            appName = fgNameV50,
-                            untilMs = coolUntil,
-                            customReason = "${profile.maxSessionMin} minutes d’affilée sur $fgNameV50 : c’est terminé. Je coupe 15 min."
-                        )
-                        break
+                        val coolMin = (6 + (100 - govClimate.leniency) / 8).coerceIn(6, 17)
+                        val coolUntil = now + coolMin * 60_000L
+                        val v = gov.decideAtLimit(appContext, coachStore, fgPkg, fgNameV50, "session", coolUntil, now)
+                        if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.CUT) {
+                            coachStore.db.upsertAppProfile(profile.copy(sessionCooldownUntilMs = coolUntil, updatedAt = now))
+                            activeSessionPkg = null
+                            activeSessionStartMs = 0L
+                            launchShield(
+                                mode = AppBlockActivity.MODE_SESSION,
+                                pkg = fgPkg,
+                                appName = fgNameV50,
+                                untilMs = coolUntil,
+                                customReason = v.line
+                            )
+                            break
+                        } else if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.WARN) {
+                            if (v.announce) gov.showSoftWarning(appContext, coachStore, fgPkg, fgNameV50, v.line)
+                            nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, v.reEvalMs.coerceAtLeast(3_000L))
+                        } else if (v.extraMin > 0) {
+                            activeSessionStartMs += v.extraMin * 60_000L
+                            com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(appContext, v.line, 7_500L)
+                        }
                     } else {
-                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, (maxMs - elapsedMs).coerceIn(3_000L, 600_000L))
+                        val remMs = maxMs - elapsedMs
+                        if (remMs <= 60_000L &&
+                            gov.markWarnedOnce("$fgPkg|sess_headsup", 6 * 60_000L, now)
+                        ) {
+                            gov.showSoftWarning(
+                                appContext, coachStore, fgPkg, fgNameV50,
+                                "Il te reste environ une minute sur $fgNameV50. Conclus tranquillement, je ne te coupe pas en plein milieu."
+                            )
+                        }
+                        val nextCheck = if (remMs > 65_000L) remMs - 60_000L else remMs
+                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, nextCheck.coerceIn(3_000L, 600_000L))
                     }
                 }
 
-                // H. #12 Drip-Feed Mode ("Compte-gouttes" : X min every Y min — for drip_feed tier or active distractions!)
-                val shouldDrip = coachStore.dripFeedEnabled && (
+                // H. #12 Drip-Feed ("compte-gouttes") — only for apps the AI deliberately put on that tier
+                val shouldDrip = coachStore.dripFeedEnabled && !isUtilityApp && (
                     profile?.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_DRIP_FEED ||
-                        (isDistractionV50 && profile?.controlTier != com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_OBSERVATION)
+                        profile?.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_QUOTA
                     )
                 if (shouldDrip) {
                     val drip = com.sentinelcam.app.coach.CoachDripFeedEngine.evaluateForegroundDistraction(
@@ -439,10 +473,34 @@ class AppLockMonitor(
                         now
                     )
                     if (drip.blocked) {
-                        launchShield(AppBlockActivity.MODE_DRIP_FEED, fgPkg, fgNameV50, drip.nextWindowAtMs)
-                        break
+                        val v = gov.decideAtLimit(appContext, coachStore, fgPkg, fgNameV50, "drip", drip.nextWindowAtMs, now)
+                        if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.CUT) {
+                            launchShield(
+                                mode = AppBlockActivity.MODE_DRIP_FEED,
+                                pkg = fgPkg,
+                                appName = fgNameV50,
+                                untilMs = drip.nextWindowAtMs,
+                                customReason = v.line
+                            )
+                            break
+                        } else if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.WARN) {
+                            if (v.announce) gov.showSoftWarning(appContext, coachStore, fgPkg, fgNameV50, v.line)
+                            nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, v.reEvalMs.coerceAtLeast(3_000L))
+                        } else if (v.extraMin > 0) {
+                            coachStore.dripUsedSecInWindow = (coachStore.dripUsedSecInWindow - v.extraMin * 60).coerceAtLeast(0)
+                            com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(appContext, v.line, 7_500L)
+                        }
                     } else {
-                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, drip.remainingMs)
+                        if (drip.remainingMs <= 60_000L &&
+                            gov.markWarnedOnce("$fgPkg|drip_headsup", 8 * 60_000L, now)
+                        ) {
+                            gov.showSoftWarning(
+                                appContext, coachStore, fgPkg, fgNameV50,
+                                "Dernière minute de ta dose de $fgNameV50 pour cette fenêtre. Termine ce que tu fais."
+                            )
+                        }
+                        val nextCheck = if (drip.remainingMs > 65_000L) drip.remainingMs - 60_000L else drip.remainingMs
+                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, nextCheck.coerceAtLeast(3_000L))
                     }
                 }
             }
@@ -738,15 +796,22 @@ class AppLockMonitor(
                     (fProf != null && fProf.addictionScore >= 50 && fProf.controlTier != com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_OBSERVATION) ||
                     (fProf == null && coachStore.isDistractionPackage(fgPkg))
                 if (wantsFriction) {
-                    lastFrictionLaunchMs = now
-                    val label = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
-                    com.sentinelcam.app.coach.CoachFrictionGateActivity.launch(
-                        appContext,
-                        fgPkg,
-                        label,
-                        coachStore.frictionGateSec
+                    val liveCtx = com.sentinelcam.app.coach.CoachScreenContextSniffer.lastCapturedContext
+                        ?.takeIf { it.packageName == fgPkg && (now - it.capturedAtMs) < 60_000L }
+                    val plan = com.sentinelcam.app.coach.CoachRestrictionGovernor.frictionPlan(
+                        coachStore, fgPkg, fProf, liveCtx, now
                     )
-                    break
+                    if (!plan.skip) {
+                        lastFrictionLaunchMs = now
+                        val label = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
+                        com.sentinelcam.app.coach.CoachFrictionGateActivity.launch(
+                            appContext,
+                            fgPkg,
+                            label,
+                            plan.seconds
+                        )
+                        break
+                    }
                 }
             }
         }

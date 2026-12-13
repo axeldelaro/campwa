@@ -79,6 +79,7 @@ object CoachAppLearningEngine {
         }
         var seededCount = 0
         for (app in apps) {
+            if (CoachRestrictionGovernor.isLifeUtility(app.packageName)) continue
             if (store.db.getAppProfile(app.packageName) != null) continue
             val cat = ScreenTimeHelper.getAppCategoryForPackage(context, app.packageName) ?: "other"
             val usedToday = (usageMap[app.packageName] ?: 0L).toInt().coerceAtLeast(0)
@@ -86,25 +87,22 @@ object CoachAppLearningEngine {
                 app.packageName.contains("trill", true) ||
                 app.packageName.contains("instagram", true) ||
                 app.packageName.contains("snapchat", true)
-            val initialTier = when {
-                isShortVideo -> TIER_FRICTION
-                cat == "social" -> TIER_QUOTA
-                cat == "video" -> TIER_DRIP_FEED
-                cat == "games" || cat == "shopping" -> TIER_SURVEILLANCE
-                else -> TIER_OBSERVATION
-            }
+            val initialTier = if (isShortVideo) TIER_SURVEILLANCE else TIER_OBSERVATION
             val initialAddiction = when {
-                isShortVideo -> 58
-                cat == "social" || cat == "video" -> 42
-                cat == "games" || cat == "shopping" -> 30
-                usedToday >= 300 -> 35
-                else -> 15
+                isShortVideo -> 38
+                cat == "social" || cat == "video" -> 28
+                cat == "games" || cat == "shopping" -> 20
+                usedToday >= 600 -> 28
+                else -> 12
             }
-            val initialMaxOpens = if (cat == "social" || isShortVideo) 6 else 0
-            val initialMaxSession = if (cat == "social" || cat == "video" || isShortVideo) 8 else 0
+            val initialMaxOpens = if (isShortVideo) 12 else 0
+            val initialMaxSession = when {
+                isShortVideo -> 15
+                cat == "social" || cat == "video" -> 20
+                else -> 0
+            }
             val prompt = when {
-                isShortVideo -> "Tu viens vraiment perdre encore 10 minutes sur ${app.appName} ? Regarde-moi dans les yeux et avoue-le."
-                cat == "social" -> "Encore ${app.appName}… Qu’est-ce que tu fuis exactement là tout de suite ?"
+                isShortVideo || cat == "social" -> "Tu passes sur ${app.appName} pour quelque chose de précis, ou juste par réflexe ?"
                 else -> ""
             }
             store.db.upsertAppProfile(
@@ -146,11 +144,19 @@ object CoachAppLearningEngine {
         val existing = store.db.getAppProfile(pkg)
         if (existing != null) {
             return if (existing.dayKey != dayKey) {
+                val decayedAddiction = (existing.addictionScore - 6).coerceAtLeast(10)
+                val steppedTier = if (existing.complianceScore >= 60) {
+                    stepTierDown(existing.controlTier)
+                } else {
+                    existing.controlTier
+                }
                 val rolled = existing.copy(
                     dayKey = dayKey,
                     opensToday = 0,
                     todaySec = 0,
                     totalSec7d = (existing.totalSec7d * 6) / 7,
+                    addictionScore = decayedAddiction,
+                    controlTier = if (CoachRestrictionGovernor.isLifeUtility(pkg)) TIER_OBSERVATION else steppedTier,
                     updatedAt = nowMs
                 )
                 store.db.upsertAppProfile(rolled)
@@ -161,10 +167,10 @@ object CoachAppLearningEngine {
         }
         val appName = ScreenTimeHelper.resolveAppName(context.packageManager, pkg)
         val cat = ScreenTimeHelper.getAppCategoryForPackage(context, pkg) ?: "other"
-        val tier = when (cat) {
-            "social" -> TIER_FRICTION
-            "video" -> TIER_DRIP_FEED
-            "games", "shopping" -> TIER_SURVEILLANCE
+        val isUtil = CoachRestrictionGovernor.isLifeUtility(pkg)
+        val tier = when {
+            isUtil -> TIER_OBSERVATION
+            cat == "social" -> TIER_SURVEILLANCE
             else -> TIER_OBSERVATION
         }
         val created = CoachAppProfile(
@@ -179,15 +185,19 @@ object CoachAppLearningEngine {
             longestSessionSec = 0,
             swipesTotal = 0,
             complianceScore = 50,
-            addictionScore = if (cat == "social" || cat == "video") 35 else 15,
+            addictionScore = when {
+                isUtil -> 5
+                cat == "social" || cat == "video" -> 28
+                else -> 12
+            },
             peakHour = -1,
             escapeToJson = "{}",
             controlTier = tier,
             disabledUntilMs = 0L,
             disabledReason = "",
             disabledBy = "",
-            maxDailyOpens = if (cat == "social") 6 else 0,
-            maxSessionMin = if (cat == "social" || cat == "video") 8 else 0,
+            maxDailyOpens = if (!isUtil && cat == "social") 12 else 0,
+            maxSessionMin = if (!isUtil && (cat == "social" || cat == "video")) 18 else 0,
             sessionCooldownUntilMs = 0L,
             frictionPrompt = "",
             lastOpenedAt = 0L,
@@ -301,22 +311,26 @@ object CoachAppLearningEngine {
         val next7d = base.totalSec7d + deltaSec.coerceIn(0, 15)
         val nextLongest = maxOf(base.longestSessionSec, currentSessionSec)
         val hour = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY)
-        val score = computeAddictionScore(
-            opensToday = base.opensToday,
-            todaySec = nextToday,
-            longestSessionSec = nextLongest,
-            swipesTotal = base.swipesTotal,
-            complianceScore = base.complianceScore,
-            isLateNight = hour >= 22 || hour < 6,
-            isDistractionCat = base.category in setOf("social", "video", "games", "shopping")
-        )
-        // Organic learning: if an "observation" app crosses addiction threshold, promote it to surveillance/friction!
-        val autoTier = if (base.controlTier == TIER_OBSERVATION && score >= 48) {
-            TIER_SURVEILLANCE
-        } else if (base.controlTier == TIER_SURVEILLANCE && score >= 70) {
-            TIER_FRICTION
+        val isUtil = CoachRestrictionGovernor.isLifeUtility(pkg)
+        val score = if (isUtil) {
+            5
         } else {
-            base.controlTier
+            computeAddictionScore(
+                opensToday = base.opensToday,
+                todaySec = nextToday,
+                longestSessionSec = nextLongest,
+                swipesTotal = base.swipesTotal,
+                complianceScore = base.complianceScore,
+                isLateNight = hour >= 22 || hour < 6,
+                isDistractionCat = base.category in setOf("social", "video", "games", "shopping")
+            )
+        }
+        // Organic learning: promote only on genuinely high repetitive addiction (never harass utility apps)
+        val autoTier = when {
+            isUtil -> TIER_OBSERVATION
+            base.controlTier == TIER_OBSERVATION && score >= 58 -> TIER_SURVEILLANCE
+            base.controlTier == TIER_SURVEILLANCE && score >= 78 -> TIER_FRICTION
+            else -> base.controlTier
         }
         val updated = base.copy(
             todaySec = nextToday,
@@ -387,9 +401,109 @@ object CoachAppLearningEngine {
             updatedAt = nowMs
         )
         store.db.upsertAppProfile(updated)
+        CoachRestrictionGovernor.clearForPackage(pkg)
         CameraForegroundService.syncAccessChannels(context)
         com.sentinelcam.app.vpn.SentinelDnsVpnService.reloadRules(context)
         return updated
+    }
+
+    private fun stepTierDown(tier: String): String = when (tier) {
+        TIER_QUARANTINE -> TIER_QUOTA
+        TIER_DISABLED_TEMP -> TIER_SURVEILLANCE
+        TIER_QUOTA -> TIER_DRIP_FEED
+        TIER_DRIP_FEED -> TIER_FRICTION
+        TIER_FRICTION -> TIER_SURVEILLANCE
+        TIER_SURVEILLANCE -> TIER_OBSERVATION
+        else -> TIER_OBSERVATION
+    }
+
+    /** V52 migration helper: lifts overly tight v50 caps without resetting learned history or trust. */
+    fun humanizeExistingProfilesV52(store: CoachStore, nowMs: Long = System.currentTimeMillis()) {
+        for (p in store.db.queryAppProfiles(60)) {
+            if (CoachRestrictionGovernor.isLifeUtility(p.packageName)) {
+                store.db.upsertAppProfile(
+                    p.copy(
+                        controlTier = TIER_OBSERVATION,
+                        addictionScore = 5,
+                        maxDailyOpens = 0,
+                        maxSessionMin = 0,
+                        disabledUntilMs = 0L,
+                        disabledReason = "",
+                        sessionCooldownUntilMs = 0L,
+                        updatedAt = nowMs
+                    )
+                )
+                continue
+            }
+            val nextOpens = if (p.maxDailyOpens in 1..10) 12 else p.maxDailyOpens
+            val nextSession = if (p.maxSessionMin in 1..12) 15 else p.maxSessionMin
+            val nextTier = if (p.controlTier in setOf(TIER_FRICTION, TIER_DRIP_FEED, TIER_QUOTA) && p.addictionScore < 65) {
+                TIER_SURVEILLANCE
+            } else {
+                p.controlTier
+            }
+            if (nextOpens != p.maxDailyOpens || nextSession != p.maxSessionMin || nextTier != p.controlTier || p.sessionCooldownUntilMs > 0L) {
+                store.db.upsertAppProfile(
+                    p.copy(
+                        maxDailyOpens = nextOpens,
+                        maxSessionMin = nextSession,
+                        controlTier = nextTier,
+                        sessionCooldownUntilMs = 0L,
+                        updatedAt = nowMs
+                    )
+                )
+            }
+        }
+    }
+
+    /** Deliberately relaxes one app by one control tier (used by the AI `relax_app_tier` tool). */
+    fun relaxAppTierOneStep(context: Context, store: CoachStore, pkg: String, nowMs: Long = System.currentTimeMillis()): CoachAppProfile {
+        val base = getOrCreateProfile(context, store, pkg, nowMs)
+        val nextTier = stepTierDown(base.controlTier)
+        val updated = base.copy(
+            controlTier = nextTier,
+            disabledUntilMs = 0L,
+            disabledReason = "",
+            sessionCooldownUntilMs = 0L,
+            maxDailyOpens = if (base.maxDailyOpens > 0) (base.maxDailyOpens + 4).coerceAtMost(30) else 0,
+            maxSessionMin = if (base.maxSessionMin > 0) (base.maxSessionMin + 5).coerceAtMost(45) else 0,
+            addictionScore = (base.addictionScore - 8).coerceAtLeast(10),
+            updatedAt = nowMs
+        )
+        store.db.upsertAppProfile(updated)
+        CoachRestrictionGovernor.clearForPackage(pkg)
+        CameraForegroundService.syncAccessChannels(context)
+        com.sentinelcam.app.vpn.SentinelDnsVpnService.reloadRules(context)
+        return updated
+    }
+
+    /** Organic de-escalation: rewards sustained good behavior by stepping down tightened apps automatically. */
+    fun relaxProfilesOnGoodBehavior(store: CoachStore, nowMs: Long = System.currentTimeMillis()): List<String> {
+        if (!store.canRunScenario("v52_organic_relax", 6L * 3600_000L, nowMs)) return emptyList()
+        val climate = CoachRestrictionGovernor.climate(store, nowMs)
+        if (climate.leniency < 58 && store.trustScore < 65) return emptyList()
+        store.markScenarioRan("v52_organic_relax", nowMs)
+
+        val candidates = store.db.queryAppProfiles(24).filter {
+            !CoachRestrictionGovernor.isLifeUtility(it.packageName) &&
+                it.disabledUntilMs <= nowMs &&
+                it.controlTier in setOf(TIER_QUARANTINE, TIER_QUOTA, TIER_DRIP_FEED, TIER_FRICTION)
+        }.take(2)
+
+        val relaxedNames = ArrayList<String>()
+        for (p in candidates) {
+            val nextTier = stepTierDown(p.controlTier)
+            store.db.upsertAppProfile(
+                p.copy(
+                    controlTier = nextTier,
+                    addictionScore = (p.addictionScore - 6).coerceAtLeast(12),
+                    complianceScore = (p.complianceScore + 3).coerceAtMost(100),
+                    updatedAt = nowMs
+                )
+            )
+            relaxedNames.add(p.appName)
+        }
+        return relaxedNames
     }
 
     fun setAppTier(
@@ -455,7 +569,7 @@ object CoachAppLearningEngine {
 
     fun setAppFrictionPrompt(context: Context, store: CoachStore, pkg: String, prompt: String, seconds: Int = 0, nowMs: Long = System.currentTimeMillis()): CoachAppProfile {
         val base = getOrCreateProfile(context, store, pkg, nowMs)
-        if (seconds > 0) store.frictionGateSec = seconds.coerceIn(8, 30)
+        if (seconds > 0) store.frictionGateSec = seconds.coerceIn(5, 30)
         val updated = base.copy(
             controlTier = if (base.controlTier == TIER_DISABLED_TEMP) base.controlTier else TIER_FRICTION,
             frictionPrompt = prompt.trim().take(200),

@@ -336,6 +336,40 @@ object CoachOfflineBrain {
             return CoachBrainDecision("D’accord$uName, je mets le couvre-feu en pause pour toi. Promets-moi juste de ne pas trop veiller sur les réseaux !", -2, null, null, actions, "offline", userReaction = "✓")
         }
 
+        // 0-grace. V52 Polite 1-step grace / joker negotiation ("laisse moi 5 min", "un joker", "je finis juste")
+        if (!isBoundaryTest && !isArguing && matchesAny(
+                norm,
+                "laisse moi 5", "laisse-moi 5", "encore 5 min", "5 min de plus", "un peu de rab",
+                "un joker", "joker", "laisse moi finir", "je finis juste", "+5 min", "plus 5 min", "sois cool"
+            )
+        ) {
+            val targetPkg = mentionedApp?.packageName
+                ?: store.pendingNegotiatePkg.takeIf { it.isNotEmpty() }
+                ?: store.lastDiscussedPkg.takeIf { it.isNotEmpty() && !it.startsWith("__") && !it.startsWith("cat:") }
+                ?: store.db.queryAppProfiles(8).firstOrNull { !CoachRestrictionGovernor.isLifeUtility(it.packageName) }?.packageName
+            if (!targetPkg.isNullOrEmpty()) {
+                val targetName = mentionedApp?.appName
+                    ?: store.pendingNegotiateAppName.takeIf { it.isNotEmpty() }
+                    ?: ScreenTimeHelper.resolveAppName(context.packageManager, targetPkg)
+                val res = CoachRestrictionGovernor.requestGrace(context, store, targetPkg, targetName, requestedMin ?: 5, now)
+                return CoachBrainDecision(
+                    reply = res.line,
+                    moodDelta = if (res.granted) -2 else 0,
+                    moodReason = if (res.granted) "Rab accordé sur $targetName" else null,
+                    memoryNote = null,
+                    actions = actions,
+                    engineSource = "offline",
+                    trustDelta = if (res.granted) +1 else 0,
+                    userReaction = if (res.granted) "😉" else "✋",
+                    choices = if (res.granted) {
+                        listOf("Merci, je fais attention", "Propose un défi après")
+                    } else {
+                        listOf("Je fais un petit défi", "Ok je pose mon téléphone")
+                    }
+                )
+            }
+        }
+
         // 0-dilemma. V45 INTERACTIVE DILEMMA / PUNISHMENT / NEGOTIATION CHOICE RESOLUTION!
         if (store.hasPendingDilemma(now) && norm.length >= 2) {
             val dKind = store.pendingDilemmaKind

@@ -68,7 +68,8 @@ object CoachFloatingPresenceOverlay {
         speakerId: String? = null,
         speakerName: String? = null,
         choices: List<String> = emptyList(),
-        durationMs: Long = 11_000L
+        durationMs: Long = 11_000L,
+        choiceHandler: ((String) -> Unit)? = null
     ): Boolean {
         val appCtx = context.applicationContext
         if (!canShow(appCtx)) return false
@@ -192,6 +193,10 @@ object CoachFloatingPresenceOverlay {
                             }
                             setOnClickListener {
                                 dismissNow()
+                                if (choiceHandler != null) {
+                                    try { choiceHandler(ch) } catch (_: Throwable) {}
+                                    return@setOnClickListener
+                                }
                                 val normChoice = CoachControlExecutor.normalize(ch)
                                 if (normChoice.contains("ferme") || normChoice.contains("quitte") || normChoice.contains("pose")) {
                                     SentinelAccessibilityService.requestPressHome()

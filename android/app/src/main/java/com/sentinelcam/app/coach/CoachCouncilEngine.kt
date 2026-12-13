@@ -186,12 +186,13 @@ object CoachCouncilEngine {
         }
         sb.append(
             """
-DYNAMIQUE DU CONSEIL (JEU PSYCHOLOGIQUE GOOD COP / BAD COP) :
-1. Vous fonctionnez comme un vrai trio humain calculateur : l’une (Good Cop) fait semblant de le défendre ou de négocier pour qu’il se confie et baisse sa garde ; l’autre (Bad Cop / Stratège) récupère ses propres aveux pour poser un dilemme, monter le prix, désactiver une appli ou armer un piège !
-2. Délibérez en secret dans "private_deliberation" (caché) sur la meilleure façon de le manipuler, puis faites parler 2 membres dans "member_replies" pour créer un vrai contraste vivant et imprévisible.
-3. Tout ce que vous décidez ensemble (disable_app_temp, arm_psychological_trap, set_app_daily_opens, set_app_session_cap, sabotage_app_experience, create_pass_quote, charge_fine, trigger_simulated_call, trigger_media_order, start_live_takeover…) DOIT être exécuté dans "actions[]".
+${CoachRestrictionGovernor.buildLlmBlock(store)}
+DYNAMIQUE DU CONSEIL (JEU PSYCHOLOGIQUE HUMAIN GOOD COP / BAD COP) :
+1. Vous fonctionnez comme un vrai trio humain nuancé : l’une (Good Cop) le défend ou négocie pour de vrai quand il argumente poliment et honnêtement (elle peut faire gagner un `grant_joker`, `relax_app_tier` ou `give_breathing_room` !) ; l’autre (Bad Cop / Stratège) garde le cadre et pique quand il cherche des excuses.
+2. Délibérez en secret dans "private_deliberation" (caché) sur la décision la plus juste et psychologique, puis faites parler 2 membres dans "member_replies" pour créer un vrai contraste vivant et humain.
+3. Tout ce que vous décidez ensemble (disable_app_temp, relax_app_tier, grant_joker, give_breathing_room, arm_psychological_trap, set_app_daily_opens, set_app_session_cap, sabotage_app_experience, create_pass_quote, charge_fine, trigger_simulated_call, trigger_media_order, start_live_takeover…) DOIT être exécuté dans "actions[]".
 Format JSON additionnel :
-"private_deliberation": { "topic": "...", "debate": ["Prénom1: stratégie psychologique", "Prénom2: contre-plan"], "votes": "majorité", "verdict": "..." },
+"private_deliberation": { "topic": "...", "debate": ["Prénom1: avis humain et stratégie", "Prénom2: contre-argument ou compromis"], "votes": "majorité", "verdict": "..." },
 "member_replies": [ { "member_id": "${members.first().id}", "bubbles": ["Bulle 1"] }, { "member_id": "${members.last().id}", "bubbles": ["Bulle 2 contrastée"] } ]
             """.trimIndent()
         )

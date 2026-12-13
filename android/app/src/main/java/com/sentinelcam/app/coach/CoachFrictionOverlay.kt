@@ -67,19 +67,23 @@ object CoachFrictionOverlay {
 
                 val store = CoachStore(appCtx)
                 val profile = store.db.getAppProfile(pkg)
+                val climate = CoachRestrictionGovernor.climate(store)
+                val graceMs = CoachRestrictionGovernor.frictionGraceMs(store)
+                val graceMin = (graceMs / 60_000L).toInt().coerceAtLeast(10)
+                val needReason = store.frictionGateRequireReason && climate.leniency < 58
                 val member = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
                 val spkId = member?.id ?: "lead"
                 val spkName = member?.name ?: store.coachName
-                val safeSec = seconds.coerceIn(6, 25)
+                val safeSec = seconds.coerceIn(5, 18)
                 var secLeft = safeSec
                 var chosenReason = ""
                 val customPrompt = profile?.frictionPrompt?.trim().orEmpty()
                 val opensToday = profile?.opensToday ?: 0
                 val promptQuestion = customPrompt.ifEmpty {
-                    if (opensToday >= 3) {
-                        "Déjà la ${opensToday}e fois sur $appName aujourd’hui… Tu comptes vraiment t’y noyer encore ?"
+                    if (opensToday >= 4) {
+                        "Déjà la ${opensToday}e fois sur $appName aujourd’hui… Tu sais ce que tu viens chercher ou c’est un réflexe ?"
                     } else {
-                        "Avant d’ouvrir $appName, dis-moi droit dans les yeux pourquoi tu ne peux pas t’en passer."
+                        "Petite pause avant d’ouvrir $appName. Prends ${safeSec}s pour décider si c’est vraiment le bon moment."
                     }
                 }
 
@@ -106,7 +110,7 @@ object CoachFrictionOverlay {
                 }
 
                 val badge = TextView(uiCtx).apply {
-                    text = "👁️ SAS DE FRICTION · $spkName T’OBSERVE"
+                    text = "👁️ PAUSE CONSCIENTE · $spkName"
                     setTextColor(Color.parseColor("#FDA4AF"))
                     textSize = 11.5f
                     setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -138,16 +142,16 @@ object CoachFrictionOverlay {
                 val openBtn = TextView(uiCtx)
 
                 val refreshOpenState: () -> Unit = {
-                    val ready = secLeft <= 0 && (!store.frictionGateRequireReason || chosenReason.isNotEmpty())
+                    val ready = secLeft <= 0 && (!needReason || chosenReason.isNotEmpty())
                     openBtn.alpha = if (ready) 1f else 0.45f
                     openBtn.text = when {
                         secLeft > 0 -> "Patiente (${secLeft}s)…"
-                        store.frictionGateRequireReason && chosenReason.isEmpty() -> "Choisis ta raison ci-dessus"
-                        else -> "Ouvrir $appName (15 min)"
+                        needReason && chosenReason.isEmpty() -> "Choisis ta raison ci-dessus"
+                        else -> "Ouvrir $appName ($graceMin min)"
                     }
                 }
 
-                if (store.frictionGateRequireReason) {
+                if (needReason) {
                     val chipBox = LinearLayout(uiCtx).apply {
                         orientation = LinearLayout.VERTICAL
                         setPadding(0, dp(12), 0, dp(16))
@@ -243,9 +247,11 @@ object CoachFrictionOverlay {
                     }
                     setOnClickListener {
                         if (secLeft > 0) return@setOnClickListener
-                        if (store.frictionGateRequireReason && chosenReason.isEmpty()) return@setOnClickListener
-                        CoachFrictionGateActivity.grantGrace(pkg, System.currentTimeMillis() + 10 * 60_000L)
-                        CoachAppLearningEngine.recordCompliance(store, pkg, obeyed = false)
+                        if (needReason && chosenReason.isEmpty()) return@setOnClickListener
+                        CoachFrictionGateActivity.grantGrace(pkg, System.currentTimeMillis() + graceMs)
+                        if (chosenReason.contains("réflexe", ignoreCase = true)) {
+                            CoachAppLearningEngine.recordCompliance(store, pkg, obeyed = false)
+                        }
                         if (chosenReason.isNotEmpty()) {
                             store.db.insertMemory("Ouverture $appName justifiée par : « $chosenReason ».", weight = 2)
                             if (chosenReason.contains("réflexe", ignoreCase = true)) {

@@ -234,6 +234,19 @@ export interface CoachScheduledPingItem {
   kind: string;
 }
 
+export interface CoachRestrictionClimate {
+  leniency: number;
+  stance: 'relaxed' | 'fair' | 'firm' | 'severe' | string;
+  stanceLabel: string;
+  jokersLeft: number;
+  jokersMax: number;
+  hardBudgetLeft: number;
+  hardBudgetMax: number;
+  freeBrowseSec: number;
+  graceSec: number;
+  hardActionsToday: number;
+}
+
 export interface CoachState {
   coachEnabled: boolean;
   coachName: string;
@@ -255,6 +268,7 @@ export interface CoachState {
   softSpotActive?: boolean;
   awaitingJustification?: boolean;
   moodReason: string;
+  restrictionClimate?: CoachRestrictionClimate;
   trustScore: number;
   trustLabel: string;
   proactivityLevel: number;

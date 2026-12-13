@@ -258,6 +258,9 @@ object CoachControlExecutor {
                 } else {
                     rawRes
                 }
+                if (res.ok && CoachRestrictionGovernor.isHardOp(op)) {
+                    CoachRestrictionGovernor.noteHardAction(store)
+                }
                 results.add(res)
                 val statusTag = if (res.ok) "✓" else "✕"
                 logEntries.add("$tsLabel $statusTag $op · ${res.detail.ifBlank { res.badge }.take(72)}")
@@ -438,6 +441,9 @@ object CoachControlExecutor {
         "brightness", "luminosite" -> "set_brightness"
         "curfew", "night_curfew", "couvre_feu" -> "set_night_curfew"
         "lock_screen", "screen_off" -> "lock_screen_now"
+        "joker", "give_joker", "bonus_joker", "offrir_joker", "grant_joker" -> "grant_joker"
+        "relax_app", "assouplir_appli", "soften_app", "relax_tier", "relax_app_tier" -> "relax_app_tier"
+        "breathing_room", "laisse_respirer", "calme_temp", "soft_mode", "give_breathing_room" -> "give_breathing_room"
         else -> rawOp
     }
 
@@ -451,7 +457,7 @@ object CoachControlExecutor {
 
         return when (op) {
             "lock_app", "disable_app_temp", "set_app_tier", "set_app_daily_opens", "set_app_session_cap",
-            "set_friction_prompt", "arm_psychological_trap", "sabotage_app_experience",
+            "set_friction_prompt", "arm_psychological_trap", "sabotage_app_experience", "relax_app_tier",
             "unlock_app", "grant_pass", "revoke_pass", "lock_category", "unlock_category",
             "set_app_quota", "clear_app_quota", "add_app_bonus", "reduce_app_bonus", "set_global_daily_cap",
             "adjust_global_bonus", "enable_reels_guard", "disable_reels_guard", "trigger_reels_cooldown",
@@ -852,6 +858,12 @@ object CoachControlExecutor {
                 ExecutedCoachAction("manage_app_access", op, true, "🎚 ${app.appName} → ${CoachAppLearningEngine.tierLabelFr(prof.controlTier)}", "Palier ${prof.controlTier} appliqué sur ${app.appName}.")
             }
 
+            "relax_app_tier" -> {
+                val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
+                val prof = CoachAppLearningEngine.relaxAppTierOneStep(context, store, app.packageName, now)
+                ExecutedCoachAction("manage_app_access", op, true, "🌿 ${app.appName} → ${CoachAppLearningEngine.tierLabelFr(prof.controlTier)}", "Cadre assoupli sur ${app.appName}.")
+            }
+
             "set_app_daily_opens" -> {
                 val app = resolved ?: return ExecutedCoachAction("manage_app_access", op, false, "", "Appli introuvable : $rawTarget")
                 val maxOpens = args.optInt("max_opens", args.optInt("count", 4)).coerceIn(0, 40)
@@ -916,6 +928,7 @@ object CoachControlExecutor {
                 store.grantTimedPass(app.packageName, app.appName, durMin, now)
                 CoachFrictionGateActivity.grantGrace(app.packageName, now + durMin * 60_000L)
                 prefs.addDailyBonusMinutes(app.packageName, durMin)
+                CoachRestrictionGovernor.clearForPackage(app.packageName)
                 AccessibilityPinShieldOverlay.hide()
                 CoachAppBlockOverlay.dismissNow()
                 ExecutedCoachAction("manage_app_access", op, true, "🔓 ${app.appName} ouvert (${formatMin(durMin)})", "${app.appName} déverrouillée immédiatement pour ${formatMin(durMin)}.")
@@ -937,6 +950,7 @@ object CoachControlExecutor {
                     store.setScrollCooldownUntilMs(resolved.packageName, 0L)
                     CoachFrictionGateActivity.grantGrace(resolved.packageName, now + durMin * 60_000L)
                     prefs.addDailyBonusMinutes(resolved.packageName, durMin)
+                    CoachRestrictionGovernor.clearForPackage(resolved.packageName)
                 }
                 AccessibilityPinShieldOverlay.hide()
                 CoachAppBlockOverlay.dismissNow()
@@ -1059,7 +1073,9 @@ object CoachControlExecutor {
                 store.clearSedentaryLock()
                 SelfControlStore(context).nuclearDetoxUntilMs = 0L
                 store.grantTimedPass("__global__", "Toutes les applis", durMin, now)
+                CoachFrictionGateActivity.clearAllGrace()
                 AccessibilityPinShieldOverlay.hide()
+                CoachAppBlockOverlay.dismissNow()
                 ExecutedCoachAction("manage_app_access", op, true, "🔓 Tout débloqué (${formatMin(durMin)})", "Tous les verrous et pauses levés pour ${formatMin(durMin)}.")
             }
 
@@ -2361,7 +2377,7 @@ object CoachControlExecutor {
             "set_friction_gate" -> {
                 val enabled = args.optBoolean("enabled", true)
                 store.frictionGateEnabled = enabled
-                if (args.has("seconds")) store.frictionGateSec = args.optInt("seconds", 15).coerceIn(10, 30)
+                if (args.has("seconds")) store.frictionGateSec = args.optInt("seconds", 8).coerceIn(5, 30)
                 if (args.has("require_reason")) store.frictionGateRequireReason = args.optBoolean("require_reason", true)
                 if (!enabled) CoachFrictionGateActivity.clearAllGrace()
                 CameraForegroundService.syncAccessChannels(context)
@@ -2446,6 +2462,26 @@ object CoachControlExecutor {
                 store.mediaDropFrequency = lvl
                 store.liveTakeoverFrequency = lvl
                 ExecutedCoachAction("manage_device_discipline", op, true, "⚡ Intensité IA : $lvl/3", "Proactivité ajustée par l’IA.")
+            }
+
+            "grant_joker" -> {
+                val cnt = args.optInt("count", 1).coerceIn(1, 2)
+                store.addBonusJokerToday(cnt)
+                CoachRestrictionGovernor.invalidateClimate()
+                ExecutedCoachAction("manage_device_discipline", op, true, "🃏 +$cnt joker offert", "Joker supplémentaire accordé aujourd’hui.")
+            }
+
+            "give_breathing_room" -> {
+                val durMin = args.optInt("duration_min", 45).coerceIn(15, 180)
+                store.softSpotUntilMs = maxOf(store.softSpotUntilMs, now + durMin * 60_000L)
+                store.grudgeUntilMs = 0L
+                store.pickupCooldownUntilMs = 0L
+                if (store.screenTintMode == "dim_gray") {
+                    store.screenTintMode = "off"
+                    CoachScreenTintOverlay.syncMode(context, "off")
+                }
+                CoachRestrictionGovernor.invalidateClimate()
+                ExecutedCoachAction("manage_device_discipline", op, true, "🍃 Souffle accordé (${formatMin(durMin)})", "Climat apaisé pour ${formatMin(durMin)}.")
             }
 
             else -> ExecutedCoachAction("manage_device_discipline", op, false, "", "Opération discipline inconnue : $op")

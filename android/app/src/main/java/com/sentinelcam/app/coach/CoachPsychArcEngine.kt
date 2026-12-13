@@ -106,6 +106,7 @@ object CoachPsychArcEngine {
     ): Boolean {
         val u = CoachVoiceStyleEngine.formatUserTag(store)
         val app = arc.targetName
+        val climate = CoachRestrictionGovernor.climate(store, nowMs)
         val seenQuote = screenCtx?.headline?.takeIf { it.length >= 8 }?.let { " (« $it »)" }
             ?: arc.note.takeIf { it.length >= 8 }?.let { " (« $it »)" }
             ?: ""
@@ -139,17 +140,20 @@ object CoachPsychArcEngine {
                     return true
                 }
                 else -> {
-                    // Stage 2: Slam the trap shut! Disable app + fine citing what he was watching!
-                    val reason = "Fin de la récréation$u. Tu as mordu direct sur $app$seenQuote. Je te la désactive 35 min et je prends 45 ${store.currencyLabel} pour la leçon."
-                    CoachAppLearningEngine.disableAppTemporarily(context, store, arc.targetPkg, 35, reason, arc.leadMemberName, nowMs)
-                    store.debit(45, "fine", "Piège Fausse Liberté ($app)", "A profité de l’appât sans se retenir.", allowZeroFloor = true)
-                    CoachAppBlockOverlay.show(context, com.sentinelcam.app.control.AppBlockActivity.MODE_APP_LOCK, arc.targetPkg, app, nowMs + 35 * 60_000L, reason, arc.leadMemberName)
+                    // Stage 2: Slam the trap shut! Disable app + fine scaled to climate
+                    val dur = CoachRestrictionGovernor.scaleMinutes(18, climate).coerceIn(8, 30)
+                    val fine = CoachRestrictionGovernor.scaleFine(25, climate).coerceIn(10, 45)
+                    CoachRestrictionGovernor.noteHardAction(store, nowMs)
+                    val reason = "Fin de la récréation$u. Tu as mordu direct sur $app$seenQuote. Pause de $dur min et -$fine ${store.currencyLabel} pour la leçon."
+                    CoachAppLearningEngine.disableAppTemporarily(context, store, arc.targetPkg, dur, reason, arc.leadMemberName, nowMs)
+                    store.debit(fine, "fine", "Piège Fausse Liberté ($app)", "A profité de l’appât sans se retenir.", allowZeroFloor = true)
+                    CoachAppBlockOverlay.show(context, com.sentinelcam.app.control.AppBlockActivity.MODE_APP_LOCK, arc.targetPkg, app, nowMs + dur * 60_000L, reason, arc.leadMemberName)
                     CoachEventEngine.postProactiveCoachMessage(
                         context = context,
                         store = store,
                         body = reason,
                         notify = true,
-                        actionsJson = JSONArray().put("🪤 Fausse liberté refermée · 35m").put("💸 -45 ${store.currencyLabel}").toString(),
+                        actionsJson = JSONArray().put("🪤 Fausse liberté refermée · ${dur}m").put("💸 -$fine ${store.currencyLabel}").toString(),
                         speakerId = arc.leadMemberId,
                         speakerName = arc.leadMemberName,
                         choicesJson = JSONArray().put("Ok tu m’as bien eu").put("Négocier un gage").toString()
@@ -182,17 +186,19 @@ object CoachPsychArcEngine {
                     return true
                 }
                 else -> {
-                    // Stage 1: Nadia (Bad Cop) bursts in, catches them, hikes prices & disables app!
-                    store.priceBoostMultiplier = 1.65
-                    store.priceBoostUntilMs = nowMs + 90 * 60_000L
-                    val reason = "Tu croyais vraiment pouvoir passer dans mon dos avec ${arc.leadMemberName}$u ? Je vois tout. Tarifs +65 % et $app désactivée 30 min. Maintenant choisis qui tu écoutes."
-                    CoachAppLearningEngine.disableAppTemporarily(context, store, arc.targetPkg, 30, reason, arc.rivalMemberName, nowMs)
+                    // Stage 1: Nadia (Bad Cop) bursts in, catches them, scales price bump & disable!
+                    val dur = CoachRestrictionGovernor.scaleMinutes(18, climate).coerceIn(8, 30)
+                    CoachRestrictionGovernor.noteHardAction(store, nowMs)
+                    store.priceBoostMultiplier = 1.30
+                    store.priceBoostUntilMs = nowMs + 45 * 60_000L
+                    val reason = "Tu croyais vraiment passer dans mon dos avec ${arc.leadMemberName}$u ? Je vois tout. Tarifs +30 % et $app en pause $dur min."
+                    CoachAppLearningEngine.disableAppTemporarily(context, store, arc.targetPkg, dur, reason, arc.rivalMemberName, nowMs)
                     CoachEventEngine.postProactiveCoachMessage(
                         context = context,
                         store = store,
                         body = reason,
                         notify = true,
-                        actionsJson = JSONArray().put("⚖️ ${arc.rivalMemberName} reprend la main").put("📈 Tarifs +65 %").toString(),
+                        actionsJson = JSONArray().put("⚖️ ${arc.rivalMemberName} reprend la main").put("📈 Tarifs +30 %").toString(),
                         speakerId = arc.rivalMemberId,
                         speakerName = arc.rivalMemberName,
                         choicesJson = JSONArray()
@@ -223,43 +229,69 @@ object CoachPsychArcEngine {
                     return true
                 }
                 1 -> {
-                    // Stage 1: Darker gray veil level 3 + sneaky media pause + interactive floating ultimatum!
+                    // Stage 1: Darker gray veil level 3 + sneaky media pause + interactive floating ultimatum with live handlers!
                     CoachScreenTintOverlay.syncLevel(context, "dim_gray", 3)
                     CoachAudioControlHelper.sabotageMediaPulse(context)
+                    val appCtx = context.applicationContext
                     CoachFloatingPresenceOverlay.showInteractive(
-                        context = context,
-                        message = "Ton écran s’assombrit sur $app$seenQuote. Ferme maintenant ou je coupe tout.",
+                        context = appCtx,
+                        message = "Ton écran s’assombrit sur $app$seenQuote. On s’arrête là ?",
                         speakerId = arc.leadMemberId,
                         speakerName = arc.leadMemberName,
-                        choices = listOf("Je ferme $app", "Laisse 5 min", "On parie")
+                        choices = listOf("Je ferme $app", "Laisse 5 min", "On parie"),
+                        choiceHandler = { choice ->
+                            when {
+                                choice.startsWith("Je ferme") -> {
+                                    store.db.upsertPsychArc(arc.copy(status = "completed"))
+                                    store.screenTintMode = "off"
+                                    CoachScreenTintOverlay.syncMode(appCtx, "off")
+                                    CoachAppLearningEngine.recordCompliance(store, arc.targetPkg, obeyed = true)
+                                    CoachAppLearningEngine.markAppCutOrLeft(arc.targetPkg, app)
+                                    com.sentinelcam.app.control.SentinelAccessibilityService.requestPressHome()
+                                }
+                                choice.contains("5 min") -> {
+                                    Thread {
+                                        val r = CoachRestrictionGovernor.requestGrace(appCtx, store, arc.targetPkg, app, 5)
+                                        if (r.granted) {
+                                            store.db.upsertPsychArc(arc.copy(status = "completed"))
+                                            store.screenTintMode = "off"
+                                            CoachScreenTintOverlay.syncMode(appCtx, "off")
+                                        }
+                                        CoachFloatingPresenceOverlay.show(appCtx, r.line, 7_500L, arc.leadMemberId, arc.leadMemberName)
+                                    }.start()
+                                }
+                            }
+                        }
                     )
                     store.db.upsertPsychArc(arc.copy(nextBeatAt = nowMs + 40_000L))
                     store.lastDirectorMove = "🌫 Étau 2/3 : pause média + ultimatum flottant"
                     return true
                 }
                 else -> {
-                    // Stage 2: Climax — Live Takeover to inspect & close + disable!
+                    // Stage 2: Climax — Live Takeover to inspect & close + scaled disable!
+                    val dur = CoachRestrictionGovernor.scaleMinutes(15, climate).coerceIn(6, 25)
+                    CoachRestrictionGovernor.noteHardAction(store, nowMs)
                     CoachScreenTintOverlay.syncMode(context, "off")
                     store.screenTintMode = "off"
                     CoachAppLearningEngine.disableAppTemporarily(
                         context,
                         store,
                         arc.targetPkg,
-                        25,
-                        "Tu as ignoré mes deux avertissements sur $app$seenQuote. Je coupe 25 min.",
+                        dur,
+                        "Tu as ignoré mes deux avertissements sur $app$seenQuote. Pause $dur min.",
                         arc.leadMemberName,
                         nowMs
                     )
                     CoachLiveTakeoverAgent.startSession(
                         context = context,
                         mode = CoachLiveTakeoverAgent.MODE_INSPECT_AND_CLOSE,
-                        goal = "Conclusion de l’Étau Progressif : l’utilisateur a ignoré le voile gris et l’avertissement sur $app$seenQuote. Commente froidement ce que tu vois et ferme $app.",
+                        goal = "Conclusion de l’Étau Progressif : l’utilisateur a ignoré le voile gris et l’avertissement sur $app$seenQuote. Commente calmement et ferme $app.",
                         speakerId = arc.leadMemberId,
                         maxSteps = 3,
                         maxDurationSec = 24
                     )
                     store.db.upsertPsychArc(arc.copy(status = "completed"))
-                    store.lastDirectorMove = "🤖 Étau 3/3 : Live Takeover + coupure $app"
+                    store.lastDirectorMove = "🤖 Étau 3/3 : Live Takeover + pause $app (${dur}m)"
                     return true
                 }
             }

@@ -62,6 +62,7 @@ object CoachScrollQuotaEngine {
         val limit = store.scrollQuotaLimit
         if (limit <= 0) return null
         if (!isFeedCandidate(store, pkg)) return null
+        if (CoachRestrictionGovernor.isLifeUtility(pkg)) return null
         if (store.hasActivePassFor(pkg, nowMs)) return null
 
         val lastMs = lastSwipeMsByPkg[pkg] ?: 0L
@@ -84,7 +85,7 @@ object CoachScrollQuotaEngine {
             val spk = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
             CoachFloatingPresenceOverlay.show(
                 context,
-                "Encore 3 swipes sur $appName ($nextSession/$limit) et je te coupe le robinet. Profite bien de tes dernières secondes…",
+                "Encore 3 swipes sur $appName ($nextSession/$limit), après je te demande une petite pause. Profite de tes dernières secondes…",
                 5_000L,
                 spk?.id,
                 spk?.name
@@ -92,16 +93,37 @@ object CoachScrollQuotaEngine {
         }
 
         if (nextSession >= limit) {
-            sessionSwipesByPkg[pkg] = 0
-            val coolMin = store.scrollQuotaCooldownMin
+            val climate = CoachRestrictionGovernor.climate(store, nowMs)
+            val coolMin = CoachRestrictionGovernor.scaleMinutes(store.scrollQuotaCooldownMin, climate).coerceIn(4, 30)
             val untilMs = nowMs + coolMin * 60_000L
+            val verdict = CoachRestrictionGovernor.decideAtLimit(context, store, pkg, appName, "scroll", untilMs, nowMs)
+
+            if (verdict.act == CoachRestrictionGovernor.Act.ALLOW) {
+                // Joker: she lets him scroll a bit more, like a human would after a good day.
+                sessionSwipesByPkg[pkg] = 0
+                if (verdict.line.isNotBlank()) {
+                    CoachFloatingPresenceOverlay.show(context, verdict.line, 7_500L)
+                }
+                return ScrollQuotaHit(false, nextSession, limit, 0L, appName)
+            }
+            if (verdict.act == CoachRestrictionGovernor.Act.WARN) {
+                // Grace window: keep the counter at the limit so the next swipe re-evaluates, but don't cut yet.
+                sessionSwipesByPkg[pkg] = limit - 1
+                if (verdict.announce) {
+                    CoachRestrictionGovernor.showSoftWarning(context, store, pkg, appName,
+                        "Tu enchaînes les swipes sur $appName ($limit déjà). Je te laisse finir cette vidéo, mais après je te demande de lever le nez.")
+                }
+                return ScrollQuotaHit(false, nextSession, limit, 0L, appName)
+            }
+
+            sessionSwipesByPkg[pkg] = 0
             store.setScrollCooldownUntilMs(pkg, untilMs)
-            store.adjustMood(+5, "Quota de $limit swipes atteint sur $appName")
+            store.adjustMood(+3, "Quota de $limit swipes atteint sur $appName")
             CoachAppLearningEngine.markAppCutOrLeft(pkg, appName, nowMs)
             CoachAppLearningEngine.recordCompliance(store, pkg, obeyed = false, nowMs = nowMs)
 
             val speaker = CoachCouncilEngine.getActiveMembers(store).randomOrNull()
-            val cutReason = "$limit swipes en pilote automatique sur $appName. Je te coupe l’accès $coolMin min — tu me remercieras ou tu viendras négocier."
+            val cutReason = "Tu as enchaîné $limit swipes sur $appName sans t’en rendre compte. On fait une pause de $coolMin min, le temps de souffler. Si tu as vraiment besoin d’y retourner, demande-moi."
             CoachAppBlockOverlay.show(
                 context = context,
                 mode = com.sentinelcam.app.control.AppBlockActivity.MODE_SCROLL_QUOTA,
@@ -116,7 +138,7 @@ object CoachScrollQuotaEngine {
                 store = store,
                 body = cutReason,
                 notify = true,
-                actionsJson = JSONArray().put("📜 Scroll coupé ($limit swipes · ${coolMin}m)").toString(),
+                actionsJson = JSONArray().put("📜 Pause scroll (${coolMin}m)").toString(),
                 speakerId = speaker?.id,
                 speakerName = speaker?.name
             )

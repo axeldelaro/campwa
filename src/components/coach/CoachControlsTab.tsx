@@ -92,38 +92,38 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
       icon: Scissors,
       color: 'text-rose-500',
       title: 'Anti-dopamine Shorts / Reels / Spotlight',
-      detail: `${state.surgicalKillsToday || 0} flux court(s) coupé(s) · 6 vidéos max → 20 min pause`,
+      detail: `${state.surgicalKillsToday || 0} flux court(s) coupé(s) · 12 vidéos max → 12 min pause`,
       active: Boolean(state.blockYoutubeShorts || state.blockInstagramReels || state.blockSnapSpotlight),
     },
     {
       icon: ScrollText,
       color: 'text-pink-500',
       title: 'Quota de Swipes universel',
-      detail: `Max ${state.scrollQuotaLimit || 12} swipes · coupure 0 ms ${state.scrollQuotaCooldownMin || 15}m (${state.scrollSwipesToday || 0} auj.)`,
+      detail: `Max ${state.scrollQuotaLimit || 25} swipes · pause ${state.scrollQuotaCooldownMin || 10}m après grâce (${state.scrollSwipesToday || 0} auj.)`,
       active: state.scrollQuotaEnabled !== false,
     },
     {
       icon: Droplets,
       color: 'text-sky-500',
       title: 'Mode Compte-gouttes (Drip-Feed)',
-      detail: `${state.dripSliceMin || 5} min max / ${state.dripIntervalMin || 60}m · ${Math.ceil((state.dripRemainingSec || 0) / 60)} min rest.`,
+      detail: `${state.dripSliceMin || 12} min / ${state.dripIntervalMin || 60}m sur applis ciblées · ${Math.ceil((state.dripRemainingSec || 0) / 60)} min rest.`,
       active: state.dripFeedEnabled !== false,
     },
     {
-      icon: (state.volumeCapPct ?? 20) === 0 ? VolumeX : Volume2,
+      icon: (state.volumeCapPct ?? 40) === 0 ? VolumeX : Volume2,
       color: 'text-indigo-500',
       title: 'Sabotage Volume & Voile Gris',
       detail:
-        (state.volumeCapPct ?? 20) === 0
+        (state.volumeCapPct ?? 40) === 0
           ? 'Mute 0 % + écran grisé anti-dopamine sur distractions'
-          : `Plafonné à ${state.volumeCapPct ?? 20} % + voile gris progressif`,
+          : `Plafonné à ${state.volumeCapPct ?? 40} % + voile gris progressif`,
       active: state.volumeCapEnabled !== false,
     },
     {
       icon: Wind,
       color: 'text-emerald-500',
       title: 'Sas de Friction personnalisé IA',
-      detail: `${state.frictionGateSec || 12}s + question sur-mesure (${state.frictionResistedToday || 0} résisté(s) auj.)`,
+      detail: `${state.frictionGateSec || 8}s · adapté à la tolérance (${state.frictionResistedToday || 0} résisté(s) auj.)`,
       active: state.frictionGateEnabled !== false,
     },
     {
@@ -133,7 +133,7 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
       detail:
         (state.pickupCooldownUntilMs || 0) > now
           ? `Cooldown actif (${Math.max(1, Math.ceil(((state.pickupCooldownUntilMs || 0) - now) / 60_000))} min rest.)`
-          : `${state.pickupsThisHour || 0}/${state.maxPickupsPerHour || 8} cette heure · pause ${state.pickupCooldownMin || 12}m`,
+          : `${state.pickupsThisHour || 0}/${state.maxPickupsPerHour || 14} cette heure · pause ${state.pickupCooldownMin || 8}m`,
       active: state.pickupGuardEnabled !== false,
     },
     {
@@ -141,15 +141,15 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
       color: 'text-teal-500',
       title: 'Anti-Sédentarité (« Bouge pour débloquer »)',
       detail: state.sedentaryLockActive
-        ? `Verrou actif : ${state.sedentaryStepsDone || 0}/${state.sedentaryRequiredSteps || 150} pas`
-        : `${state.sedentaryScreenMin || 35} min sans marcher → ${state.sedentaryRequiredSteps || 150} pas requis`,
+        ? `Verrou actif : ${state.sedentaryStepsDone || 0}/${state.sedentaryRequiredSteps || 120} pas`
+        : `${state.sedentaryScreenMin || 45} min sans marcher → ${state.sedentaryRequiredSteps || 120} pas requis`,
       active: state.sedentaryGuardEnabled !== false,
     },
     {
       icon: Shield,
       color: 'text-blue-500',
       title: 'Désactivation 0 ms · Quotas · Pièges · Nuit',
-      detail: `Filtre : ${state.screenTintMode || 'auto'} · Nuit 23h–07h · ${(state.armedTrapsCount || 0) > 0 ? 'Piège(s) actif(s) 👀' : 'Chasse active'} · Quarantaine nouvelles apps`,
+      detail: `Filtre : ${state.screenTintMode || 'auto'} · Nuit 23h30–07h · ${(state.armedTrapsCount || 0) > 0 ? 'Test actif 👀' : 'Suivi humain'} · Applis utiles préservées`,
       active: true,
     },
   ];
@@ -189,6 +189,71 @@ export const CoachControlsTab: React.FC<CoachControlsTabProps> = ({
           Tous les boucliers sont activés et ajustés exclusivement par le Conseil IA. Pour assouplir une règle ou lever une sanction, négocie dans le chat (seul ton code PIN d’urgence dans Profil permet de mettre en pause).
         </p>
       </div>
+
+      {/* V52 Read-Only Human Control Climate Card */}
+      {state.restrictionClimate && (() => {
+        const c = state.restrictionClimate;
+        const stanceCls =
+          c.stance === 'relaxed'
+            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+            : c.stance === 'fair'
+              ? 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+              : c.stance === 'firm'
+                ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300';
+        const barCls =
+          c.stance === 'relaxed'
+            ? 'bg-emerald-500'
+            : c.stance === 'fair'
+              ? 'bg-blue-500'
+              : c.stance === 'firm'
+                ? 'bg-amber-500'
+                : 'bg-rose-500';
+        const freeM = Math.floor(c.freeBrowseSec / 60);
+        const freeS = c.freeBrowseSec % 60;
+        return (
+          <div className="sc-card p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                <Sparkles className="h-4 w-4 text-teal-500" />
+                <span>Climat de Contrôle Humain</span>
+              </div>
+              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${stanceCls}`}>
+                {c.stanceLabel} · {c.leniency}/100
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+              <div
+                className={`h-full rounded-full transition-all ${barCls}`}
+                style={{ width: `${Math.min(100, Math.max(5, c.leniency))}%` }}
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2 pt-0.5 text-center">
+              <div className="rounded-xl bg-slate-50 px-2 py-1.5 dark:bg-white/[0.04]">
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">🃏 Jokers</p>
+                <p className="text-xs font-extrabold sc-tabular text-slate-900 dark:text-white">
+                  {c.jokersLeft}/{c.jokersMax}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-2 py-1.5 dark:bg-white/[0.04]">
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">⚖️ Coups durs/h</p>
+                <p className="text-xs font-extrabold sc-tabular text-slate-900 dark:text-white">
+                  {c.hardBudgetLeft}/{c.hardBudgetMax}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-2 py-1.5 dark:bg-white/[0.04]">
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">🍃 Liberté</p>
+                <p className="text-xs font-extrabold sc-tabular text-slate-900 dark:text-white">
+                  {freeM}m{freeS.toString().padStart(2, '0')}s
+                </p>
+              </div>
+            </div>
+            <p className="text-[10.5px] leading-snug text-slate-500 dark:text-slate-400">
+              Avertit et laisse une fenêtre de grâce avant de couper, offre des jokers et protège tes applis utiles (Messages, GPS, Banques, Travail).
+            </p>
+          </div>
+        );
+      })()}
 
       {/* Live 7-Day Average & Proactive Telemetry KPIs */}
       <div className="grid grid-cols-3 gap-2">

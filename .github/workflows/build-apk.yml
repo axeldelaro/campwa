@@ -122,19 +122,18 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v51.0.${{ github.run_number }}
-          name: "AdminHub v51.0.${{ github.run_number }} (Refonte Ultime · 62 Améliorations Drastiques · Contexte d’Écran 0 ms · Voix 2 Sens · Promesses & Arcs IA · Couplage Web)"
+          tag_name: v52.0.${{ github.run_number }}
+          name: "AdminHub v52.0.${{ github.run_number }} (Refonte Humaine du Contrôle & Restrictions · Gouverneur Adaptatif · Jokers · Négociation 1-Tap · Désescalade)"
           body: |
-            ### AdminHub v51.0 (`v51.0.${{ github.run_number }}`) — Refonte Ultime (62 Améliorations)
+            ### AdminHub v52.0 (`v52.0.${{ github.run_number }}`) — Refonte Humaine du Contrôle & Restrictions
 
             Téléchargez et installez **`SentinelCam.apk`** (~22,5 Mo · Android 8.0 à Android 15+).
 
-            - **Lecture 0 ms du contexte d’écran en RAM (`CoachScreenContextSniffer`)** : lit le titre exact YouTube, la légende TikTok/Insta, l’URL/recherche Chrome ou les achats impulsifs (strictement bloqué sur Banques/SMS/WhatsApp/Mots de passe) et respecte le vrai travail productif.
-            - **Détecteur de Promesses, Mensonges & Excuses Répétitives (`CoachPromiseEngine` · SQLite v8)** : enregistre tes promesses mot pour mot avec l’heure, te cueille à 0 ms dès que tu craques, récompense si tu tiens parole, et fiche le compteur exact de tes excuses (*« c’est urgent » ×4*).
-            - **Machine à Scénarios Psychologiques Multi-Étapes (`CoachPsychArcEngine`)** : déploie de vrais arcs sur 15–45 min (*La Fausse Liberté*, *Le Triangle du Conseil Good Cop / Bad Cop*, *L’Étau Progressif*, *La Spirale de Dette*).
-            - **Voix 2 Sens, 3 Signatures Vocales & Notes Vocales (`CoachVoiceEngine` + `CoachSimulatedCallOverlay`)** : appels vocaux interactifs avec reconnaissance vocale (`SpeechRecognizer`), voix distincte pour Claire / Léa / Nadia, chuchotements audio par-dessus tes vidéos sans popup, et **messages vocaux jouables** + **messages retirés** dans le chat.
-            - **Micro-sabotage discret & Confrontations flottantes interactives** : assombrissement progressif 4 niveaux (`CoachScreenTintOverlay`), micro-pauses média sournoises, prise d’otage des notifications avec rançon dans le chat, et bulles flottantes avec boutons de réponse directe par-dessus n’importe quelle appli.
-            - **Couplage Absolu Appli ↔ Web/DNS + Cascade 4 LLMs Rapides** : toute appli désactivée coupe instantanément sa version Web (DNS VPN + inspecteur URL Chrome), et le Directeur IA utilise un prompt tactique 4× plus rapide sur 4 modèles gratuits (`Groq 8B Instant`, `Gemini 2.5 Flash-Lite`, `Gemini 2.5 Flash`, `Groq 70B`) avec rotation anti-spam sur 15 armes distinctes.
+            - **Gouverneur Humain de Restrictions (`CoachRestrictionGovernor`)** : remplace les coupures automatiques robotiques par une vraie décision humaine fondée sur ta confiance, ton humeur, ta série et l’heure (*Détendue / Juste / Ferme / Sévère*).
+            - **Avertissement + Fenêtre de Grâce + Jokers quotidiens** : avant de couper une session, le compte-gouttes ou le quota de scroll, elle prévient par bulle flottante avec 3 choix directs (`Je finis`, `Je ferme`, `⏱ +5 min ?`) et distribue des jokers les bons jours.
+            - **Négociation 1-Tap sur l’écran de blocage (`CoachAppBlockOverlay`)** : bouton `⏱ Demander +5 min` directement sur l’écran de pause (joker offert ou pass à tarif réduit instantané sans changer d’application).
+            - **Protection des Applis Utiles & Budget Coups Durs/h** : Messages, GPS, Banques, Appels et vrai travail productif ne sont jamais coupés ni harcelés ; les actions dures sont rationnées chaque heure pour éviter toute accumulation punitive.
+            - **Désescalade Organique & Carte « Climat de Contrôle Humain »** : les bonnes journées font naturellement redescendre les paliers et scores d’addiction (`relaxProfilesOnGoodBehavior`), et la console affiche en direct la tolérance, les jokers et le temps de liberté.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

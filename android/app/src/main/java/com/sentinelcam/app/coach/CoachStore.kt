@@ -933,6 +933,7 @@ class CoachStore(context: Context) {
         if (pkg.isBlank() || pkg == appContext.packageName) return false
         if (ScreenTimeHelper.isProtectedSystemPackage(appContext, pkg)) return false
         if (ScreenTimeHelper.isSettingsOrStorePackage(pkg)) return false
+        if (CoachRestrictionGovernor.isLifeUtility(pkg)) return false
         if (getManagedDistractionPackages().contains(pkg)) return true
         val cat = ScreenTimeHelper.getAppCategoryForPackage(appContext, pkg)
         return cat in setOf("social", "video", "games", "shopping")
@@ -1099,8 +1100,8 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putBoolean(K_FRICTION_ON, value).commit() }
 
     var frictionGateSec: Int
-        get() = prefs.getInt(K_FRICTION_SEC, 15).coerceIn(10, 30)
-        set(value) { prefs.edit().putInt(K_FRICTION_SEC, value.coerceIn(10, 30)).commit() }
+        get() = prefs.getInt(K_FRICTION_SEC, 8).coerceIn(5, 30)
+        set(value) { prefs.edit().putInt(K_FRICTION_SEC, value.coerceIn(5, 30)).commit() }
 
     var frictionGateRequireReason: Boolean
         get() = prefs.getBoolean(K_FRICTION_REASON, true)
@@ -1290,6 +1291,80 @@ class CoachStore(context: Context) {
         prefs.edit().putString(K_V50_LAST_WEAPONS, arr.toString()).commit()
     }
 
+    /* ==================== V52 HUMAN GOVERNOR: JOKERS, HARD-ACTION BUDGET & MERCY ==================== */
+
+    var v52HumanizedMigrated: Boolean
+        get() = prefs.getBoolean(K_V52_HUMANIZED, false)
+        set(value) { prefs.edit().putBoolean(K_V52_HUMANIZED, value).commit() }
+
+    fun getJokersUsedToday(): Int {
+        if (prefs.getString(K_V52_JOKER_DAY, "") != todayDateKey()) return 0
+        return prefs.getInt(K_V52_JOKER_USED, 0).coerceAtLeast(0)
+    }
+
+    fun incrementJokersUsedToday(): Int {
+        val next = getJokersUsedToday() + 1
+        prefs.edit().putString(K_V52_JOKER_DAY, todayDateKey()).putInt(K_V52_JOKER_USED, next).commit()
+        return next
+    }
+
+    fun getBonusJokersToday(): Int {
+        if (prefs.getString(K_V52_JOKER_BONUS_DAY, "") != todayDateKey()) return 0
+        return prefs.getInt(K_V52_JOKER_BONUS_CNT, 0).coerceIn(0, 4)
+    }
+
+    fun addBonusJokerToday(delta: Int = 1): Int {
+        val next = (getBonusJokersToday() + delta).coerceIn(0, 4)
+        prefs.edit().putString(K_V52_JOKER_BONUS_DAY, todayDateKey()).putInt(K_V52_JOKER_BONUS_CNT, next).commit()
+        return next
+    }
+
+    /** Timestamps (ms) of the last hard actions (cuts, disables, fines, freezes...) to enforce an hourly budget. */
+    fun recordHardAction(nowMs: Long = System.currentTimeMillis()) {
+        synchronized(LOCK) {
+            val kept = ArrayList<Long>()
+            try {
+                val arr = JSONArray(prefs.getString(K_V52_HARD_TS, "[]") ?: "[]")
+                for (i in 0 until arr.length()) {
+                    val t = arr.optLong(i, 0L)
+                    if (nowMs - t < 3_600_000L) kept.add(t)
+                }
+            } catch (_: Throwable) {
+            }
+            kept.add(nowMs)
+            val out = JSONArray()
+            for (t in kept.takeLast(20)) out.put(t)
+            prefs.edit().putString(K_V52_HARD_TS, out.toString()).commit()
+        }
+    }
+
+    fun countHardActionsLastHour(nowMs: Long = System.currentTimeMillis()): Int {
+        var c = 0
+        try {
+            val arr = JSONArray(prefs.getString(K_V52_HARD_TS, "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                if (nowMs - arr.optLong(i, 0L) < 3_600_000L) c++
+            }
+        } catch (_: Throwable) {
+        }
+        return c
+    }
+
+    fun getHardActionsToday(): Int {
+        if (prefs.getString(K_V52_HARD_DAY, "") != todayDateKey()) return 0
+        return prefs.getInt(K_V52_HARD_DAY_CNT, 0).coerceAtLeast(0)
+    }
+
+    fun bumpHardActionsToday(): Int {
+        val next = getHardActionsToday() + 1
+        prefs.edit().putString(K_V52_HARD_DAY, todayDateKey()).putInt(K_V52_HARD_DAY_CNT, next).commit()
+        return next
+    }
+
+    var lastHardActionAtMs: Long
+        get() = prefs.getLong(K_V52_LAST_HARD_AT, 0L)
+        set(value) { prefs.edit().putLong(K_V52_LAST_HARD_AT, value).commit() }
+
     /* ==================== V47 LIVE DIAGNOSTICS & ACTION AUDIT LOG ==================== */
 
     var lastLlmStatus: String
@@ -1364,26 +1439,27 @@ class CoachStore(context: Context) {
         set(value) { prefs.edit().putLong(K_LAST_PROACTIVE_SANC, value).commit() }
 
     /**
-     * V50 Dynamic Hunt & Continuous Learning Autonomous Suite:
-     * - Replaces the blanket "block all 4 categories at minute 0" wall (which starved every other feature!)
-     *   with per-app progressive learning (`CoachAppLearningEngine`) + ALL behavioral shields genuinely active.
-     * - Zero user settings outside Emergency PIN — ONLY the AI Council decides tiers, disables & traps!
+     * V52 Humanized Autonomous Control Suite:
+     * - Replaces stacked instant walls with balanced adaptive thresholds governed by `CoachRestrictionGovernor`
+     *   (warn -> grace window -> joker -> explained cut + organic de-escalation on good days).
+     * - Zero user settings outside Emergency PIN — ONLY the AI Council adjusts rules, tiers & posture!
      */
     fun enforceFullAutonomousControlSuite(
         portalPrefs: com.sentinelcam.app.storage.PortalPreferences,
         force: Boolean = false
     ) {
         if (!coachEnabled) return
-        val alreadyV50 = v50DynamicHuntMigrated && prefs.getBoolean(K_V45_SUITE_ARMED, false)
-        if (!force && alreadyV50) return
+        val alreadyV52 = v52HumanizedMigrated && prefs.getBoolean(K_V45_SUITE_ARMED, false)
+        if (!force && alreadyV52) return
 
         proactivityBoostMigratedV48 = true
         extremeSuiteMigratedV49 = true
         v50DynamicHuntMigrated = true
+        v52HumanizedMigrated = true
 
-        // Maximum autonomous personality & Council dynamic
-        baseStrictness = 4
-        moodVolatility = 3
+        // Humanized personality & balanced Council dynamic
+        baseStrictness = 3
+        moodVolatility = 2
         proactivityLevel = 3
         councilEnabled = true
 
@@ -1401,40 +1477,40 @@ class CoachStore(context: Context) {
         simulatedCallsEnabled = true
         mediaQuarantineAutoAllowed = true
 
-        // Rich overlays, media drops & wallpaper rotation
+        // Natural overlays, media drops & wallpaper rotation
         floatingPresenceEnabled = true
-        floatingPresenceFreq = 3
+        floatingPresenceFreq = 2
         photoBankAutoEnabled = true
         photoBankVideosEnabled = true
         photoBankVideoAudioEnabled = true
-        mediaDropFrequency = 3
+        mediaDropFrequency = 2
         photoBankMinSec = 15
         photoBankMaxSec = 90
         wallpaperAutoMode = "mood"
         wallpaperTarget = "both"
 
-        // Working, balanced-but-relentless behavioral control thresholds so EVERY shield actually fires!
+        // Humane, breathable behavioral thresholds (governed by warn/grace/jokers/budget)
         sedentaryGuardEnabled = true
-        sedentaryScreenMin = 35
-        sedentaryRequiredSteps = 150
+        sedentaryScreenMin = 45
+        sedentaryRequiredSteps = 120
         scrollQuotaEnabled = true
-        scrollQuotaLimit = 12
-        scrollQuotaCooldownMin = 15
+        scrollQuotaLimit = 25
+        scrollQuotaCooldownMin = 10
         dripFeedEnabled = true
-        dripSliceMin = 5
+        dripSliceMin = 12
         dripIntervalMin = 60
         volumeCapEnabled = true
-        volumeCapPct = 20
+        volumeCapPct = 40
         volumeCapOnlyDistractions = true
         autoKillMediaOnOrder = true
         frictionGateEnabled = true
-        frictionGateSec = 12
+        frictionGateSec = 8
         frictionGateRequireReason = true
         pickupGuardEnabled = true
-        maxPickupsPerHour = 8
-        dailyPickupLimit = 35
-        pickupCooldownMin = 12
-        continuousSessionLimitMin = 8
+        maxPickupsPerHour = 14
+        dailyPickupLimit = 60
+        pickupCooldownMin = 8
+        continuousSessionLimitMin = 18
 
         // Live Screen Takeover ("TeamViewer IA" + Vision + Typing + Voice)
         liveTakeoverEnabled = true
@@ -1442,26 +1518,28 @@ class CoachStore(context: Context) {
         liveTakeoverVisionEnabled = true
         liveTakeoverAllowTyping = true
         liveTakeoverVoiceEnabled = true
-        liveTakeoverFrequency = 3
+        liveTakeoverFrequency = 2
 
-        // System shields WITHOUT bricking all 4 categories at minute 0 (AI dynamically disables/throttles apps!)
+        // System shields WITHOUT bricking all 4 categories at minute 0
         portalPrefs.quickSettingsGuardEnabled = true
         portalPrefs.parentQuarantineNewApps = true
         portalPrefs.incognitoBlockEnabled = true
         portalPrefs.curfewEnabled = true
-        portalPrefs.curfewStartMin = 23 * 60
+        portalPrefs.curfewStartMin = 23 * 60 + 30
         portalPrefs.curfewEndMin = 7 * 60
         portalPrefs.curfewDaysMask = 127
-        portalPrefs.reelsSwipeLimit = 6
-        portalPrefs.reelsCooldownMin = 20
+        portalPrefs.reelsSwipeLimit = 12
+        portalPrefs.reelsCooldownMin = 12
         portalPrefs.setBlockedAppCategories(emptySet())
         portalPrefs.clearAllAppLocks()
 
-        // Seed initial per-app dynamic tiers so learning & progressive hunting start immediately!
+        // Seed & humanize per-app profiles smoothly without erasing learned stats!
         try {
             CoachAppLearningEngine.seedInitialProfilesIfNeeded(appContext, this)
+            CoachAppLearningEngine.humanizeExistingProfilesV52(this)
         } catch (_: Throwable) {
         }
+        CoachRestrictionGovernor.invalidateClimate()
 
         prefs.edit().putBoolean(K_V45_SUITE_ARMED, true).commit()
     }
@@ -2205,6 +2283,15 @@ class CoachStore(context: Context) {
         private const val K_V50_LAST_DIR_AT = "v50_last_director_at_ms"
         private const val K_V50_LAST_DIR_LLM_AT = "v50_last_director_llm_at_ms"
         private const val K_V50_LAST_WEAPONS = "v50_last_director_weapons"
+        private const val K_V52_HUMANIZED = "v52_humanized_migrated"
+        private const val K_V52_JOKER_DAY = "v52_joker_day"
+        private const val K_V52_JOKER_USED = "v52_joker_used"
+        private const val K_V52_JOKER_BONUS_DAY = "v52_joker_bonus_day"
+        private const val K_V52_JOKER_BONUS_CNT = "v52_joker_bonus_cnt"
+        private const val K_V52_HARD_TS = "v52_hard_action_ts"
+        private const val K_V52_HARD_DAY = "v52_hard_day"
+        private const val K_V52_HARD_DAY_CNT = "v52_hard_day_cnt"
+        private const val K_V52_LAST_HARD_AT = "v52_last_hard_at"
 
         val RANK_NAMES = listOf(
             "Recrue", "Novice", "Appliqué", "Discipliné", "Carré",

@@ -75,9 +75,9 @@ class CoachFrictionGateActivity : AppCompatActivity() {
         val store = CoachStore(applicationContext)
         targetPkg = intent.getStringExtra(EXTRA_PKG).orEmpty()
         targetAppName = intent.getStringExtra(EXTRA_APP_NAME)?.ifBlank { "cette appli" } ?: "cette appli"
-        totalSeconds = intent.getIntExtra(EXTRA_SECONDS, store.frictionGateSec).coerceIn(10, 30)
+        totalSeconds = intent.getIntExtra(EXTRA_SECONDS, store.frictionGateSec).coerceIn(5, 30)
         secondsLeft = totalSeconds
-        requireReason = store.frictionGateRequireReason
+        requireReason = store.frictionGateRequireReason && CoachRestrictionGovernor.climate(store).leniency < 58
 
         val members = CoachCouncilEngine.getActiveMembers(store)
         val speaker = members.firstOrNull()
@@ -337,12 +337,13 @@ class CoachFrictionGateActivity : AppCompatActivity() {
         }
         val reasonOk = !requireReason || (reasonInput.text?.toString()?.trim()?.length ?: 0) >= 3
         val canOpen = secondsLeft <= 0 && reasonOk
+        val graceMin = (CoachRestrictionGovernor.frictionGraceMs(CoachStore(applicationContext)) / 60_000L).toInt().coerceAtLeast(10)
         proceedBtn.isEnabled = canOpen
         proceedBtn.alpha = if (canOpen) 1f else 0.48f
         proceedBtn.text = when {
             secondsLeft > 0 -> "Ouvrir $targetAppName (${secondsLeft}s)…"
             !reasonOk -> "Indique ta raison ci-dessus…"
-            else -> "Ouvrir $targetAppName (15 min)"
+            else -> "Ouvrir $targetAppName ($graceMin min)"
         }
     }
 
@@ -384,9 +385,9 @@ class CoachFrictionGateActivity : AppCompatActivity() {
         val reason = reasonInput.text?.toString()?.trim().orEmpty().take(90)
         if (requireReason && reason.length < 3) return
         val now = System.currentTimeMillis()
-        grantGrace(targetPkg, now + 15 * 60_000L)
+        val store = CoachStore(applicationContext)
+        grantGrace(targetPkg, now + CoachRestrictionGovernor.frictionGraceMs(store, now))
         try {
-            val store = CoachStore(applicationContext)
             if (reason.isNotEmpty()) {
                 store.db.insertMemory("Ouverture $targetAppName justifiée par : « $reason ».", weight = 1)
                 if (reason.contains("réflexe", ignoreCase = true) || reason.contains("ennui", ignoreCase = true)) {
@@ -450,7 +451,7 @@ class CoachFrictionGateActivity : AppCompatActivity() {
             lastLaunchMs = now
             // V47: Prefer OEM-proof full-screen Overlay so Friction Gate works 100 % from background on Xiaomi/Android 15!
             if (CoachFrictionOverlay.canShow(context)) {
-                return CoachFrictionOverlay.show(context, pkg, appName, seconds.coerceIn(10, 30))
+                return CoachFrictionOverlay.show(context, pkg, appName, seconds.coerceIn(5, 30))
             }
             return try {
                 val i = Intent(context.applicationContext, CoachFrictionGateActivity::class.java).apply {
@@ -461,7 +462,7 @@ class CoachFrictionGateActivity : AppCompatActivity() {
                     )
                     putExtra(EXTRA_PKG, pkg)
                     putExtra(EXTRA_APP_NAME, appName)
-                    putExtra(EXTRA_SECONDS, seconds.coerceIn(10, 30))
+                    putExtra(EXTRA_SECONDS, seconds.coerceIn(5, 30))
                 }
                 context.applicationContext.startActivity(i)
                 true

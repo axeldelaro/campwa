@@ -111,34 +111,49 @@ object CoachEventEngine {
                             val hourCount = store.recordPickupTimestampAndCountHour(now)
                             CoachScenarioEngine.recordUnlockAndCheckBurst(ctx, store, now)
 
-                            // #18 Hourly & Daily Pickup Quota with Automatic Cooldown!
+                            // #18 Hourly & Daily Pickup Quota with Humanized Cooldown (respects Climate & Hard-Action Budget!)
                             if (store.pickupGuardEnabled && store.pickupCooldownUntilMs <= now) {
                                 val hourLim = store.maxPickupsPerHour
                                 val dayLim = store.dailyPickupLimit
                                 val hitHourly = hourLim > 0 && hourCount > hourLim
                                 val hitDaily = dayLim > 0 && count > dayLim
                                 if (hitHourly || hitDaily) {
-                                    val coolMin = store.pickupCooldownMin
-                                    store.pickupCooldownUntilMs = now + coolMin * 60_000L
-                                    store.lastPickupAlertAtMs = now
-                                    store.adjustMood(+9, if (hitHourly) "$hourCount déverrouillages en 1h" else "$count déverrouillages aujourd’hui")
-                                    CoachControlExecutor.vibratePattern(ctx, "strict_double")
-                                    CameraForegroundService.syncAccessChannels(ctx)
-                                    val reasonTxt = if (hitHourly) {
-                                        "$hourCount déverrouillages en moins d’une heure (limite : $hourLim/h)"
-                                    } else {
-                                        "$count déverrouillages aujourd’hui (plafond : $dayLim/j)"
-                                    }
+                                    val govClimate = CoachRestrictionGovernor.climate(store, now)
                                     val speaker = CoachCouncilEngine.getActiveMembers(store).firstOrNull()
-                                    postProactiveCoachMessage(
-                                        ctx,
-                                        store,
-                                        "Hé ! Déjà $reasonTxt… Tu déverrouilles ton téléphone sans même venir me voir ? Je mets tes distractions en pause $coolMin min — viens plutôt discuter avec moi !",
-                                        notify = true,
-                                        actionsJson = JSONArray().put("📱 Cooldown déverrouillages (${coolMin}m)").toString(),
-                                        speakerId = speaker?.id,
-                                        speakerName = speaker?.name
-                                    )
+                                    if (CoachRestrictionGovernor.canUseHardAction(store, now) && govClimate.leniency < 62) {
+                                        val coolMin = CoachRestrictionGovernor.scaleMinutes(store.pickupCooldownMin, govClimate).coerceIn(4, 20)
+                                        CoachRestrictionGovernor.noteHardAction(store, now)
+                                        store.pickupCooldownUntilMs = now + coolMin * 60_000L
+                                        store.lastPickupAlertAtMs = now
+                                        store.adjustMood(+5, if (hitHourly) "$hourCount déverrouillages en 1h" else "$count déverrouillages aujourd’hui")
+                                        CoachControlExecutor.vibratePattern(ctx, "strict_double")
+                                        CameraForegroundService.syncAccessChannels(ctx)
+                                        val reasonTxt = if (hitHourly) {
+                                            "$hourCount déverrouillages en moins d’une heure"
+                                        } else {
+                                            "$count déverrouillages aujourd’hui"
+                                        }
+                                        postProactiveCoachMessage(
+                                            ctx,
+                                            store,
+                                            "Hé, tu déverrouilles par pur réflexe là ($reasonTxt)… On se calme $coolMin min sur les applis distrayantes, le temps de te poser.",
+                                            notify = true,
+                                            actionsJson = JSONArray().put("📱 Pause réflexe (${coolMin}m)").toString(),
+                                            speakerId = speaker?.id,
+                                            speakerName = speaker?.name
+                                        )
+                                    } else if (store.floatingPresenceEnabled &&
+                                        CoachRestrictionGovernor.markWarnedOnce("pickup_nudge", 15 * 60_000L, now)
+                                    ) {
+                                        store.lastPickupAlertAtMs = now
+                                        CoachFloatingPresenceOverlay.show(
+                                            ctx,
+                                            "Tu déverrouilles pas mal ton téléphone par réflexe ($hourCount× cette heure). Pose-le 2 minutes si tu n’as rien de précis à faire.",
+                                            7_000L,
+                                            speaker?.id,
+                                            speaker?.name
+                                        )
+                                    }
                                     return@launch
                                 }
                             }
@@ -971,7 +986,7 @@ object CoachEventEngine {
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val todayKey = store.todayDateKey()
 
-        // 0. Daily streak update & fulfilled promise rewards
+        // 0. Daily streak update, fulfilled promise rewards & organic de-escalation
         CoachPromiseEngine.checkFulfilledPromises(context, store, now)
         if (store.lastStreakDayKey.isNotEmpty() && store.lastStreakDayKey != todayKey) {
             store.streakDays += 1
@@ -979,6 +994,19 @@ object CoachEventEngine {
             // Slight natural daily calm-down toward baseline
             val base = CoachStore.defaultMoodForStrictness(store.baseStrictness)
             if (store.moodScore > base) store.adjustMood(-6, "Nouvelle journée propre")
+        }
+        val relaxedApps = CoachAppLearningEngine.relaxProfilesOnGoodBehavior(store, now)
+        if (relaxedApps.isNotEmpty()) {
+            val spk = CoachCouncilEngine.getActiveMembers(store).firstOrNull()
+            postProactiveCoachMessage(
+                context,
+                store,
+                "Tu gères vraiment bien ton rythme ces derniers temps : j’ai assoupli le cadre sur ${relaxedApps.joinToString(" et ")}. Continue comme ça.",
+                notify = false,
+                actionsJson = JSONArray().put("🌿 Cadre assoupli").toString(),
+                speakerId = spk?.id,
+                speakerName = spk?.name
+            )
         }
 
         // 1. Automatic Monthly Fixed Salary Payday
@@ -1186,7 +1214,7 @@ object CoachEventEngine {
             }
         }
 
-        // 4c-v42e. Heatmap Auto-Preventive Shield (#11: 15 min BEFORE historical weakest hour!)
+        // 4c-v42e. Heatmap Auto-Preventive Shield (#11: 15 min BEFORE historical weakest hour — gentle when tolerant!)
         if (store.heatmapAutoShieldEnabled && store.lastHeatmapShieldDay != todayKey) {
             val (weakH, _) = CoachMemoryEngine.analyzeVulnerableAndPeakHours(store)
             if (weakH != null) {
@@ -1194,22 +1222,38 @@ object CoachEventEngine {
                 val targetStart = ((weakH * 60 - 15) + 1440) % 1440
                 if (kotlin.math.abs(curMinOfDay - targetStart) <= 10) {
                     store.lastHeatmapShieldDay = todayKey
-                    val lockUntil = now + 75 * 60_000L
-                    for (pkg in store.getManagedDistractionPackages()) {
-                        val label = ScreenTimeHelper.resolveAppName(context.packageManager, pkg)
-                        prefs.setAppLockRule(pkg, label, lockUntil)
-                    }
-                    CameraForegroundService.syncAccessChannels(context)
+                    val hc = CoachRestrictionGovernor.climate(store, now)
                     val strat = CoachCouncilEngine.getActiveMembers(store).first()
-                    postProactiveCoachMessage(
-                        context,
-                        store,
-                        "Ta heatmap montre que tu craques souvent vers ${weakH}h. J’arme le bouclier préventif 15 min avant pour te protéger sur ce créneau.",
-                        notify = true,
-                        actionsJson = JSONArray().put("🛡 Bouclier préventif (${weakH}h)").toString(),
-                        speakerId = strat.id,
-                        speakerName = strat.name
-                    )
+                    if (hc.leniency >= 55 || !CoachRestrictionGovernor.canUseHardAction(store, now)) {
+                        postProactiveCoachMessage(
+                            context,
+                            store,
+                            "Petit rappel : vers ${weakH}h c’est souvent ton créneau fragile. Je ne bloque rien d’avance, montre-moi que tu gères.",
+                            notify = false,
+                            actionsJson = JSONArray().put("👀 Rappel créneau ${weakH}h").toString(),
+                            speakerId = strat.id,
+                            speakerName = strat.name
+                        )
+                    } else {
+                        val topTarget = store.db.queryAppProfiles(10)
+                            .filter { !CoachRestrictionGovernor.isLifeUtility(it.packageName) && it.addictionScore >= 40 }
+                            .maxByOrNull { it.addictionScore }
+                        val durMin = CoachRestrictionGovernor.scaleMinutes(35, hc).coerceIn(15, 50)
+                        if (topTarget != null) {
+                            CoachRestrictionGovernor.noteHardAction(store, now)
+                            prefs.setAppLockRule(topTarget.packageName, topTarget.appName, now + durMin * 60_000L)
+                            CameraForegroundService.syncAccessChannels(context)
+                            postProactiveCoachMessage(
+                                context,
+                                store,
+                                "Vers ${weakH}h tu as souvent un coup de mou. Je mets juste ${topTarget.appName} en pause ${durMin} min pour t’aider à passer le cap.",
+                                notify = true,
+                                actionsJson = JSONArray().put("🛡 Bouclier ciblé ${topTarget.appName} (${durMin}m)").toString(),
+                                speakerId = strat.id,
+                                speakerName = strat.name
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1779,6 +1823,19 @@ object CoachEventEngine {
             put("softSpotActive", store.softSpotUntilMs > now)
             put("awaitingJustification", store.hasPendingJustification(now))
             put("moodReason", store.moodReason)
+            val govC = CoachRestrictionGovernor.climate(store, now)
+            put("restrictionClimate", JSONObject().apply {
+                put("leniency", govC.leniency)
+                put("stance", govC.stance.key)
+                put("stanceLabel", govC.stance.labelFr)
+                put("jokersLeft", govC.jokersLeft)
+                put("jokersMax", govC.jokersMax)
+                put("hardBudgetLeft", govC.hardBudgetLeft)
+                put("hardBudgetMax", govC.hardBudgetMax)
+                put("freeBrowseSec", govC.freeBrowseSec)
+                put("graceSec", govC.graceSec)
+                put("hardActionsToday", store.getHardActionsToday())
+            })
             put("trustScore", store.trustScore)
             put("trustLabel", store.getTrustLabelFr())
             put("proactivityLevel", store.proactivityLevel)

@@ -81,6 +81,7 @@ object CoachAppBlockOverlay {
 
                 val store = CoachStore(appCtx)
                 val profile = store.db.getAppProfile(pkg)
+                val climate = CoachRestrictionGovernor.climate(store)
                 val members = CoachCouncilEngine.getActiveMembers(store)
                 val chosenMember = members.firstOrNull {
                     it.name.equals(speakerNameOverride.ifBlank { profile?.disabledBy ?: "" }, ignoreCase = true)
@@ -90,54 +91,54 @@ object CoachAppBlockOverlay {
 
                 val (badgeText, badgeColorHex, defaultReason) = when (mode) {
                     AppBlockActivity.MODE_OPENS -> Triple(
-                        "🔢 OUVERTURES ÉPUISÉES · $spkName",
+                        "🔢 PAUSE OUVERTURES · $spkName",
                         "#F59E0B",
-                        "Tu as déjà ouvert $appName ${profile?.opensToday ?: 0} fois aujourd’hui. Ton quota est grillé — viens t’expliquer."
+                        "Tu as déjà ouvert $appName ${profile?.opensToday ?: 0} fois aujourd’hui. On fait une pause jusqu’à demain — ou demande-moi un peu de rab si c’est utile."
                     )
                     AppBlockActivity.MODE_SESSION -> Triple(
-                        "⏳ SESSION COUPÉE · $spkName",
+                        "⏳ PAUSE SESSION · $spkName",
                         "#FB7185",
-                        "Session terminée sur $appName. Je coupe avant que tu n’y restes scotché une heure."
+                        "Tu as eu une bonne session sur $appName. On souffle quelques minutes avant d’y retourner."
                     )
                     AppBlockActivity.MODE_SCROLL_QUOTA, AppBlockActivity.MODE_REELS -> Triple(
-                        "📜 SCROLL COUPÉ · $spkName",
+                        "📜 PAUSE SCROLL · $spkName",
                         "#F43F5E",
-                        "Assez de scroll vide sur $appName. Je te mets au repos forcé."
+                        "Tu viens d’enchaîner pas mal de défilement sur $appName. Petite pause pour reposer ton attention — ou demande +5 min."
                     )
                     AppBlockActivity.MODE_DRIP_FEED -> Triple(
                         "💧 COMPTE-GOUTTES · $spkName",
                         "#38BDF8",
-                        "Ta dose sur $appName est terminée. Tu attendras la prochaine fenêtre… ou tu viens négocier."
+                        "Ta dose de $appName pour cette fenêtre est terminée. Prochaine ouverture bientôt, ou négocie un petit rab."
                     )
                     AppBlockActivity.MODE_PICKUP_COOLDOWN -> Triple(
-                        "📱 TROP DE DÉVERROUILLAGES · $spkName",
+                        "📱 PAUSE RÉFLEXE · $spkName",
                         "#F59E0B",
-                        "Tu reprends ton téléphone par réflexe. Je ferme l’accès quelques minutes pour te calmer."
+                        "Tu déverrouilles beaucoup par réflexe. On laisse retomber la pression quelques minutes."
                     )
                     AppBlockActivity.MODE_SEDENTARY -> Triple(
-                        "🚶 LÈVE-TOI POUR DÉBLOQUER · $spkName",
+                        "🚶 BOUGE UN PEU · $spkName",
                         "#34D399",
-                        "Trop longtemps collé à l’écran. Marche tes pas imposés avant de retoucher à $appName."
+                        "Tu es assis devant l’écran depuis un bon moment. Quelques pas réels et je te rouvre $appName."
                     )
                     AppBlockActivity.MODE_QUARANTINE -> Triple(
                         "🔒 QUARANTAINE · $spkName",
                         "#C084FC",
-                        "$appName est placée en quarantaine. Tu ne l’ouvriras pas sans mon accord."
+                        "$appName est en quarantaine pour le moment. Dis-moi dans le chat pourquoi tu en as besoin."
                     )
                     AppBlockActivity.MODE_CURFEW -> Triple(
                         "🌙 MODE NUIT · $spkName",
                         "#818CF8",
-                        "Il est tard. $appName reste fermée jusqu’au matin."
+                        "Il est tard. $appName attendra demain matin pour préserver ton sommeil."
                     )
                     AppBlockActivity.MODE_DETOX -> Triple(
                         "☣️ DÉTOX TOTALE · $spkName",
                         "#EF4444",
-                        "Mode Détox enclenché : aucune distraction tolérée."
+                        "Mode Détox actif : aucune distraction ouverte pendant ce créneau."
                     )
                     else -> Triple(
-                        "🚫 APPLI DÉSACTIVÉE TEMPORAIREMENT · $spkName",
+                        "🚫 EN PAUSE · $spkName",
                         "#FB7185",
-                        "J’ai désactivé $appName temporairement. Si tu la veux vraiment, tu sais où me trouver."
+                        "J’ai mis $appName en pause pour un moment. Si tu as besoin de finir un truc, demande-moi +5 min."
                     )
                 }
 
@@ -219,7 +220,7 @@ object CoachAppBlockOverlay {
                 // Stats pill if learned profile exists
                 if (profile != null && (profile.opensToday > 0 || profile.addictionScore > 0)) {
                     val statTv = TextView(uiCtx).apply {
-                        text = "Profil appris : ${profile.opensToday} ouv. auj · ${profile.todaySec / 60} min · Risque ${profile.addictionScore}/100"
+                        text = "${profile.opensToday} ouv. auj · ${profile.todaySec / 60} min · Posture ${climate.stance.labelFr} · Jokers ${climate.jokersLeft}/${climate.jokersMax}"
                         setTextColor(Color.parseColor("#94A3B8"))
                         textSize = 11f
                         gravity = Gravity.CENTER
@@ -233,6 +234,53 @@ object CoachAppBlockOverlay {
                         statTv,
                         LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                             bottomMargin = dp(18)
+                        }
+                    )
+                }
+
+                // 1-tap instant human plea ("+5 min" via joker or discounted credits)
+                if (pkg.isNotBlank() && mode !in setOf(
+                        AppBlockActivity.MODE_DETOX,
+                        AppBlockActivity.MODE_LOST,
+                        AppBlockActivity.MODE_MANDATORY_MSG,
+                        AppBlockActivity.MODE_SEDENTARY
+                    )
+                ) {
+                    val graceBtn = TextView(uiCtx).apply {
+                        text = if (climate.jokersLeft > 0) "⏱ Demander +5 min (joker : ${climate.jokersLeft})" else "⏱ Demander +5 min"
+                        setTextColor(Color.WHITE)
+                        textSize = 14f
+                        setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(18), dp(13), dp(18), dp(13))
+                        background = GradientDrawable().apply {
+                            setColor(Color.parseColor("#0F766E"))
+                            cornerRadius = dp(14).toFloat()
+                            setStroke(dp(1), Color.parseColor("#14B8A6"))
+                        }
+                        setOnClickListener { btn ->
+                            btn.isEnabled = false
+                            (btn as TextView).text = "Je réfléchis…"
+                            Thread {
+                                val r = CoachRestrictionGovernor.requestGrace(appCtx, store, pkg, appName, 5)
+                                mainHandler.post {
+                                    if (r.granted) {
+                                        dismissImmediateLocked()
+                                        CoachFloatingPresenceOverlay.show(appCtx, r.line, 7_500L, spkId, spkName)
+                                        CoachEventEngine.notifyCoachStateChanged()
+                                    } else {
+                                        reasonTv.text = "« ${r.line} »"
+                                        btn.text = "Refusé — négocie dans le chat"
+                                        btn.alpha = 0.55f
+                                    }
+                                }
+                            }.start()
+                        }
+                    }
+                    card.addView(
+                        graceBtn,
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(10)
                         }
                     )
                 }
