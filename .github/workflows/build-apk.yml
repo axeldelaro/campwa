@@ -122,17 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v56.0.${{ github.run_number }}
-          name: "AdminHub v56.0.${{ github.run_number }} — Contrôle Parental Épuré, Sans MDM & Connexion Simplifiée"
+          tag_name: v57.0.${{ github.run_number }}
+          name: "AdminHub v57.0.${{ github.run_number }} — Refonte Intégrale Interface & Système"
           body: |
-            ### AdminHub v56.0 (`v56.0.${{ github.run_number }}`)
+            ### AdminHub v57.0 (`v57.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Suppression complète du MDM** : plus aucune politique Android Enterprise / Device Owner ni mise à jour forcée système ; nettoyage automatique des anciennes restrictions résiduelles au démarrage.
-            - **Connexion Parent / Enfant ultra-simple** : création/connexion 2 champs, génération de code en 1 clic avec QR code optionnel, et saisie 6 cases auto-validée dès le 6e caractère sur l’appareil.
-            - **Interface épurée & professionnelle** : navigation 5 onglets nette (`Accueil`, `Temps`, `Applis`, `Web`, `Plus`), thèmes clair & sombre harmonisés, panneau Appareil simplifié (Audio, Sonnerie, Luminosité, Applications).
-            - **Contrôle parental complet** : SMS, Appels & filtrage natif, Contacts, Notifications réseaux sociaux, GPS instantané, Galerie & Quarantaine, Fond d’écran, Textes/Images superposés (`5s` à `∞`), Pare-feu DNS, Sécurité & code `314`.
+            - **Navigation plate 5 onglets (zéro sous-onglet de 3e niveau)** : `Accueil`, `Règles` (`Temps` / `Applis` / `Web`), `Comms` (`SMS` / `Appels` / `Contacts` / `Réseaux`), `Médias` (`Position` / `Photos` / `Direct` / `Écran`) et `Appareil`.
+            - **Gestion unifiée des applications & appareil simplifié** : blocage, quotas, lancement à distance et désinstallation regroupés dans `Règles → Applis` ; onglet `Appareil` recentré sur Audio, Sonnerie, Luminosité, Alertes Push, Protection chirurgicale, PIN et Journal avec effacement 1 clic.
+            - **Design unifié clair & sombre (Royal Blue / Slate)** : modernisation complète des vues `Appels`, `Réseaux sociaux`, `Fond d’écran`, `Alertes Push` et extraction de `LiveMediaTab` (caméra, écran, micro, talkie, captures PNG).
+            - **Backend Android allégé (sans MDM)** : `SystemControlHelper.kt` nettoyé de tous les anciens helpers MDM morts (`versionCode 63`, `versionName "57.0.0"`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

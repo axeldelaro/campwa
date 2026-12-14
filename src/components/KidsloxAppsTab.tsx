@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ExternalLink,
   Gamepad2,
   Globe,
   Info,
@@ -8,6 +9,7 @@ import {
   Search,
   ShieldCheck,
   ShoppingBag,
+  Trash2,
   Users,
 } from 'lucide-react';
 import type { AppUsageEntry, DataScreenTimeMsg } from '../types/sentinel';
@@ -19,6 +21,8 @@ interface KidsloxAppsTabProps {
   onApplyAppLock: (app: AppUsageEntry, minutes: number, explicitUntilMs?: number) => Promise<void>;
   onClearAllAppLocks: () => Promise<void>;
   onSetAppQuota: (app: AppUsageEntry, dailyLimitMinutes: number) => Promise<void>;
+  onLaunchApp?: (packageName: string) => Promise<void>;
+  onUninstallApp?: (packageName: string) => Promise<void>;
   onUpdateAdvanced: (opts: {
     blockedAppCategories?: string[];
     parentQuarantineNewApps?: boolean;
@@ -64,6 +68,8 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
   onApplyAppLock,
   onClearAllAppLocks,
   onSetAppQuota,
+  onLaunchApp,
+  onUninstallApp,
   onUpdateAdvanced,
 }) => {
   const [search, setSearch] = useState('');
@@ -140,7 +146,7 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
           className="flex w-full items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50/70 px-3.5 py-3 text-left transition hover:bg-gray-100 dark:border-white/[0.08] dark:bg-white/[0.03]"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+            <ShieldCheck className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
             <div className="min-w-0">
               <div className="text-xs font-semibold text-gray-900 dark:text-white">
                 Quarantaine des nouvelles applis
@@ -301,6 +307,31 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
                           ))}
                         </div>
                       </div>
+
+                      {(onLaunchApp || onUninstallApp) && (
+                        <div className="flex items-center gap-2 border-t border-gray-100 pt-2.5 dark:border-white/[0.06]">
+                          {onLaunchApp && (
+                            <button
+                              type="button"
+                              onClick={() => void onLaunchApp(app.packageName)}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 py-1.5 text-[11px] font-semibold text-gray-800 transition hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              <span>Ouvrir sur l’appareil</span>
+                            </button>
+                          )}
+                          {onUninstallApp && (
+                            <button
+                              type="button"
+                              onClick={() => void onUninstallApp(app.packageName)}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Désinstaller</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

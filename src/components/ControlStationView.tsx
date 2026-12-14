@@ -8,33 +8,23 @@ import {
   Bell,
   BookUser,
   Camera,
-  CameraOff,
   CheckCircle2,
   Clock,
-  Download,
   EyeOff,
-  Flashlight,
   Globe,
   Home,
   Image as ImageIcon,
   KeyRound,
   MapPin,
-  Maximize2,
   MessageSquare,
-  Mic,
-  MicOff,
-  Monitor,
   Moon,
-  MoreHorizontal,
   Phone,
-  Power,
   RefreshCw,
   ShieldCheck,
-  Sliders,
+  Smartphone,
   Sun,
+  Trash2,
   Video,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { normalizePairingCode } from '../crypto/cryptoEngine';
@@ -82,6 +72,7 @@ import { DnsFirewallCard } from './DnsFirewallCard';
 import { GalleryTab } from './GalleryTab';
 import { KidsloxAppsTab } from './KidsloxAppsTab';
 import { KidsloxTimeTab } from './KidsloxTimeTab';
+import { LiveMediaTab } from './LiveMediaTab';
 import { MobileHomeView } from './MobileHomeView';
 import { ParentFamilyHub } from './ParentFamilyHub';
 import { ParentPushAlertsCard } from './ParentPushAlertsCard';
@@ -97,9 +88,10 @@ interface ControlStationViewProps {
   initialCode?: string | null;
 }
 
-type ViewerTab = 'home' | 'time' | 'apps' | 'web' | 'more';
-type MoreSubTab = 'comms' | 'device' | 'location' | 'media' | 'security';
+type ViewerTab = 'home' | 'rules' | 'comms' | 'media' | 'device';
+type RulesSubTab = 'time' | 'apps' | 'web';
 type CommsSubTab = 'sms' | 'calls' | 'contacts' | 'social';
+type MediaSubTab = 'location' | 'photos' | 'live' | 'wallpaper';
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
 
@@ -128,11 +120,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
 
-  // Authentic 5-Tab Kidslox Navigation: Accueil | Temps | Applis | Web | Plus
+  // Unified Flat 5-Tab Architecture: Accueil | Règles | Comms | Médias | Appareil
   const [viewerTab, setViewerTab] = useState<ViewerTab>('home');
-  const [moreSubTab, setMoreSubTab] = useState<MoreSubTab>('comms');
+  const [rulesSubTab, setRulesSubTab] = useState<RulesSubTab>('time');
   const [commsSubTab, setCommsSubTab] = useState<CommsSubTab>('sms');
-  const [mediaSubTab, setMediaSubTab] = useState<'photos' | 'camera' | 'wallpaper'>('photos');
+  const [mediaSubTab, setMediaSubTab] = useState<MediaSubTab>('location');
   const [newPinInput, setNewPinInput] = useState('');
 
   // System & MDM State
@@ -301,11 +293,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           setViewerTab('home');
           setScreenTimeLoading(true);
           void ctrl.requestScreenTime();
+          void ctrl.sendSystemControl({ action: 'get_status' });
           window.setTimeout(() => setScreenTimeLoading(false), 8000);
         } else {
-          setViewerTab('more');
-          setMoreSubTab('media');
-          setMediaSubTab('camera');
+          setViewerTab('media');
+          setMediaSubTab('live');
         }
       },
       onAuthError: (err) => {
@@ -547,9 +539,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setStreamNotice(null);
     setPushSentFeedback(null);
     setViewerTab('home');
-    setMoreSubTab('comms');
+    setRulesSubTab('time');
     setCommsSubTab('sms');
-    setMediaSubTab('photos');
+    setMediaSubTab('location');
     setContacts([]);
     setContactsError(null);
     setSmsThreads([]);
@@ -923,7 +915,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     );
   }
 
-  /* ==================== SCREEN 2: AUTHENTIC 5-TAB KIDSLOX WORKSPACE ==================== */
+  /* ==================== SCREEN 2: UNIFIED 5-TAB CONSOLE WORKSPACE ==================== */
   const openCommsSubTab = (sub: CommsSubTab) => {
     setCommsSubTab(sub);
     if (sub === 'sms' && smsThreads.length === 0 && !smsThreadsLoading) {
@@ -937,35 +929,25 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     }
   };
 
-  const openMoreSubTab = (sub: MoreSubTab) => {
-    setMoreSubTab(sub);
-    if (sub === 'comms') {
-      openCommsSubTab(commsSubTab);
-    } else if (sub === 'device' && !systemStatus && !systemStatusLoading) {
-      void handleFetchSystemStatus();
-    } else if (sub === 'location' && !locationData && canViewLocation && !locationLoading) {
+  const openMediaSubTab = (sub: MediaSubTab) => {
+    setMediaSubTab(sub);
+    if (sub === 'location' && !locationData && canViewLocation && !locationLoading) {
       void handlePingLocation();
-    } else if (
-      sub === 'media' &&
-      mediaSubTab === 'photos' &&
-      galleryItems.length === 0 &&
-      !galleryLoading
-    ) {
+    } else if (sub === 'photos' && galleryItems.length === 0 && !galleryLoading) {
       void handleFetchGallery(0, '');
     }
   };
 
   const openTab = (tab: ViewerTab) => {
     setViewerTab(tab);
-    if (
-      (tab === 'home' || tab === 'time' || tab === 'apps' || tab === 'web') &&
-      !screenTime &&
-      !screenTimeLoading &&
-      canUseDeviceControl
-    ) {
+    if ((tab === 'home' || tab === 'rules') && !screenTime && !screenTimeLoading && canUseDeviceControl) {
       void handleFetchScreenTime();
-    } else if (tab === 'more') {
-      openMoreSubTab(moreSubTab);
+    } else if (tab === 'comms') {
+      openCommsSubTab(commsSubTab);
+    } else if (tab === 'media') {
+      openMediaSubTab(mediaSubTab);
+    } else if (tab === 'device' && !systemStatus && !systemStatusLoading) {
+      void handleFetchSystemStatus();
     }
   };
 
@@ -988,45 +970,44 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           : undefined,
     },
     {
-      id: 'time',
-      label: 'Temps',
+      id: 'rules',
+      label: 'Règles',
       Icon: Clock,
       disabled: !canUseDeviceControl,
     },
     {
-      id: 'apps',
-      label: 'Applis',
-      Icon: AppWindow,
+      id: 'comms',
+      label: 'Comms',
+      Icon: MessageSquare,
       disabled: !canUseDeviceControl,
     },
     {
-      id: 'web',
-      label: 'Web',
-      Icon: Globe,
-      disabled: !canUseDeviceControl,
+      id: 'media',
+      label: 'Médias',
+      Icon: Camera,
     },
     {
-      id: 'more',
-      label: 'Plus',
-      Icon: MoreHorizontal,
+      id: 'device',
+      label: 'Appareil',
+      Icon: Smartphone,
+      disabled: !canUseDeviceControl,
     },
   ];
 
   const handleGlobalRefresh = () => {
-    if (viewerTab !== 'more') {
+    if (viewerTab === 'home' || viewerTab === 'rules') {
       void handleFetchScreenTime();
-    } else if (moreSubTab === 'comms') {
+    } else if (viewerTab === 'comms') {
       if (commsSubTab === 'sms') void handleFetchSmsThreads();
       else if (commsSubTab === 'calls') void handleFetchCallLog();
       else if (commsSubTab === 'contacts') void handleFetchContacts();
       else void handleFetchSocialThreads();
-    } else if (moreSubTab === 'device') {
-      void handleFetchSystemStatus();
-    } else if (moreSubTab === 'location') {
-      void handlePingLocation();
-    } else if (moreSubTab === 'media' && mediaSubTab === 'photos') {
-      void handleFetchGallery(0, galleryAlbum);
+    } else if (viewerTab === 'media') {
+      if (mediaSubTab === 'location') void handlePingLocation();
+      else if (mediaSubTab === 'photos') void handleFetchGallery(0, galleryAlbum);
+      else void handleFetchScreenTime();
     } else {
+      void handleFetchSystemStatus();
       void handleFetchScreenTime();
     }
   };
@@ -1227,141 +1208,159 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   });
                 }
               }}
-              onNavigateTab={(t) => openTab(t)}
-            />
-          )}
-
-          {/* TAB 2: TEMPS & PLANNINGS (DAILY LIMIT + 7-DAY STATS + KIDSLOX SCHEDULES) */}
-          {viewerTab === 'time' && (
-            <KidsloxTimeTab
-              screenTime={screenTime}
-              onUpdateAdvanced={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setAdvancedControls(opts);
+              onNavigateTab={(t) => {
+                setViewerTab('rules');
+                setRulesSubTab(t);
+                if (!screenTime && !screenTimeLoading && canUseDeviceControl) {
+                  void handleFetchScreenTime();
+                }
               }}
             />
           )}
 
-          {/* TAB 3: APPLIS & CATÉGORIES */}
-          {viewerTab === 'apps' && (
-            <KidsloxAppsTab
-              screenTime={screenTime}
-              loading={screenTimeLoading}
-              nowMs={nowMs}
-              onApplyAppLock={async (
-                app: AppUsageEntry,
-                minutes: number,
-                explicitUntilMs?: number
-              ) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteAppLock({
-                  packageName: app.packageName,
-                  appName: app.appName,
-                  durationMinutes: minutes,
-                  untilMs: explicitUntilMs,
-                });
-              }}
-              onClearAllAppLocks={async () => {
-                setControlFeedback(null);
-                await controllerRef.current?.clearAllRemoteAppLocks();
-              }}
-              onSetAppQuota={async (app, dailyLimitMinutes) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setRemoteAppQuota({
-                  packageName: app.packageName,
-                  appName: app.appName,
-                  dailyLimitMinutes,
-                });
-              }}
-              onUpdateAdvanced={async (opts) => {
-                setControlFeedback(null);
-                await controllerRef.current?.setAdvancedControls(opts);
-              }}
-            />
-          )}
-
-          {/* TAB 4: CONTENU WEB & PARE-FEU DNS */}
-          {viewerTab === 'web' && (
-            <div className="space-y-3.5">
-              <div className="sc-card overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void controllerRef.current?.setAdvancedControls({
-                      incognitoBlockEnabled: !incognitoOn,
-                    })
-                  }
-                  className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-gray-50 dark:hover:bg-white/[0.02]"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300">
-                      <EyeOff className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                        Bloquer la navigation privée
-                      </div>
-                      <div className="truncate text-[11px] text-gray-500 dark:text-gray-400">
-                        Ferme automatiquement les onglets Incognito (Chrome, Firefox, Edge…)
-                      </div>
-                    </div>
-                  </div>
-                  <span className="sc-switch" data-checked={incognitoOn ? 'true' : 'false'}>
-                    <span className="sc-switch-thumb" />
-                  </span>
-                </button>
-              </div>
-
-              <DnsFirewallCard
-                dnsVpnEnabled={Boolean(screenTime?.dnsVpnEnabled)}
-                dnsVpnRunning={Boolean(screenTime?.dnsVpnRunning)}
-                vpnConsented={screenTime?.dnsVpnConsented ?? true}
-                dnsCategories={screenTime?.dnsCategories ?? []}
-                dnsForceSafeSearch={screenTime?.dnsForceSafeSearch ?? true}
-                dnsCoupleAppWeb={screenTime?.dnsCoupleAppWeb ?? true}
-                dnsBlacklist={screenTime?.dnsBlacklist ?? []}
-                dnsWhitelist={screenTime?.dnsWhitelist ?? []}
-                dnsBlockedKeywords={screenTime?.dnsBlockedKeywords ?? []}
-                dnsBlockedTodayCount={screenTime?.dnsBlockedTodayCount ?? 0}
-                recentDnsLogs={screenTime?.recentDnsLogs ?? []}
-                canWeaken={true}
-                onUpdateDns={async (patch) => {
-                  setControlFeedback(null);
-                  await controllerRef.current?.setAdvancedControls(patch);
-                }}
-              />
-            </div>
-          )}
-
-          {/* TAB 5: PLUS (COMMS | APPAREIL | POSITION | MÉDIAS | SÉCURITÉ) */}
-          {viewerTab === 'more' && (
+          {/* TAB 2: RÈGLES (TEMPS | APPLIS | WEB) */}
+          {viewerTab === 'rules' && (
             <div className="space-y-4">
-              <div className="sc-segment grid-cols-5">
+              <div className="sc-segment grid-cols-3">
                 {[
-                  { id: 'comms' as const, label: 'Comms', Icon: MessageSquare },
-                  { id: 'device' as const, label: 'Appareil', Icon: Sliders },
-                  { id: 'location' as const, label: 'Position', Icon: MapPin },
-                  { id: 'media' as const, label: 'Médias', Icon: Camera },
-                  { id: 'security' as const, label: 'Sécurité', Icon: ShieldCheck },
+                  { id: 'time' as const, label: 'Temps', Icon: Clock },
+                  { id: 'apps' as const, label: 'Applis', Icon: AppWindow },
+                  { id: 'web' as const, label: 'Web', Icon: Globe },
                 ].map(({ id, label, Icon }) => (
                   <button
                     key={id}
                     type="button"
-                    onClick={() => openMoreSubTab(id)}
-                    className={`inline-flex items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:text-xs ${
-                      moreSubTab === id
+                    onClick={() => setRulesSubTab(id)}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+                      rulesSubTab === id
                         ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
                         : 'text-gray-600 dark:text-gray-300'
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{label}</span>
+                    <span>{label}</span>
                   </button>
                 ))}
               </div>
 
-              {moreSubTab === 'comms' && (
+              {rulesSubTab === 'time' && (
+                <KidsloxTimeTab
+                  screenTime={screenTime}
+                  onUpdateAdvanced={async (opts) => {
+                    setControlFeedback(null);
+                    await controllerRef.current?.setAdvancedControls(opts);
+                  }}
+                />
+              )}
+
+              {rulesSubTab === 'apps' && (
+                <KidsloxAppsTab
+                  screenTime={screenTime}
+                  loading={screenTimeLoading}
+                  nowMs={nowMs}
+                  onApplyAppLock={async (
+                    app: AppUsageEntry,
+                    minutes: number,
+                    explicitUntilMs?: number
+                  ) => {
+                    setControlFeedback(null);
+                    await controllerRef.current?.setRemoteAppLock({
+                      packageName: app.packageName,
+                      appName: app.appName,
+                      durationMinutes: minutes,
+                      untilMs: explicitUntilMs,
+                    });
+                  }}
+                  onClearAllAppLocks={async () => {
+                    setControlFeedback(null);
+                    await controllerRef.current?.clearAllRemoteAppLocks();
+                  }}
+                  onSetAppQuota={async (app, dailyLimitMinutes) => {
+                    setControlFeedback(null);
+                    await controllerRef.current?.setRemoteAppQuota({
+                      packageName: app.packageName,
+                      appName: app.appName,
+                      dailyLimitMinutes,
+                    });
+                  }}
+                  onLaunchApp={async (packageName) => {
+                    setControlFeedback(null);
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'launch_app',
+                      packageName,
+                    });
+                  }}
+                  onUninstallApp={async (packageName) => {
+                    setControlFeedback(null);
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'uninstall_app',
+                      packageName,
+                    });
+                  }}
+                  onUpdateAdvanced={async (opts) => {
+                    setControlFeedback(null);
+                    await controllerRef.current?.setAdvancedControls(opts);
+                  }}
+                />
+              )}
+
+              {rulesSubTab === 'web' && (
                 <div className="space-y-3.5">
+                  <div className="sc-card overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void controllerRef.current?.setAdvancedControls({
+                          incognitoBlockEnabled: !incognitoOn,
+                        })
+                      }
+                      className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-gray-50 dark:hover:bg-white/[0.02]"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300">
+                          <EyeOff className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-gray-900 dark:text-white">
+                            Bloquer la navigation privée
+                          </div>
+                          <div className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+                            Ferme automatiquement les onglets Incognito (Chrome, Firefox, Edge…)
+                          </div>
+                        </div>
+                      </div>
+                      <span className="sc-switch" data-checked={incognitoOn ? 'true' : 'false'}>
+                        <span className="sc-switch-thumb" />
+                      </span>
+                    </button>
+                  </div>
+
+                  <DnsFirewallCard
+                    dnsVpnEnabled={Boolean(screenTime?.dnsVpnEnabled)}
+                    dnsVpnRunning={Boolean(screenTime?.dnsVpnRunning)}
+                    vpnConsented={screenTime?.dnsVpnConsented ?? true}
+                    dnsCategories={screenTime?.dnsCategories ?? []}
+                    dnsForceSafeSearch={screenTime?.dnsForceSafeSearch ?? true}
+                    dnsCoupleAppWeb={screenTime?.dnsCoupleAppWeb ?? true}
+                    dnsBlacklist={screenTime?.dnsBlacklist ?? []}
+                    dnsWhitelist={screenTime?.dnsWhitelist ?? []}
+                    dnsBlockedKeywords={screenTime?.dnsBlockedKeywords ?? []}
+                    dnsBlockedTodayCount={screenTime?.dnsBlockedTodayCount ?? 0}
+                    recentDnsLogs={screenTime?.recentDnsLogs ?? []}
+                    canWeaken={true}
+                    onUpdateDns={async (patch) => {
+                      setControlFeedback(null);
+                      await controllerRef.current?.setAdvancedControls(patch);
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: COMMS (SMS | APPELS | CONTACTS | RÉSEAUX) */}
+          {viewerTab === 'comms' && (
+            <div className="space-y-3.5">
                   <div className="sc-segment grid-cols-4">
                     {[
                       { id: 'sms' as const, label: 'SMS', Icon: MessageSquare },
@@ -1492,49 +1491,36 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       }}
                     />
                   )}
-                </div>
-              )}
+            </div>
+          )}
 
-              {moreSubTab === 'device' && (
-                <SystemCommandCard
-                  data={systemStatus}
-                  loading={systemStatusLoading}
-                  onRefresh={handleFetchSystemStatus}
-                  onSetVolume={async (stream, percent) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'set_volume',
-                      stream,
-                      percent,
-                    });
-                  }}
-                  onSetRinger={async (mode) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'set_ringer',
-                      mode,
-                    });
-                  }}
-                  onSetBrightness={async (percent) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'set_brightness',
-                      percent,
-                    });
-                  }}
-                  onLaunchApp={async (packageName) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'launch_app',
-                      packageName,
-                    });
-                  }}
-                  onUninstallApp={async (packageName) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'uninstall_app',
-                      packageName,
-                    });
-                  }}
-                />
-              )}
+          {/* TAB 4: MÉDIAS (POSITION | PHOTOS | DIRECT | ÉCRAN) */}
+          {viewerTab === 'media' && (
+            <div className="space-y-3.5">
+              <div className="sc-segment grid-cols-4">
+                {[
+                  { id: 'location' as const, label: 'Position', Icon: MapPin },
+                  { id: 'photos' as const, label: 'Photos', Icon: ImageIcon },
+                  { id: 'live' as const, label: 'Direct', Icon: Video },
+                  { id: 'wallpaper' as const, label: 'Écran', Icon: ImageIcon },
+                ].map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => openMediaSubTab(id)}
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:text-xs ${
+                      mediaSubTab === id
+                        ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                        : 'text-gray-600 dark:text-gray-300'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                ))}
+              </div>
 
-              {moreSubTab === 'location' && (
+              {mediaSubTab === 'location' ? (
                 <SimpleLocationView
                   location={locationData}
                   loading={locationLoading}
@@ -1542,54 +1528,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   canViewLocation={canViewLocation}
                   onPingLocation={handlePingLocation}
                 />
-              )}
-
-              {moreSubTab === 'media' && (
-                <div className="space-y-3.5">
-                  <div className="sc-segment grid-cols-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMediaSubTab('photos');
-                        if (galleryItems.length === 0 && !galleryLoading)
-                          void handleFetchGallery(0, '');
-                      }}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-                        mediaSubTab === 'photos'
-                          ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-                          : 'text-gray-600 dark:text-gray-300'
-                      }`}
-                    >
-                      <ImageIcon className="h-4 w-4" />
-                      <span>Photos</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMediaSubTab('camera')}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-                        mediaSubTab === 'camera'
-                          ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-                          : 'text-gray-600 dark:text-gray-300'
-                      }`}
-                    >
-                      <Video className="h-4 w-4" />
-                      <span>Caméra</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMediaSubTab('wallpaper')}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-                        mediaSubTab === 'wallpaper'
-                          ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
-                          : 'text-gray-600 dark:text-gray-300'
-                      }`}
-                    >
-                      <ImageIcon className="h-4 w-4" />
-                      <span>Fond d’écran</span>
-                    </button>
-                  </div>
-
-                  {mediaSubTab === 'wallpaper' ? (
+              ) : mediaSubTab === 'wallpaper' ? (
                     <WallpaperCard
                       onApplyWallpaper={async (base64Jpeg, target) => {
                         setControlFeedback(null);
@@ -1662,369 +1601,211 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       onDismissFeedback={() => setGalleryActionFeedback(null)}
                     />
                   ) : (
-                    <div className="space-y-3.5">
-                      {streamNotice && (
-                        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-                          <AlertTriangle className="h-4 w-4 shrink-0" />
-                          <span>{streamNotice}</span>
-                        </div>
-                      )}
-
-                      <div
-                        ref={videoContainerRef}
-                        className="sc-card relative aspect-video w-full overflow-hidden bg-black"
-                      >
-                        {isStreaming && (
-                          <div className="absolute left-3 top-3 z-20 flex items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white sc-solid-white backdrop-blur">
-                            <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
-                            <span>
-                              {mediaMode === 'screen'
-                                ? 'Écran en direct'
-                                : `Caméra ${cameraFacing === 'front' ? 'avant' : 'arrière'}`}
-                            </span>
-                          </div>
-                        )}
-
-                        <video
-                          ref={videoRef}
-                          autoPlay
-                          playsInline
-                          muted={localAudioMuted}
-                          className={`h-full w-full object-contain ${
-                            isStreaming ? 'opacity-100' : 'opacity-0'
-                          }`}
-                        />
-
-                        {!isStreaming && (
-                          <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center">
-                            <CameraOff className="h-8 w-8 text-gray-400" />
-                            <div className="mt-2 text-sm font-semibold text-white sc-solid-white">
-                              Caméra en veille
-                            </div>
-                            <div className="mt-4 flex flex-wrap justify-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => void handleWakeMedia('camera')}
-                                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white"
-                              >
-                                <Video className="h-4 w-4" />
-                                <span>Allumer caméra</span>
-                              </button>
-                              {canViewScreen && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleWakeMedia('screen')}
-                                  className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white"
-                                >
-                                  <Monitor className="h-4 w-4" />
-                                  <span>Voir l’écran</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="sc-card space-y-3 p-4">
-                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                          {!isStreaming ? (
-                            <button
-                              type="button"
-                              onClick={() => void handleWakeMedia('camera')}
-                              className="col-span-2 inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white sc-solid-white sm:col-span-1"
-                            >
-                              <Video className="h-4 w-4" />
-                              <span>Allumer</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => void controllerRef.current?.stopCameraStream()}
-                              className="col-span-2 inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 py-2.5 text-xs font-semibold text-white sc-solid-white sm:col-span-1"
-                            >
-                              <Power className="h-4 w-4" />
-                              <span>Couper</span>
-                            </button>
-                          )}
-
-                          {mediaMode === 'camera' && (
-                            <button
-                              type="button"
-                              disabled={!canSwitchCam}
-                              onClick={() => void handleToggleFacing()}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-semibold text-gray-800 disabled:opacity-35 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                              <span>{cameraFacing === 'front' ? 'Avant' : 'Arrière'}</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            disabled={!canUseAudio}
-                            onClick={() => void handleToggleRemoteMic()}
-                            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold disabled:opacity-35 ${
-                              remoteMicEnabled && canUseAudio
-                                ? 'border-emerald-600 bg-emerald-600 text-white sc-solid-white'
-                                : 'border-gray-200 bg-white text-gray-800 dark:border-white/10 dark:bg-white/[0.04] dark:text-white'
-                            }`}
-                          >
-                            {remoteMicEnabled ? (
-                              <Mic className="h-3.5 w-3.5" />
-                            ) : (
-                              <MicOff className="h-3.5 w-3.5" />
-                            )}
-                            <span>{remoteMicEnabled ? 'Micro ON' : 'Micro OFF'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void controllerRef.current?.toggleTorch(
-                                !(telemetry?.torchEnabled ?? false)
-                              )
-                            }
-                            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold ${
-                              telemetry?.torchEnabled
-                                ? 'border-amber-500 bg-amber-500 text-white sc-solid-white'
-                                : 'border-gray-200 bg-white text-gray-800 dark:border-white/10 dark:bg-white/[0.04] dark:text-white'
-                            }`}
-                          >
-                            <Flashlight className="h-3.5 w-3.5" />
-                            <span>Torche</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={!isStreaming}
-                            onClick={handleCaptureSnapshot}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-semibold text-gray-800 disabled:opacity-35 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-                          >
-                            <Camera className="h-3.5 w-3.5" />
-                            <span>Photo</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setLocalAudioMuted((m) => !m)}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-semibold text-gray-800 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-                          >
-                            {localAudioMuted ? (
-                              <VolumeX className="h-3.5 w-3.5 text-rose-500" />
-                            ) : (
-                              <Volume2 className="h-3.5 w-3.5 text-emerald-600" />
-                            )}
-                            <span>{localAudioMuted ? 'Son coupé' : 'Écouter'}</span>
-                          </button>
-
-                          {isStreaming && (
-                            <button
-                              type="button"
-                              onClick={handleFullscreen}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-semibold text-gray-800 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-                            >
-                              <Maximize2 className="h-3.5 w-3.5" />
-                              <span>Plein écran</span>
-                            </button>
-                          )}
-                        </div>
-
-                        {canUseIntercom && (
-                          <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-3 dark:border-white/[0.06]">
-                            <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
-                              Parler au haut-parleur
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (talkieActive) {
-                                  setTalkieLocked(false);
-                                  void controllerRef.current?.stopTalkie();
-                                } else {
-                                  setTalkieLocked(true);
-                                  void controllerRef.current?.startTalkie();
-                                }
-                              }}
-                              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-                                talkieActive || talkieLocked
-                                  ? 'bg-rose-600 text-white sc-solid-white'
-                                  : 'bg-slate-900 text-white sc-solid-white dark:bg-blue-600'
-                              }`}
-                            >
-                              <Mic className="h-3.5 w-3.5" />
-                              <span>{talkieActive ? 'Couper micro' : 'Parler'}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      {snapshots.length > 0 && (
-                        <div className="sc-card p-4">
-                          <div className="mb-2.5 text-xs font-semibold text-gray-900 dark:text-white">
-                            Photos capturées ({snapshots.length})
-                          </div>
-                          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                            {snapshots.map((snap) => (
-                              <div
-                                key={snap.id}
-                                className="overflow-hidden rounded-xl border border-gray-200 dark:border-white/10"
-                              >
-                                <img
-                                  src={snap.dataUrl}
-                                  alt="Capture"
-                                  className="aspect-video w-full object-cover"
-                                />
-                                <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] text-gray-500">
-                                  <span>
-                                    {new Date(snap.timestamp).toLocaleTimeString('fr-FR')}
-                                  </span>
-                                  <a
-                                    href={snap.dataUrl}
-                                    download={`capture_${snap.timestamp}.png`}
-                                    className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400"
-                                  >
-                                    <Download className="h-3 w-3" />
-                                    PNG
-                                  </a>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                    <LiveMediaTab
+                      streamNotice={streamNotice}
+                      videoContainerRef={videoContainerRef}
+                      videoRef={videoRef}
+                      isStreaming={isStreaming}
+                      mediaMode={mediaMode}
+                      cameraFacing={cameraFacing}
+                      localAudioMuted={localAudioMuted}
+                      canViewScreen={canViewScreen}
+                      canSwitchCam={canSwitchCam}
+                      canUseAudio={canUseAudio}
+                      canUseIntercom={canUseIntercom}
+                      remoteMicEnabled={remoteMicEnabled}
+                      talkieActive={talkieActive}
+                      talkieLocked={talkieLocked}
+                      telemetry={telemetry}
+                      snapshots={snapshots}
+                      onWakeMedia={handleWakeMedia}
+                      onStopStream={async () => {
+                        await controllerRef.current?.stopCameraStream();
+                      }}
+                      onToggleFacing={handleToggleFacing}
+                      onToggleRemoteMic={handleToggleRemoteMic}
+                      onToggleTorch={async () => {
+                        await controllerRef.current?.toggleTorch(!(telemetry?.torchEnabled ?? false));
+                      }}
+                      onCaptureSnapshot={handleCaptureSnapshot}
+                      onToggleLocalAudioMuted={() => setLocalAudioMuted((m) => !m)}
+                      onFullscreen={handleFullscreen}
+                      onToggleTalkie={() => {
+                        if (talkieActive) {
+                          setTalkieLocked(false);
+                          void controllerRef.current?.stopTalkie();
+                        } else {
+                          setTalkieLocked(true);
+                          void controllerRef.current?.startTalkie();
+                        }
+                      }}
+                    />
                   )}
+            </div>
+          )}
+
+          {/* TAB 5: APPAREIL & SÉCURITÉ */}
+          {viewerTab === 'device' && (
+            <div className="space-y-4">
+              <SystemCommandCard
+                data={systemStatus}
+                loading={systemStatusLoading}
+                onRefresh={handleFetchSystemStatus}
+                onSetVolume={async (stream, percent) => {
+                  await controllerRef.current?.sendSystemControl({
+                    action: 'set_volume',
+                    stream,
+                    percent,
+                  });
+                }}
+                onSetRinger={async (mode) => {
+                  await controllerRef.current?.sendSystemControl({
+                    action: 'set_ringer',
+                    mode,
+                  });
+                }}
+                onSetBrightness={async (percent) => {
+                  await controllerRef.current?.sendSystemControl({
+                    action: 'set_brightness',
+                    percent,
+                  });
+                }}
+              />
+
+              <ParentPushAlertsCard
+                familyKey={account?.familyKey}
+                childCode={fullCode}
+              />
+
+              {/* Surgical Total Accessibility & Protection Card */}
+              <div className="sc-card space-y-3 p-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
+                    <ShieldCheck className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+                      Protection chirurgicale & Accessibilité
+                    </h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Paramètres généraux & Play Store ouverts · AdminHub & onglet
+                      Administrateur verrouillés par PIN
+                    </p>
+                  </div>
                 </div>
-              )}
 
-              {moreSubTab === 'security' && (
-                <div className="space-y-4">
-                  <ParentPushAlertsCard
-                    familyKey={account?.familyKey}
-                    childCode={fullCode}
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  {[
+                    {
+                      label: 'Service d’accessibilité',
+                      ok: Boolean(ph?.accessibilityService),
+                    },
+                    {
+                      label: 'Droits administrateur',
+                      ok: Boolean(ph?.deviceAdmin),
+                    },
+                    {
+                      label: 'Données d’utilisation',
+                      ok: Boolean(ph?.usageAccess),
+                    },
+                    {
+                      label: 'Superposition écran',
+                      ok: Boolean(ph?.overlay),
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 ${
+                        item.ok
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300'
+                          : 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300'
+                      }`}
+                    >
+                      {item.ok ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                      )}
+                      <span className="truncate font-medium">{item.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Admin PIN Card */}
+              <div className="sc-card space-y-2.5 p-4">
+                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
+                  <KeyRound className="h-4 w-4 text-gray-500" />
+                  <span>Code PIN administrateur</span>
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Requis sur l’appareil pour ouvrir les réglages AdminHub, l’onglet
+                  Administrateur ou retirer l’application.
+                </p>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (newPinInput.trim().length < 4) return;
+                    setControlFeedback(null);
+                    void controllerRef.current?.setRemoteAdminPin(newPinInput.trim(), true);
+                    setNewPinInput('');
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="password"
+                    maxLength={12}
+                    value={newPinInput}
+                    onChange={(e) => setNewPinInput(e.target.value)}
+                    placeholder="Nouveau code PIN (4 à 12 car.)"
+                    className="sc-input min-w-0 flex-1"
                   />
+                  <button
+                    type="submit"
+                    disabled={newPinInput.trim().length < 4}
+                    className="shrink-0 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white disabled:opacity-35 dark:bg-blue-600"
+                  >
+                    Enregistrer
+                  </button>
+                </form>
+              </div>
 
-                  {/* Surgical Total Accessibility & Protection Card */}
-                  <div className="sc-card space-y-3 p-4">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
-                        <ShieldCheck className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
-                          Protection chirurgicale & Accessibilité
-                        </h3>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">
-                          Paramètres généraux & Play Store ouverts · AdminHub & onglet
-                          Administrateur verrouillés par PIN
+              {/* Recent Security Events */}
+              {securityEvents.length > 0 && (
+                <div className="sc-card overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-white/[0.06]">
+                    <span className="text-xs font-semibold text-gray-900 dark:text-white">
+                      Journal récent ({securityEvents.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void controllerRef.current?.clearRemoteSecurityEvents()}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-gray-500 transition hover:bg-gray-100 hover:text-rose-600 dark:text-gray-400 dark:hover:bg-white/[0.06] dark:hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Effacer</span>
+                    </button>
+                  </div>
+                  <div className="max-h-60 divide-y divide-gray-100 overflow-y-auto dark:divide-white/[0.05]">
+                    {securityEvents.slice(0, 15).map((ev) => (
+                      <div key={ev.id} className="px-4 py-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-gray-900 dark:text-white">
+                            {ev.title}
+                          </span>
+                          <span className="sc-tabular shrink-0 text-[10px] text-gray-400">
+                            {new Date(ev.timestamp).toLocaleTimeString('fr-FR', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                          {ev.detail}
                         </p>
                       </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      {[
-                        {
-                          label: 'Service d’accessibilité',
-                          ok: Boolean(ph?.accessibilityService),
-                        },
-                        {
-                          label: 'Droits administrateur',
-                          ok: Boolean(ph?.deviceAdmin),
-                        },
-                        {
-                          label: 'Données d’utilisation',
-                          ok: Boolean(ph?.usageAccess),
-                        },
-                        {
-                          label: 'Superposition écran',
-                          ok: Boolean(ph?.overlay),
-                        },
-                      ].map((item) => (
-                        <div
-                          key={item.label}
-                          className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 ${
-                            item.ok
-                              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300'
-                              : 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300'
-                          }`}
-                        >
-                          {item.ok ? (
-                            <CheckCircle2 className="h-4 w-4 shrink-0" />
-                          ) : (
-                            <AlertTriangle className="h-4 w-4 shrink-0" />
-                          )}
-                          <span className="truncate font-medium">{item.label}</span>
-                        </div>
-                      ))}
-                    </div>
+                    ))}
                   </div>
-
-                  {/* Admin PIN Card */}
-                  <div className="sc-card space-y-2.5 p-4">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
-                      <KeyRound className="h-4 w-4 text-gray-500" />
-                      <span>Code PIN administrateur</span>
-                    </div>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      Requis sur l’appareil pour ouvrir les réglages AdminHub, l’onglet
-                      Administrateur ou retirer l’application.
-                    </p>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (newPinInput.trim().length < 4) return;
-                        setControlFeedback(null);
-                        void controllerRef.current?.setRemoteAdminPin(newPinInput.trim(), true);
-                        setNewPinInput('');
-                      }}
-                      className="flex gap-2"
-                    >
-                      <input
-                        type="password"
-                        maxLength={12}
-                        value={newPinInput}
-                        onChange={(e) => setNewPinInput(e.target.value)}
-                        placeholder="Nouveau code PIN (4 à 12 car.)"
-                        className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-                      />
-                      <button
-                        type="submit"
-                        disabled={newPinInput.trim().length < 4}
-                        className="shrink-0 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white disabled:opacity-35 dark:bg-blue-600"
-                      >
-                        Enregistrer
-                      </button>
-                    </form>
-                  </div>
-
-                  {/* Recent Security Events */}
-                  {securityEvents.length > 0 && (
-                    <div className="sc-card overflow-hidden">
-                      <div className="border-b border-gray-100 px-4 py-3 text-xs font-semibold text-gray-900 dark:border-white/[0.06] dark:text-white">
-                        Journal récent ({securityEvents.length})
-                      </div>
-                      <div className="max-h-60 divide-y divide-gray-100 overflow-y-auto dark:divide-white/[0.05]">
-                        {securityEvents.slice(0, 15).map((ev) => (
-                          <div key={ev.id} className="px-4 py-2.5 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-gray-900 dark:text-white">
-                                {ev.title}
-                              </span>
-                              <span className="sc-tabular shrink-0 text-[10px] text-gray-400">
-                                {new Date(ev.timestamp).toLocaleTimeString('fr-FR', {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                              {ev.detail}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
             </div>

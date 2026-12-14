@@ -1,27 +1,19 @@
-import React, { useMemo, useState } from 'react';
-import {
-  Bell,
-  ExternalLink,
-  RefreshCw,
-  Search,
-  Smartphone,
-  Sun,
-  Trash2,
-  Volume2,
-  Wifi,
-} from 'lucide-react';
+import React, { useState } from 'react';
+import { HardDrive, RefreshCw, Smartphone, Sun, Volume2, Wifi } from 'lucide-react';
 import type { DataSystemStatusMsg } from '../types/sentinel';
 
 interface SystemCommandCardProps {
   data: DataSystemStatusMsg | null;
   loading: boolean;
-  defaultOpen?: boolean;
   onRefresh: () => Promise<void>;
   onSetVolume: (stream: 'music' | 'ring' | 'alarm', percent: number) => Promise<void>;
   onSetRinger: (mode: 'normal' | 'vibrate' | 'silent') => Promise<void>;
   onSetBrightness: (percent: number) => Promise<void>;
-  onLaunchApp: (packageName: string) => Promise<void>;
-  onUninstallApp: (packageName: string) => Promise<void>;
+}
+
+function formatGb(mb: number): string {
+  if (!mb || mb <= 0) return '—';
+  return `${(mb / 1024).toFixed(1)} Go`;
 }
 
 export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
@@ -31,22 +23,8 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
   onSetVolume,
   onSetRinger,
   onSetBrightness,
-  onLaunchApp,
-  onUninstallApp,
 }) => {
-  const [appSearch, setAppSearch] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
-
-  const filteredApps = useMemo(() => {
-    const list = data?.installedApps ?? [];
-    const q = appSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (a) =>
-        a.appName.toLowerCase().includes(q) ||
-        a.packageName.toLowerCase().includes(q)
-    );
-  }, [data?.installedApps, appSearch]);
 
   const runCmd = async (key: string, fn: () => Promise<void>) => {
     setBusyAction(key);
@@ -59,7 +37,7 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header Summary Card */}
+      {/* Hardware & Network Snapshot Card */}
       <div className="sc-card p-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -67,18 +45,19 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
               <Smartphone className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
-                Contrôle de l’appareil
+              <h3 className="truncate text-sm font-semibold text-gray-900 dark:text-white">
+                {data?.model || 'Appareil Android'}
+                {data?.androidVersion ? ` · Android ${data.androidVersion}` : ''}
               </h3>
               <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
                 <span className="inline-flex items-center gap-1 truncate">
                   <Wifi className="h-3 w-3 shrink-0" />
                   {data?.wifiSummary || 'Réseau inconnu'}
                 </span>
-                {data && (
-                  <span>
-                    · Audio {data.volumeMusic}%
-                    {data.canWriteSettings ? ` · Luminosité ${data.brightnessPct}%` : ''}
+                {data && data.totalStorageMb > 0 && (
+                  <span className="inline-flex items-center gap-1">
+                    · <HardDrive className="h-3 w-3 shrink-0" />
+                    {formatGb(data.freeStorageMb)} libres / {formatGb(data.totalStorageMb)}
                   </span>
                 )}
               </div>
@@ -97,14 +76,14 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
         </div>
       </div>
 
-      {/* Audio & Ringer Card */}
+      {/* Audio, Ringer & Brightness Card */}
       <div className="sc-card space-y-4 p-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
             <Volume2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-            <span>Volumes & Sonnerie</span>
+            <span>Audio & Sonnerie</span>
           </div>
-          <div className="sc-segment grid-cols-3 w-52">
+          <div className="sc-segment grid-cols-3 w-full sm:w-56">
             {(
               [
                 { id: 'normal', label: 'Normal' },
@@ -159,106 +138,36 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
             </div>
           ))}
         </div>
-      </div>
 
-      {/* Screen Brightness Card */}
-      <div className="sc-card space-y-2.5 p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
-            <Sun className="h-4 w-4 text-amber-500" />
-            <span>Luminosité écran</span>
+        <div className="space-y-1.5 border-t border-gray-100 pt-3.5 dark:border-white/[0.06]">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
+              <Sun className="h-4 w-4 text-amber-500" />
+              <span>Luminosité écran</span>
+            </div>
+            <span className="sc-tabular font-mono text-xs font-semibold text-gray-500 dark:text-gray-400">
+              {data?.brightnessPct ?? 50}%
+            </span>
           </div>
-          <span className="sc-tabular font-mono text-xs font-semibold text-gray-500 dark:text-gray-400">
-            {data?.brightnessPct ?? 50}%
-          </span>
+          <input
+            type="range"
+            min={5}
+            max={100}
+            step={5}
+            disabled={!data?.canWriteSettings}
+            value={data?.brightnessPct ?? 50}
+            onChange={(e) => {
+              const pct = Number(e.target.value);
+              void runCmd('brightness', () => onSetBrightness(pct));
+            }}
+            className="h-1.5 w-full cursor-pointer accent-blue-600 disabled:opacity-40"
+          />
+          {data && !data.canWriteSettings && (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              Activez « Modifier les paramètres système » sur l’appareil pour régler la luminosité.
+            </p>
+          )}
         </div>
-        <input
-          type="range"
-          min={5}
-          max={100}
-          step={5}
-          disabled={!data?.canWriteSettings}
-          value={data?.brightnessPct ?? 50}
-          onChange={(e) => {
-            const pct = Number(e.target.value);
-            void runCmd('brightness', () => onSetBrightness(pct));
-          }}
-          className="h-1.5 w-full cursor-pointer accent-blue-600 disabled:opacity-40"
-        />
-        {data && !data.canWriteSettings && (
-          <p className="text-[11px] text-amber-700 dark:text-amber-300">
-            Autorisation « Modifier les paramètres système » requise sur l’appareil.
-          </p>
-        )}
-      </div>
-
-      {/* Installed Apps Quick Launcher / Uninstaller */}
-      <div className="sc-card overflow-hidden">
-        <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-white/[0.06]">
-          <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
-            <Bell className="h-3.5 w-3.5 text-gray-500" />
-            <span>Applications ({data?.installedApps?.length ?? 0})</span>
-          </div>
-          <div className="relative w-44 sm:w-52">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
-            <input
-              type="text"
-              value={appSearch}
-              onChange={(e) => setAppSearch(e.target.value)}
-              placeholder="Filtrer…"
-              className="w-full rounded-lg border border-gray-200 bg-gray-50 py-1.5 pl-8 pr-2.5 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-            />
-          </div>
-        </div>
-
-        {filteredApps.length === 0 ? (
-          <div className="py-8 text-center text-xs text-gray-400">
-            {loading ? 'Chargement des applications…' : 'Aucune application correspondante.'}
-          </div>
-        ) : (
-          <div className="max-h-80 divide-y divide-gray-100 overflow-y-auto dark:divide-white/[0.05]">
-            {filteredApps.map((app) => (
-              <div
-                key={app.packageName}
-                className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-medium text-gray-900 dark:text-white">
-                    {app.appName}
-                  </div>
-                  <div className="truncate font-mono text-[10px] text-gray-400">
-                    {app.packageName}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void runCmd(`launch_${app.packageName}`, () => onLaunchApp(app.packageName))
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
-                    title="Ouvrir sur l’appareil"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                    <span>Ouvrir</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void runCmd(`uninst_${app.packageName}`, () => onUninstallApp(app.packageName))
-                    }
-                    className="inline-flex items-center justify-center rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-600 transition hover:bg-rose-100 disabled:opacity-40 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
-                    title="Désinstaller"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );

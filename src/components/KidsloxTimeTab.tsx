@@ -157,7 +157,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
       <div className="sc-card space-y-4 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-600 dark:bg-teal-500/15 dark:text-teal-400">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
               <Clock className="h-4.5 w-4.5" />
             </div>
             <div>
@@ -171,7 +171,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
             </div>
           </div>
           {globalDailyEffective > 0 && (
-            <span className="sc-tabular rounded-lg bg-teal-50 px-2.5 py-1 text-xs font-bold text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+            <span className="sc-tabular rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
               {capPct}%
             </span>
           )}
@@ -207,7 +207,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
             <div className="h-2 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${
-                  capPct >= 100 ? 'bg-rose-600' : capPct >= 80 ? 'bg-amber-500' : 'bg-teal-500'
+                  capPct >= 100 ? 'bg-rose-600' : capPct >= 80 ? 'bg-amber-500' : 'bg-blue-600'
                 }`}
                 style={{ width: `${Math.max(4, capPct)}%` }}
               />

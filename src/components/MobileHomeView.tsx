@@ -220,8 +220,8 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                 isLockedMode || isScheduleLocked
                   ? 'bg-rose-600'
                   : isParentMode
-                    ? 'bg-blue-600'
-                    : 'bg-teal-600'
+                    ? 'bg-emerald-600'
+                    : 'bg-blue-600'
               }`}
             >
               {isLockedMode || isScheduleLocked ? (
@@ -286,7 +286,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
             onClick={() => void onSelectMode('child')}
             className={`flex items-center justify-center gap-1.5 rounded-[10px] py-3 text-xs font-semibold transition ${
               activeMode === 'child'
-                ? 'bg-teal-600 text-white sc-solid-white shadow-sm'
+                ? 'bg-blue-600 text-white sc-solid-white shadow-sm'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
             }`}
           >
@@ -298,7 +298,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
             onClick={() => void onSelectMode('parent', modeDurationMin)}
             className={`flex items-center justify-center gap-1.5 rounded-[10px] py-3 text-xs font-semibold transition ${
               activeMode === 'parent'
-                ? 'bg-blue-600 text-white sc-solid-white shadow-sm'
+                ? 'bg-emerald-600 text-white sc-solid-white shadow-sm'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
             }`}
           >
@@ -411,7 +411,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           {globalDailyLimit > 0 ? (
             <>
               <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-gray-600 dark:text-gray-300">
-                <Gift className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                <Gift className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                 <span>Récompenses & ajustement rapide</span>
               </div>
               <div className="grid grid-cols-4 gap-1.5">
@@ -428,7 +428,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                     className={`sc-tabular rounded-xl border py-2 text-xs font-semibold transition ${
                       r.neg
                         ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
-                        : 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-300'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
                     }`}
                   >
                     {r.label}
@@ -443,7 +443,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
               className="flex w-full items-center justify-between gap-2 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
             >
               <span className="inline-flex items-center gap-1.5">
-                <Gift className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                <Gift className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                 <span>Aucune limite quotidienne définie</span>
               </span>
               <span className="font-semibold text-blue-600 dark:text-blue-400">Configurer →</span>

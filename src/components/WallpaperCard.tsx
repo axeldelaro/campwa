@@ -60,14 +60,12 @@ function renderMessageWallpaperJpeg(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle decorative glow
   const rad = ctx.createRadialGradient(w * 0.5, h * 0.44, 20, w * 0.5, h * 0.44, 340);
   rad.addColorStop(0, `${theme.accent}33`);
   rad.addColorStop(1, 'transparent');
   ctx.fillStyle = rad;
   ctx.fillRect(0, 0, w, h);
 
-  // Word-wrap headline cleanly
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 54px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
@@ -139,7 +137,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
     setSending(true);
     try {
       await onApplyWallpaper(dataUrl, target);
-      setStatus({ ok: true, text: 'Fond d’écran envoyé au smartphone !' });
+      setStatus({ ok: true, text: 'Fond d’écran appliqué sur l’appareil.' });
     } catch (err) {
       setStatus({ ok: false, text: err instanceof Error ? err.message : 'Envoi impossible.' });
     } finally {
@@ -148,24 +146,30 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
   };
 
   return (
-    <div className="space-y-3 rounded-2xl border border-white/[0.07] bg-zinc-900/65 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Smartphone className="h-4 w-4 text-sky-400" />
-            Fond d’écran à distance
-          </h3>
-          <p className="text-[11px] text-zinc-400">
-            Changez instantanément le fond d’écran d’accueil ou de verrouillage du téléphone.
-          </p>
+    <div className="sc-card space-y-4 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
+            <Smartphone className="h-4 w-4" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+              Fond d’écran à distance
+            </h3>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+              Image ou message sur l’écran d’accueil et de verrouillage
+            </p>
+          </div>
         </div>
 
-        <div className="inline-flex rounded-xl border border-white/[0.08] bg-zinc-950 p-1">
+        <div className="sc-segment grid-cols-2 w-40">
           <button
             type="button"
             onClick={() => setMode('photo')}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              mode === 'photo' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+            className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-semibold transition ${
+              mode === 'photo'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                : 'text-gray-600 dark:text-gray-300'
             }`}
           >
             <ImageIcon className="h-3.5 w-3.5" />
@@ -174,8 +178,10 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
           <button
             type="button"
             onClick={() => setMode('message')}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              mode === 'message' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+            className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-semibold transition ${
+              mode === 'message'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                : 'text-gray-600 dark:text-gray-300'
             }`}
           >
             <Type className="h-3.5 w-3.5" />
@@ -197,10 +203,10 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
             key={opt.id}
             type="button"
             onClick={() => setTarget(opt.id)}
-            className={`rounded-xl border px-2 py-1.5 text-[11px] font-medium transition ${
+            className={`rounded-xl border px-2 py-2 text-[11px] font-semibold transition ${
               target === opt.id
-                ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
-                : 'border-white/10 bg-zinc-950 text-zinc-400 hover:text-white'
+                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500/40 dark:bg-blue-500/15 dark:text-blue-300'
+                : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.03] dark:text-gray-300'
             }`}
           >
             {opt.label}
@@ -209,7 +215,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
       </div>
 
       {mode === 'photo' ? (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           <input
             ref={fileRef}
             type="file"
@@ -220,9 +226,9 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/15 bg-zinc-950/70 px-4 py-4 text-xs font-medium text-zinc-300 transition hover:border-sky-400/40 hover:text-white"
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-6 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-white/15 dark:bg-white/[0.03] dark:text-gray-200"
           >
-            <Upload className="h-4 w-4 text-sky-400" />
+            <Upload className="h-4 w-4 text-blue-600 dark:text-blue-400" />
             {previewUrl ? 'Choisir une autre image' : 'Choisir une photo sur votre appareil'}
           </button>
 
@@ -231,7 +237,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
               <img
                 src={previewUrl}
                 alt="Aperçu fond d’écran"
-                className="h-44 w-24 rounded-xl border border-white/15 object-cover shadow-lg"
+                className="h-44 w-24 rounded-xl border border-gray-200 object-cover shadow-md dark:border-white/15"
               />
             </div>
           )}
@@ -243,8 +249,8 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
             value={headline}
             onChange={(e) => setHeadline(e.target.value)}
             maxLength={90}
-            placeholder="Message principal affiché sur le fond d’écran..."
-            className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-sky-400/50"
+            placeholder="Message affiché sur le fond d’écran…"
+            className="sc-input"
           />
           <input
             type="text"
@@ -252,7 +258,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
             onChange={(e) => setSubtitle(e.target.value)}
             maxLength={48}
             placeholder="Sous-titre (optionnel)"
-            className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-sky-400/50"
+            className="sc-input"
           />
           <div className="flex flex-wrap items-center gap-1.5">
             {PRESET_THEMES.map((t) => (
@@ -260,10 +266,10 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
                 key={t.id}
                 type="button"
                 onClick={() => setThemeId(t.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
                   themeId === t.id
-                    ? 'border-white/40 bg-white/10 text-white'
-                    : 'border-white/10 bg-zinc-950 text-zinc-400 hover:text-white'
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-400/50 dark:bg-blue-500/15 dark:text-blue-200'
+                    : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.03] dark:text-gray-300'
                 }`}
               >
                 <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: t.accent }} />
@@ -278,8 +284,8 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
         <div
           className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs ${
             status.ok
-              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-              : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/10 dark:text-emerald-200'
+              : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200'
           }`}
         >
           {status.ok && <Check className="h-3.5 w-3.5 shrink-0" />}
@@ -291,10 +297,10 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({ onApplyWallpaper }
         type="button"
         disabled={sending || (mode === 'photo' ? !previewUrl : !headline.trim())}
         onClick={() => void handleApply()}
-        className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-40"
+        className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-blue-700 disabled:opacity-40"
       >
         <Send className="h-3.5 w-3.5" />
-        {sending ? 'Application en cours...' : 'Appliquer le fond d’écran'}
+        {sending ? 'Application en cours…' : 'Appliquer le fond d’écran'}
       </button>
     </div>
   );
