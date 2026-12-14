@@ -112,7 +112,6 @@ class SentinelDnsVpnService : VpnService() {
                 "Le VPN DNS local a été désactivé alors que le Pacte Geo-Vault est actif."
             )
             CameraForegroundService.notifySecurityEventExternal()
-            com.sentinelcam.app.coach.CoachEventEngine.onVpnRevoked(applicationContext)
         }
         super.onRevoke()
     }
@@ -377,21 +376,7 @@ class SentinelDnsVpnService : VpnService() {
             return DomainDecision(blocked = true, reason = "doh_bypass")
         }
 
-        // 3. Custom Blacklist (bypass if an active Coach Pass explicitly covers this app/domain!)
-        val coach = try { com.sentinelcam.app.coach.CoachStore(applicationContext) } catch (_: Throwable) { null }
-        if (coach?.coachEnabled == true) {
-            val activePasses = coach.db.queryActivePasses(System.currentTimeMillis())
-            if (activePasses.any { it.targetPkg == "__global__" }) {
-                return DomainDecision(blocked = false)
-            }
-            for (pass in activePasses) {
-                val doms = DnsBlocklistCatalog.PACKAGE_TO_DOMAINS[pass.targetPkg]
-                if (doms != null && DnsBlocklistCatalog.matchesDomainSet(domain, doms)) {
-                    return DomainDecision(blocked = false)
-                }
-            }
-        }
-
+        // 3. Custom Blacklist
         val blacklist = scStore.getDnsBlacklist()
         if (blacklist.isNotEmpty() && DnsBlocklistCatalog.matchesDomainSet(domain, blacklist)) {
             return DomainDecision(blocked = true, reason = "blacklist")
@@ -447,27 +432,7 @@ class SentinelDnsVpnService : VpnService() {
 
         val blockedPkgs = HashSet<String>()
         blockedPkgs.addAll(scStore.getBlockedAppPackages())
-        val coach = try { com.sentinelcam.app.coach.CoachStore(applicationContext) } catch (_: Throwable) { null }
-        for (r in prefs.getActiveAppLockRules(now)) {
-            if (coach?.coachEnabled == true && coach.hasActivePassFor(r.packageName, now)) continue
-            blockedPkgs.add(r.packageName)
-        }
-        // V51 Absolute App <-> Web Mirror Coupling for AI Temporary Disables, Quarantine, Opens & Session Caps!
-        if (coach?.coachEnabled == true) {
-            try {
-                for (ap in coach.db.queryAppProfiles(45)) {
-                    if (coach.hasActivePassFor(ap.packageName, now)) continue
-                    val isBlockedByProfile = ap.disabledUntilMs > now ||
-                        ap.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_QUARANTINE ||
-                        ap.sessionCooldownUntilMs > now ||
-                        (ap.maxDailyOpens > 0 && ap.opensToday > ap.maxDailyOpens) ||
-                        coach.getScrollCooldownUntilMs(ap.packageName, now) > now
-                    if (isBlockedByProfile) {
-                        blockedPkgs.add(ap.packageName)
-                    }
-                }
-            } catch (_: Throwable) {}
-        }
+        for (r in prefs.getActiveAppLockRules(now)) blockedPkgs.add(r.packageName)
 
         // If Nuclear Detox, Bedtime, Curfew, Pause, or Focus Schedule/Geofence is active -> block all social/streaming web too!
         val activeSch = scStore.getActiveScheduleNow(now)
@@ -483,7 +448,6 @@ class SentinelDnsVpnService : VpnService() {
         val out = HashSet<String>()
         for (pkg in blockedPkgs) {
             DnsBlocklistCatalog.PACKAGE_TO_DOMAINS[pkg]?.let { out.addAll(it) }
-            com.sentinelcam.app.coach.CoachScreenContextSniffer.getDomainsForAppPackage(pkg).forEach { out.add(it) }
         }
         if (strictSocialWebCut) {
             DnsBlocklistCatalog.CATEGORY_DOMAINS["social"]?.let { out.addAll(it) }
@@ -515,7 +479,6 @@ class SentinelDnsVpnService : VpnService() {
         db.insertDnsLog(domain, category, blocked, now)
         if (blocked && category != "doh_bypass") {
             scStore.recordReclaimedAction("web:$domain", "dns_$category", estimatedSavedMin = 5)
-            com.sentinelcam.app.coach.CoachEventEngine.onBlockedWebDomain(applicationContext, domain, category)
         }
     }
 

@@ -962,7 +962,7 @@ export interface DataSmsMessagesMsg {
 export interface CmdFlashScreenMsg {
   type: 'CMD_FLASH_SCREEN';
   requestId: string;
-  mode: 'text' | 'image';
+  mode: 'text' | 'image' | 'dismiss';
   text?: string;
   caption?: string;
   durationSec: number;

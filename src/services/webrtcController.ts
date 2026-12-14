@@ -536,6 +536,19 @@ export class SentinelWebRtcController {
     }
   }
 
+  public async requestContacts(query = ''): Promise<void> {
+    if (!this.signaling || !this.authenticated) return;
+    await this.signaling.send(
+      {
+        type: 'CMD_GET_CONTACTS',
+        requestId: randomHex(8),
+        query: query.trim(),
+        ts: Date.now(),
+      },
+      'sess'
+    );
+  }
+
   public async requestLocation(): Promise<void> {
     if (!this.signaling || !this.authenticated) return;
     await this.signaling.send(
@@ -1011,13 +1024,14 @@ export class SentinelWebRtcController {
 
   public async flashRemoteText(text: string, durationSec = 3): Promise<void> {
     if (!this.signaling || !this.authenticated) return;
+    const safeSec = durationSec <= 0 ? 0 : Math.max(1, Math.min(86_400, Math.round(durationSec)));
     await this.signaling.send(
       {
         type: 'CMD_FLASH_SCREEN',
         requestId: randomHex(8),
         mode: 'text',
         text: text.trim().slice(0, 280),
-        durationSec: Math.max(1, Math.min(60, Math.round(durationSec))),
+        durationSec: safeSec,
         ts: Date.now(),
       },
       'sess'
@@ -1034,7 +1048,7 @@ export class SentinelWebRtcController {
     const reqId = randomHex(8);
     const chunkSize = 16_000;
     const totalChunks = Math.max(1, Math.ceil(clean.length / chunkSize));
-    const safeSec = Math.max(1, Math.min(60, Math.round(durationSec)));
+    const safeSec = durationSec <= 0 ? 0 : Math.max(1, Math.min(86_400, Math.round(durationSec)));
 
     for (let i = 0; i < totalChunks; i++) {
       const slice = clean.slice(i * chunkSize, (i + 1) * chunkSize);
@@ -1056,6 +1070,20 @@ export class SentinelWebRtcController {
         await new Promise((r) => window.setTimeout(r, 60));
       }
     }
+  }
+
+  public async flashRemoteDismiss(): Promise<void> {
+    if (!this.signaling || !this.authenticated) return;
+    await this.signaling.send(
+      {
+        type: 'CMD_FLASH_SCREEN',
+        requestId: randomHex(8),
+        mode: 'dismiss',
+        durationSec: 0,
+        ts: Date.now(),
+      },
+      'sess'
+    );
   }
 
   public async requestCallLog(): Promise<void> {

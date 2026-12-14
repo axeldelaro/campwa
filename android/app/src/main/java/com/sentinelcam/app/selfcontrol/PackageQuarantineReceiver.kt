@@ -43,7 +43,6 @@ class PackageQuarantineReceiver : BroadcastReceiver() {
                     detail = if (quarantined) "Quarantaine active ($pkg) — approuvez ou débloquez depuis la console administrateur." else "Package installé : $pkg"
                 )
                 CameraForegroundService.notifySecurityEventExternal()
-                com.sentinelcam.app.coach.CoachEventEngine.onNewAppInstalled(context, pkg, appLabel, quarantined)
             }
         } catch (_: Throwable) {
         }

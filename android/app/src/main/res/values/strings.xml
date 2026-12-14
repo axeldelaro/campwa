@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Mimi IA</string>
-    <string name="title_activity_main">Mimi IA</string>
+    <string name="app_name">AdminHub</string>
+    <string name="title_activity_main">AdminHub</string>
     <string name="package_name">com.sentinelcam.app</string>
     <string name="custom_url_scheme">com.sentinelcam.app</string>
     <string name="device_admin_description">Protège cet appareil géré par l’administrateur contre l’arrêt ou la désinstallation sans code administrateur.</string>

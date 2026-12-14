@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BatteryCharging,
+  BookUser,
   Camera,
   CheckCircle2,
   Clock,
@@ -9,11 +10,14 @@ import {
   LayoutDashboard,
   Lock,
   MapPin,
+  MessageSquare,
+  Phone,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Sun,
   Unlock,
   Wifi,
 } from 'lucide-react';
@@ -448,7 +452,55 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         }),
     });
   }
-  if (!hasAccessibility) {
+  if (!p.contacts) {
+    missingOsSteps.push({
+      key: 'contacts',
+      label: 'Répertoire Contacts',
+      icon: BookUser,
+      action: () => runAction(() => SentinelNative.requestContactsPermission()),
+    });
+  }
+  if (!p.sms || !p.readSms) {
+    missingOsSteps.push({
+      key: 'sms',
+      label: 'Messages SMS',
+      icon: MessageSquare,
+      action: () => runAction(() => SentinelNative.requestSmsPermission()),
+    });
+  }
+  if (!p.callLog) {
+    missingOsSteps.push({
+      key: 'call-log',
+      label: 'Journal d’appels',
+      icon: Phone,
+      action: () => runAction(() => SentinelNative.requestCallLogPermission()),
+    });
+  }
+  if (!p.callScreening) {
+    missingOsSteps.push({
+      key: 'call-screening',
+      label: 'Filtrage natif des appels',
+      icon: Phone,
+      action: () => runAction(() => SentinelNative.requestCallScreeningRole()),
+    });
+  }
+  if (!p.notificationListener) {
+    missingOsSteps.push({
+      key: 'notification-listener',
+      label: 'Suivi notifications réseaux sociaux',
+      icon: Sparkles,
+      action: () => runAction(() => SentinelNative.requestNotificationListenerPermission()),
+    });
+  }
+  if (!p.writeSettings) {
+    missingOsSteps.push({
+      key: 'write-settings',
+      label: 'Luminosité & paramètres système',
+      icon: Sun,
+      action: () => runAction(() => SentinelNative.requestWriteSettingsPermission()),
+    });
+  }
+  if (!hasAccessibility || !p.sms || !p.readSms) {
     missingOsSteps.push({
       key: 'restricted-settings',
       label: 'Paramètres restreints Android 13+ (⋮ → Autoriser)',
@@ -1147,6 +1199,12 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Administration active
               </span>
+              {st?.systemStatus?.mdmDeviceOwner && (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
+                  <Lock className="h-3.5 w-3.5" />
+                  MDM système
+                </span>
+              )}
               {st?.dnsVpnEnabled && (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 font-medium text-slate-700 dark:bg-white/[0.07] dark:text-slate-200">
                   <Globe className="h-3.5 w-3.5" />

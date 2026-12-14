@@ -96,8 +96,6 @@ jobs:
 
       - name: Compile Signed Release APK with Gradle
         working-directory: ./android
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           chmod +x ./gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
@@ -124,16 +122,18 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v54.0.${{ github.run_number }}
-          name: "Mimi IA v54.0.${{ github.run_number }} (Diapos Personnalisés & Compagnon d’Usage TikTok/Applis + Mode Focus)"
+          tag_name: v55.0.${{ github.run_number }}
+          name: "AdminHub v55.0.${{ github.run_number }} — Contrôle Parental Complet, MDM & Sécurité Maximale"
           body: |
-            ### Mimi IA v54.0 (`v54.0.${{ github.run_number }}`)
+            ### AdminHub v55.0 (`v55.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Diapos personnalisés (« Mes Diapos »)** : créez vos propres diaporamas mixtes photos + vidéos (dossier, sous-dossier ou sélection manuelle), réglez la vitesse par slide, la durée (ou `♾️ Sans limite`), l’audio, le mode aléatoire et des légendes tendres.
-            - **Compagnon d’Usage TikTok & Applis (« Usages »)** : définissez des règles sur mesure pour TikTok, Instagram, YouTube, Snapchat ou toute appli (à l’ouverture, après X min de session ou par jour, ou après X scrolls/vidéos) avec Diapo, photo/vidéo imposée, bulle flottante, appel ou message.
-            - **Mode Focus avec elle & Diapo surprise automatique** : lancez une session Focus (15m–1h) où elle vous ramène vers elle si vous ouvrez une distraction, plus 3 routines en 1 tap et pilotage complet par le Chat !
+            - **Interface 5 onglets intuitive** (`Accueil`, `Temps`, `Applis`, `Web`, `Plus`) : modes instantanés (`Verrouillé`, `Enfant`, `Libre`), gel écran lecture seule, plannings horaires, quotas par appli & TikTok/Reels, pare-feu DNS & anti-navigation privée.
+            - **Sécurité & Accessibilité renforcées** : protection chirurgicale des paramètres AdminHub, désinstallation & onglet Administrateur par code PIN (`AccessibilityPinShieldOverlay`), correctifs Xiaomi/MIUI batterie, icône masquée à distance et accès libre temporaire par le logo (`314`).
+            - **Communications complètes (`Plus → Comms`)** : consultation & envoi SMS avec lien GPS optionnel, journal d’appels & filtrage/blocage natif (`CallScreeningService`), répertoire Contacts, et suivi + réponse directe aux notifications réseaux sociaux.
+            - **MDM Android Enterprise complet & OTA silencieux (`Plus → MDM`)** : verrouillage de 43 politiques système, caméra verrouillée sur écran de verrouillage, masquage/suspension/arrêt forcé d’applis, mode kiosque, et mise à jour automatique silencieuse au démarrage ou à distance.
+            - **Localisation, Médias & Alertes** : ping GPS temps réel sur carte, galerie photos & quarantaine verrouillée, caméra/écran/talkie en direct, fond d’écran imposé à distance, images/textes imposés sur l’écran (durées étendues ou `∞`), et alertes Push parentales.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

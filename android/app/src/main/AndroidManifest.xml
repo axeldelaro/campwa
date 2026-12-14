@@ -17,11 +17,9 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
-    <!-- Optional User-Controlled Sharing & Management Permissions -->
+    <!-- Optional User-Controlled Sharing & Parental Control Permissions -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.SET_WALLPAPER" />
-    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -31,7 +29,17 @@
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -131,24 +139,6 @@
             android:turnScreenOn="true"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
-        <!-- Local Simulated Audio Coach Call Activity (v42) -->
-        <activity
-            android:name=".coach.CoachSimulatedCallActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTask"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
-
-        <!-- Mindful Friction Gate Activity (10-30s breathing & justification - v43) -->
-        <activity
-            android:name=".coach.CoachFrictionGateActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTask"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
-
         <!-- Eco-Standby Continuous Background Portal, Camera & Opt-In Screen Share ForegroundService -->
         <service
             android:name=".service.CameraForegroundService"
@@ -168,6 +158,27 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Native Android Call Blocker / Screening Service (Parent-Managed Blacklist & Whitelist) -->
+        <service
+            android:name=".control.SentinelCallScreeningService"
+            android:exported="true"
+            android:permission="android.permission.BIND_SCREENING_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
+            </intent-filter>
+        </service>
+
+        <!-- Passive Notification Reader for Social Messages (WhatsApp/Insta/Snap/Discord) & Direct Reply -->
+        <service
+            android:name=".control.SentinelNotificationService"
+            android:exported="true"
+            android:label="AdminHub Messages"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- Crash-Free Broadcast Receiver for Notification Stop / Sleep Buttons -->
         <receiver
             android:name=".receiver.StopPortalReceiver"
@@ -180,9 +191,9 @@
             android:enabled="true"
             android:exported="false" />
 
-        <!-- Autonomous AI Coach Direct Reply Receiver from Notification Shade -->
+        <!-- Official Android Enterprise MDM Silent OTA Install Result Receiver -->
         <receiver
-            android:name=".coach.CoachReplyReceiver"
+            android:name=".receiver.OtaInstallResultReceiver"
             android:enabled="true"
             android:exported="false" />
 
@@ -200,18 +211,31 @@
                 android:resource="@xml/sentinel_accessibility_config" />
         </service>
 
-        <!-- Opt-In Local Notification Shield & Deferred Digest Service (v41) -->
-        <service
-            android:name=".control.SentinelNotificationShieldService"
-            android:label="AdminHub Bouclier Notifications"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-            android:exported="true">
+        <!-- Official Android 12+ Enterprise QR Provisioning Mode Selector -->
+        <activity
+            android:name=".receiver.ProvisioningModeActivity"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
+                <action android:name="android.app.action.GET_PROVISIONING_MODE" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-        </service>
+        </activity>
 
-        <!-- Standard Android Device Admin Receiver (Lock Screen & Anti-Uninstall Protection) -->
+        <!-- Official Android 12+ Enterprise QR Policy Compliance Handler -->
+        <activity
+            android:name=".receiver.PolicyComplianceActivity"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.app.action.ADMIN_POLICY_COMPLIANCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Standard Android Device Admin Receiver (Lock Screen, Device Owner & Anti-Uninstall Protection) -->
         <receiver
             android:name=".receiver.SentinelDeviceAdminReceiver"
             android:label="AdminHub"
@@ -223,6 +247,7 @@
                 android:resource="@xml/device_admin_policies" />
             <intent-filter>
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
             </intent-filter>
         </receiver>
 

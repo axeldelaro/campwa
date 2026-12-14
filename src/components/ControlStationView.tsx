@@ -5,6 +5,8 @@ import {
   ArrowLeft,
   Battery,
   BatteryCharging,
+  Bell,
+  BookUser,
   Camera,
   CameraOff,
   CheckCircle2,
@@ -18,14 +20,17 @@ import {
   KeyRound,
   MapPin,
   Maximize2,
+  MessageSquare,
   Mic,
   MicOff,
   Monitor,
   Moon,
   MoreHorizontal,
+  Phone,
   Power,
   RefreshCw,
   ShieldCheck,
+  Sliders,
   Sun,
   Video,
   Volume2,
@@ -54,22 +59,37 @@ import type {
   AppUsageEntry,
   AuthErrMsg,
   CameraFacingMode,
+  DataCallLogMsg,
   DataScreenTimeMsg,
+  DataSocialMessagesMsg,
+  DataSocialThreadsMsg,
+  DataSystemStatusMsg,
   DeviceTelemetry,
   GalleryAlbumItem,
   GalleryPhotoItem,
   MediaSourceMode,
   PortalOperationalState,
+  SharedContactItem,
   SharedLocationData,
+  SmsMessageItem,
+  SmsThreadItem,
   SnapshotItem,
+  SocialThreadItem,
 } from '../types/sentinel';
+import { CallsTab } from './CallsTab';
+import { ContactsTab } from './ContactsTab';
 import { DnsFirewallCard } from './DnsFirewallCard';
 import { GalleryTab } from './GalleryTab';
 import { KidsloxAppsTab } from './KidsloxAppsTab';
 import { KidsloxTimeTab } from './KidsloxTimeTab';
 import { MobileHomeView } from './MobileHomeView';
 import { ParentFamilyHub } from './ParentFamilyHub';
+import { ParentPushAlertsCard } from './ParentPushAlertsCard';
 import { SimpleLocationView } from './SimpleLocationView';
+import { SmsMessagesTab } from './SmsMessagesTab';
+import { SocialMessagesTab } from './SocialMessagesTab';
+import { SystemCommandCard } from './SystemCommandCard';
+import { WallpaperCard } from './WallpaperCard';
 
 interface ControlStationViewProps {
   onBrokerHealthChange: (connected: boolean, brokers: BrokerHealth[]) => void;
@@ -78,7 +98,8 @@ interface ControlStationViewProps {
 }
 
 type ViewerTab = 'home' | 'time' | 'apps' | 'web' | 'more';
-type MoreSubTab = 'location' | 'media' | 'security';
+type MoreSubTab = 'comms' | 'mdm' | 'location' | 'media' | 'security';
+type CommsSubTab = 'sms' | 'calls' | 'contacts' | 'social';
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
 
@@ -109,9 +130,45 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
 
   // Authentic 5-Tab Kidslox Navigation: Accueil | Temps | Applis | Web | Plus
   const [viewerTab, setViewerTab] = useState<ViewerTab>('home');
-  const [moreSubTab, setMoreSubTab] = useState<MoreSubTab>('location');
-  const [mediaSubTab, setMediaSubTab] = useState<'photos' | 'camera'>('photos');
+  const [moreSubTab, setMoreSubTab] = useState<MoreSubTab>('comms');
+  const [commsSubTab, setCommsSubTab] = useState<CommsSubTab>('sms');
+  const [mediaSubTab, setMediaSubTab] = useState<'photos' | 'camera' | 'wallpaper'>('photos');
   const [newPinInput, setNewPinInput] = useState('');
+
+  // System & MDM State
+  const [systemStatus, setSystemStatus] = useState<DataSystemStatusMsg | null>(null);
+  const [systemStatusLoading, setSystemStatusLoading] = useState(false);
+
+  // Contacts, SMS, Call Log & Social State
+  const [contacts, setContacts] = useState<SharedContactItem[]>([]);
+  const [contactsLoading, setContactsLoading] = useState(false);
+  const [contactsError, setContactsError] = useState<string | null>(null);
+  const [smsThreads, setSmsThreads] = useState<SmsThreadItem[]>([]);
+  const [smsThreadsLoading, setSmsThreadsLoading] = useState(false);
+  const [smsThreadsError, setSmsThreadsError] = useState<string | null>(null);
+  const [activeSmsThread, setActiveSmsThread] = useState<SmsThreadItem | null>(null);
+  const activeSmsThreadRef = useRef<SmsThreadItem | null>(null);
+  activeSmsThreadRef.current = activeSmsThread;
+  const [smsMessages, setSmsMessages] = useState<SmsMessageItem[]>([]);
+  const [smsMessagesLoading, setSmsMessagesLoading] = useState(false);
+  const [smsMessagesError, setSmsMessagesError] = useState<string | null>(null);
+  const [smsSending, setSmsSending] = useState(false);
+  const [smsSendFeedback, setSmsSendFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [smsComposeTarget, setSmsComposeTarget] = useState<{
+    phone: string;
+    name: string;
+    nonce: number;
+  } | null>(null);
+  const [callLogData, setCallLogData] = useState<DataCallLogMsg | null>(null);
+  const [callLogLoading, setCallLogLoading] = useState(false);
+  const [socialThreadsData, setSocialThreadsData] = useState<DataSocialThreadsMsg | null>(null);
+  const [socialMessagesData, setSocialMessagesData] = useState<DataSocialMessagesMsg | null>(null);
+  const [socialThreadsLoading, setSocialThreadsLoading] = useState(false);
+  const [socialMessagesLoading, setSocialMessagesLoading] = useState(false);
+  const [socialReplyFeedback, setSocialReplyFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       return (
@@ -229,7 +286,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             allowLocation: t.allowLocation ?? prev?.allowLocation ?? false,
             allowDeviceInfo: t.allowDeviceInfo ?? prev?.allowDeviceInfo ?? true,
             allowIntercom: t.allowIntercom ?? prev?.allowIntercom ?? true,
-            allowSmsRelay: false,
+            allowSmsRelay: t.allowSmsRelay ?? prev?.allowSmsRelay ?? false,
             allowDeviceControl: t.allowDeviceControl ?? prev?.allowDeviceControl ?? true,
           }));
         }
@@ -269,6 +326,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         }
       },
       onStatsUpdate: () => {},
+      onContactsData: (data) => {
+        setContactsLoading(false);
+        if (data.error) {
+          setContactsError(data.error);
+        } else {
+          setContactsError(null);
+          setContacts(data.contacts || []);
+        }
+      },
       onLocationData: (data) => {
         setLocationLoading(false);
         if (data.error || !data.location) {
@@ -277,6 +343,61 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           setLocationError(null);
           setLocationData(data.location);
         }
+      },
+      onSmsThreadsData: (data) => {
+        setSmsThreadsLoading(false);
+        if (data.error) {
+          setSmsThreadsError(data.error);
+        } else {
+          setSmsThreadsError(null);
+          setSmsThreads(data.threads || []);
+        }
+      },
+      onSmsMessagesData: (data) => {
+        setSmsMessagesLoading(false);
+        if (data.error) {
+          setSmsMessagesError(data.error);
+        } else {
+          setSmsMessagesError(null);
+          setSmsMessages(data.messages || []);
+        }
+      },
+      onSmsResult: (res) => {
+        setSmsSending(false);
+        if (res.success) {
+          setSmsSendFeedback({
+            ok: true,
+            text: `SMS envoyé vers ${res.phoneNumber}.`,
+          });
+          void ctrl.requestSmsThreads();
+          const cur = activeSmsThreadRef.current;
+          if (cur) {
+            window.setTimeout(() => {
+              void ctrl.requestSmsMessages(cur.threadId, cur.address);
+            }, 600);
+          }
+        } else {
+          setSmsSendFeedback({
+            ok: false,
+            text: res.error || 'Échec de l’envoi SMS.',
+          });
+        }
+      },
+      onCallLogData: (data) => {
+        setCallLogLoading(false);
+        setCallLogData(data);
+      },
+      onSocialThreadsData: (data) => {
+        setSocialThreadsLoading(false);
+        setSocialThreadsData(data);
+      },
+      onSocialMessagesData: (data) => {
+        setSocialMessagesLoading(false);
+        setSocialMessagesData(data);
+      },
+      onSystemStatusData: (data) => {
+        setSystemStatusLoading(false);
+        setSystemStatus(data);
       },
       onScreenTimeData: (data) => {
         setScreenTimeLoading(false);
@@ -303,6 +424,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           }
           return;
         }
+        if (res.action === 'social_reply') {
+          setSocialReplyFeedback({
+            ok: res.success,
+            text: res.error || (res.success ? 'Réponse envoyée.' : 'Échec de la réponse.'),
+          });
+          return;
+        }
         if (res.action === 'unpair_decision' && res.success && pendingUnpairCodeRef.current) {
           const targetCode = pendingUnpairCodeRef.current;
           setControlFeedback({
@@ -321,6 +449,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             time_request: 'Réponse envoyée.',
             flash_screen: res.error || 'Affiché sur l’écran.',
             advanced_controls: res.error || 'Réglage appliqué.',
+            set_wallpaper: res.error || 'Fond d’écran appliqué.',
+            call_block: res.error || 'Filtrage d’appels mis à jour.',
+            system_control: res.error || 'Commande système appliquée.',
           };
           setControlFeedback({ ok: true, text: labels[res.action] || 'Enregistré.' });
         } else {
@@ -416,8 +547,23 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setStreamNotice(null);
     setPushSentFeedback(null);
     setViewerTab('home');
-    setMoreSubTab('location');
+    setMoreSubTab('comms');
+    setCommsSubTab('sms');
     setMediaSubTab('photos');
+    setContacts([]);
+    setContactsError(null);
+    setSmsThreads([]);
+    setSmsThreadsError(null);
+    setActiveSmsThread(null);
+    setSmsMessages([]);
+    setSmsMessagesError(null);
+    setSmsSendFeedback(null);
+    setSmsComposeTarget(null);
+    setCallLogData(null);
+    setSocialThreadsData(null);
+    setSocialMessagesData(null);
+    setSocialReplyFeedback(null);
+    setSystemStatus(null);
     setGalleryItems([]);
     setQuarantineItems([]);
     setGalleryCanManageFiles(true);
@@ -588,8 +734,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const canUseAudio = accessGrant ? accessGrant.allowAudio : true;
   const canSwitchCam = accessGrant ? accessGrant.allowSwitchCamera : true;
   const canViewScreen = accessGrant ? accessGrant.allowScreenShare : false;
+  const canViewContacts = accessGrant ? accessGrant.allowContacts : true;
   const canViewLocation = accessGrant ? accessGrant.allowLocation : false;
   const canUseIntercom = accessGrant ? accessGrant.allowIntercom : true;
+  const canSendSms = accessGrant ? accessGrant.allowSmsRelay : false;
   const canUseDeviceControl = accessGrant ? accessGrant.allowDeviceControl : true;
 
   const handleFetchScreenTime = async () => {
@@ -597,6 +745,68 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setControlFeedback(null);
     await controllerRef.current?.requestScreenTime();
     window.setTimeout(() => setScreenTimeLoading(false), 8000);
+  };
+
+  const handleFetchContacts = async (query = '') => {
+    setContactsLoading(true);
+    setContactsError(null);
+    await controllerRef.current?.requestContacts(query);
+    window.setTimeout(() => setContactsLoading(false), 9000);
+  };
+
+  const handleFetchSmsThreads = async () => {
+    setSmsThreadsLoading(true);
+    setSmsThreadsError(null);
+    await controllerRef.current?.requestSmsThreads();
+    window.setTimeout(() => setSmsThreadsLoading(false), 9000);
+  };
+
+  const handleOpenSmsThread = async (thread: SmsThreadItem) => {
+    setActiveSmsThread(thread);
+    setSmsMessages([]);
+    setSmsMessagesLoading(true);
+    setSmsMessagesError(null);
+    await controllerRef.current?.requestSmsMessages(thread.threadId, thread.address);
+    window.setTimeout(() => setSmsMessagesLoading(false), 9000);
+  };
+
+  const handleSendSmsReply = async (address: string, contactName: string, body: string) => {
+    setSmsSending(true);
+    setSmsSendFeedback(null);
+    await controllerRef.current?.sendRemoteSms({
+      phoneNumber: address,
+      contactName: contactName || undefined,
+      message: body,
+      includeGpsLink: false,
+    });
+    window.setTimeout(() => setSmsSending(false), 10000);
+  };
+
+  const handleFetchCallLog = async () => {
+    setCallLogLoading(true);
+    await controllerRef.current?.requestCallLog();
+    window.setTimeout(() => setCallLogLoading(false), 9000);
+  };
+
+  const handleFetchSocialThreads = async (appFilter = '') => {
+    setSocialThreadsLoading(true);
+    await controllerRef.current?.performSocialAction({ action: 'list_threads', appFilter });
+    window.setTimeout(() => setSocialThreadsLoading(false), 9000);
+  };
+
+  const handleOpenSocialThread = async (thread: SocialThreadItem) => {
+    setSocialMessagesLoading(true);
+    await controllerRef.current?.performSocialAction({
+      action: 'get_messages',
+      threadKey: thread.threadKey,
+    });
+    window.setTimeout(() => setSocialMessagesLoading(false), 9000);
+  };
+
+  const handleFetchSystemStatus = async () => {
+    setSystemStatusLoading(true);
+    await controllerRef.current?.sendSystemControl({ action: 'get_status' });
+    window.setTimeout(() => setSystemStatusLoading(false), 9000);
   };
 
   const handlePingLocation = async () => {
@@ -714,9 +924,26 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   }
 
   /* ==================== SCREEN 2: AUTHENTIC 5-TAB KIDSLOX WORKSPACE ==================== */
+  const openCommsSubTab = (sub: CommsSubTab) => {
+    setCommsSubTab(sub);
+    if (sub === 'sms' && smsThreads.length === 0 && !smsThreadsLoading) {
+      void handleFetchSmsThreads();
+    } else if (sub === 'calls' && !callLogData && !callLogLoading) {
+      void handleFetchCallLog();
+    } else if (sub === 'contacts' && contacts.length === 0 && canViewContacts && !contactsLoading) {
+      void handleFetchContacts();
+    } else if (sub === 'social' && !socialThreadsData && !socialThreadsLoading) {
+      void handleFetchSocialThreads();
+    }
+  };
+
   const openMoreSubTab = (sub: MoreSubTab) => {
     setMoreSubTab(sub);
-    if (sub === 'location' && !locationData && canViewLocation && !locationLoading) {
+    if (sub === 'comms') {
+      openCommsSubTab(commsSubTab);
+    } else if (sub === 'mdm' && !systemStatus && !systemStatusLoading) {
+      void handleFetchSystemStatus();
+    } else if (sub === 'location' && !locationData && canViewLocation && !locationLoading) {
       void handlePingLocation();
     } else if (
       sub === 'media' &&
@@ -788,6 +1015,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const handleGlobalRefresh = () => {
     if (viewerTab !== 'more') {
       void handleFetchScreenTime();
+    } else if (moreSubTab === 'comms') {
+      if (commsSubTab === 'sms') void handleFetchSmsThreads();
+      else if (commsSubTab === 'calls') void handleFetchCallLog();
+      else if (commsSubTab === 'contacts') void handleFetchContacts();
+      else void handleFetchSocialThreads();
+    } else if (moreSubTab === 'mdm') {
+      void handleFetchSystemStatus();
     } else if (moreSubTab === 'location') {
       void handlePingLocation();
     } else if (moreSubTab === 'media' && mediaSubTab === 'photos') {
@@ -970,6 +1204,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                 setControlFeedback(null);
                 await controllerRef.current?.flashRemoteImage(base64Jpeg, durationSec, caption);
               }}
+              onFlashDismiss={async () => {
+                setControlFeedback(null);
+                await controllerRef.current?.flashRemoteDismiss();
+              }}
               onRespondTimeRequest={async (timeRequestId, approve, grantMinutes) => {
                 setControlFeedback(null);
                 await controllerRef.current?.respondTimeRequest({
@@ -1095,11 +1333,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 5: PLUS (POSITION | MÉDIAS | SÉCURITÉ & ACCESSIBILITÉ) */}
+          {/* TAB 5: PLUS (COMMS | MDM | POSITION | MÉDIAS | SÉCURITÉ) */}
           {viewerTab === 'more' && (
             <div className="space-y-4">
-              <div className="sc-segment grid-cols-3">
+              <div className="sc-segment grid-cols-5">
                 {[
+                  { id: 'comms' as const, label: 'Comms', Icon: MessageSquare },
+                  { id: 'mdm' as const, label: 'MDM', Icon: Sliders },
                   { id: 'location' as const, label: 'Position', Icon: MapPin },
                   { id: 'media' as const, label: 'Médias', Icon: Camera },
                   { id: 'security' as const, label: 'Sécurité', Icon: ShieldCheck },
@@ -1108,7 +1348,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                     key={id}
                     type="button"
                     onClick={() => openMoreSubTab(id)}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:text-xs ${
                       moreSubTab === id
                         ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
                         : 'text-gray-600 dark:text-gray-300'
@@ -1119,6 +1359,260 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   </button>
                 ))}
               </div>
+
+              {moreSubTab === 'comms' && (
+                <div className="space-y-3.5">
+                  <div className="sc-segment grid-cols-4">
+                    {[
+                      { id: 'sms' as const, label: 'SMS', Icon: MessageSquare },
+                      { id: 'calls' as const, label: 'Appels', Icon: Phone },
+                      { id: 'contacts' as const, label: 'Contacts', Icon: BookUser },
+                      { id: 'social' as const, label: 'Réseaux', Icon: Bell },
+                    ].map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => openCommsSubTab(id)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-semibold transition sm:text-xs ${
+                          commsSubTab === id
+                            ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                            : 'text-gray-600 dark:text-gray-300'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {commsSubTab === 'sms' && (
+                    <SmsMessagesTab
+                      threads={smsThreads}
+                      threadsLoading={smsThreadsLoading}
+                      threadsError={smsThreadsError}
+                      activeThread={activeSmsThread}
+                      messages={smsMessages}
+                      messagesLoading={smsMessagesLoading}
+                      messagesError={smsMessagesError}
+                      sending={smsSending}
+                      sendFeedback={smsSendFeedback}
+                      contacts={contacts}
+                      contactsLoading={contactsLoading}
+                      canSendSms={canSendSms}
+                      onRefreshThreads={handleFetchSmsThreads}
+                      onOpenThread={handleOpenSmsThread}
+                      onCloseThread={() => setActiveSmsThread(null)}
+                      onReply={handleSendSmsReply}
+                      onLoadContacts={handleFetchContacts}
+                      composeTarget={smsComposeTarget}
+                    />
+                  )}
+
+                  {commsSubTab === 'calls' && (
+                    <CallsTab
+                      data={callLogData}
+                      loading={callLogLoading}
+                      onRefresh={handleFetchCallLog}
+                      onAddBlock={async (number, label) => {
+                        await controllerRef.current?.updateCallBlockRule({
+                          action: 'add_block',
+                          number,
+                          label,
+                        });
+                      }}
+                      onRemoveBlock={async (number) => {
+                        await controllerRef.current?.updateCallBlockRule({
+                          action: 'remove_block',
+                          number,
+                        });
+                      }}
+                      onAddAllow={async (number, label) => {
+                        await controllerRef.current?.updateCallBlockRule({
+                          action: 'add_allow',
+                          number,
+                          label,
+                        });
+                      }}
+                      onRemoveAllow={async (number) => {
+                        await controllerRef.current?.updateCallBlockRule({
+                          action: 'remove_allow',
+                          number,
+                        });
+                      }}
+                      onSetFlags={async (opts) => {
+                        await controllerRef.current?.updateCallBlockRule({
+                          action: 'set_flags',
+                          ...opts,
+                        });
+                      }}
+                    />
+                  )}
+
+                  {commsSubTab === 'contacts' && (
+                    <ContactsTab
+                      contacts={contacts}
+                      loading={contactsLoading}
+                      error={contactsError}
+                      canSendSms={canSendSms}
+                      onRefresh={handleFetchContacts}
+                      onSendSmsToContact={(phone, name) => {
+                        setSmsComposeTarget({ phone, name, nonce: Date.now() });
+                        setCommsSubTab('sms');
+                        if (smsThreads.length === 0) void handleFetchSmsThreads();
+                      }}
+                    />
+                  )}
+
+                  {commsSubTab === 'social' && (
+                    <SocialMessagesTab
+                      threadsData={socialThreadsData}
+                      messagesData={socialMessagesData}
+                      loadingThreads={socialThreadsLoading}
+                      loadingMessages={socialMessagesLoading}
+                      replyFeedback={socialReplyFeedback}
+                      onDismissReplyFeedback={() => setSocialReplyFeedback(null)}
+                      onRefreshThreads={handleFetchSocialThreads}
+                      onOpenThread={handleOpenSocialThread}
+                      onReplyThread={async (threadKey, body) => {
+                        setSocialReplyFeedback(null);
+                        await controllerRef.current?.performSocialAction({
+                          action: 'reply',
+                          threadKey,
+                          body,
+                        });
+                      }}
+                      onSaveKeywords={async (keywords) => {
+                        await controllerRef.current?.performSocialAction({
+                          action: 'set_keywords',
+                          keywords,
+                        });
+                      }}
+                      onClearArchive={async () => {
+                        await controllerRef.current?.performSocialAction({ action: 'clear' });
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+
+              {moreSubTab === 'mdm' && (
+                <SystemCommandCard
+                  data={systemStatus}
+                  loading={systemStatusLoading}
+                  defaultOpen
+                  onRefresh={handleFetchSystemStatus}
+                  onSetVolume={async (stream, percent) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'set_volume',
+                      stream,
+                      percent,
+                    });
+                  }}
+                  onSetRinger={async (mode) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'set_ringer',
+                      mode,
+                    });
+                  }}
+                  onSetBrightness={async (percent) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'set_brightness',
+                      percent,
+                    });
+                  }}
+                  onLaunchApp={async (packageName) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'launch_app',
+                      packageName,
+                    });
+                  }}
+                  onUninstallApp={async (packageName) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'uninstall_app',
+                      packageName,
+                    });
+                  }}
+                  onMdmSetAppHidden={async (packageName, hidden) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_hide_app',
+                      packageName,
+                      hidden,
+                    });
+                  }}
+                  onMdmSetAppSuspended={async (packageName, suspended, message) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_suspend_app',
+                      packageName,
+                      suspended,
+                      message,
+                    });
+                  }}
+                  onMdmForceStopApp={async (packageName) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_force_stop_app',
+                      packageName,
+                    });
+                  }}
+                  onMdmClearAppData={async (packageName) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_clear_app_data',
+                      packageName,
+                    });
+                  }}
+                  onMdmSetKioskApp={async (packageName) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_kiosk_app',
+                      packageName,
+                    });
+                  }}
+                  onMdmSetOtaPolicy={async (autoOtaEnabled, forceRebootOnUpdate) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_set_ota_policy',
+                      autoOtaEnabled,
+                      forceRebootOnUpdate,
+                    });
+                  }}
+                  onMdmCheckUpdate={async () => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_check_update',
+                    });
+                  }}
+                  onMdmForceUpdate={async (forceReinstall = true) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_force_update',
+                      forceReinstall,
+                    });
+                  }}
+                  onMdmSetRestriction={async (target, enabled) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_set_restriction',
+                      target,
+                      enabled,
+                    });
+                  }}
+                  onMdmSetScreenTimeout={async (timeoutSec) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_set_screen_timeout',
+                      timeoutSec,
+                    });
+                  }}
+                  onMdmSetLockMessage={async (lockMessage) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'mdm_set_lock_message',
+                      lockMessage,
+                    });
+                  }}
+                  onMdmLockNow={async () => {
+                    await controllerRef.current?.sendSystemControl({ action: 'mdm_lock_now' });
+                  }}
+                  onMdmReboot={async () => {
+                    await controllerRef.current?.sendSystemControl({ action: 'mdm_reboot' });
+                  }}
+                  onMdmHardenAll={async () => {
+                    await controllerRef.current?.sendSystemControl({ action: 'mdm_harden_all' });
+                  }}
+                />
+              )}
 
               {moreSubTab === 'location' && (
                 <SimpleLocationView
@@ -1132,7 +1626,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
 
               {moreSubTab === 'media' && (
                 <div className="space-y-3.5">
-                  <div className="sc-segment grid-cols-2">
+                  <div className="sc-segment grid-cols-3">
                     <button
                       type="button"
                       onClick={() => {
@@ -1161,9 +1655,28 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       <Video className="h-4 w-4" />
                       <span>Caméra</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaSubTab('wallpaper')}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+                        mediaSubTab === 'wallpaper'
+                          ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                          : 'text-gray-600 dark:text-gray-300'
+                      }`}
+                    >
+                      <ImageIcon className="h-4 w-4" />
+                      <span>Fond d’écran</span>
+                    </button>
                   </div>
 
-                  {mediaSubTab === 'photos' ? (
+                  {mediaSubTab === 'wallpaper' ? (
+                    <WallpaperCard
+                      onApplyWallpaper={async (base64Jpeg, target) => {
+                        setControlFeedback(null);
+                        await controllerRef.current?.setRemoteWallpaper(base64Jpeg, target);
+                      }}
+                    />
+                  ) : mediaSubTab === 'photos' ? (
                     <GalleryTab
                       items={galleryItems}
                       quarantineItems={quarantineItems}
@@ -1466,6 +1979,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
 
               {moreSubTab === 'security' && (
                 <div className="space-y-4">
+                  <ParentPushAlertsCard
+                    familyKey={account?.familyKey}
+                    childCode={fullCode}
+                  />
+
                   {/* Surgical Total Accessibility & Protection Card */}
                   <div className="sc-card space-y-3 p-4">
                     <div className="flex items-center gap-2.5">

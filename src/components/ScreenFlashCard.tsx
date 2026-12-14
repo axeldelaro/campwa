@@ -11,6 +11,7 @@ import {
 interface ScreenFlashCardProps {
   onFlashText: (text: string, durationSec: number) => Promise<void>;
   onFlashImage: (base64Jpeg: string, durationSec: number, caption: string) => Promise<void>;
+  onFlashDismiss?: () => Promise<void>;
   onSendMandatoryMessage?: (text: string) => Promise<void>;
   onClearMandatoryMessage?: () => Promise<void>;
   mandatoryPending?: boolean;
@@ -55,6 +56,7 @@ async function compressFileToBase64Jpeg(
 export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
   onFlashText,
   onFlashImage,
+  onFlashDismiss,
   onSendMandatoryMessage,
   onClearMandatoryMessage,
   mandatoryPending = false,
@@ -88,7 +90,7 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
     e.preventDefault();
     setSending(true);
     try {
-      const sec = Math.max(1, Math.min(60, durationSec));
+      const sec = durationSec <= 0 ? 0 : Math.max(1, Math.min(86_400, Math.round(durationSec)));
       if (mode === 'image') {
         if (!imagePreview) return;
         await onFlashImage(imagePreview, sec, caption.trim());
@@ -267,19 +269,26 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
         {/* Duration + Submit */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           {mode !== 'mandatory' ? (
-            <div className="flex items-center gap-1.5">
-              {[5, 10, 30, 60].map((s) => (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { s: 5, label: '5s' },
+                { s: 10, label: '10s' },
+                { s: 30, label: '30s' },
+                { s: 60, label: '1m' },
+                { s: 180, label: '3m' },
+                { s: 0, label: '∞' },
+              ].map((opt) => (
                 <button
-                  key={s}
+                  key={opt.s}
                   type="button"
-                  onClick={() => setDurationSec(s)}
+                  onClick={() => setDurationSec(opt.s)}
                   className={`sc-tabular rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                    durationSec === s
+                    durationSec === opt.s
                       ? 'border-blue-600 bg-blue-600 text-white sc-solid-white'
                       : 'border-gray-200 bg-white text-gray-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300'
                   }`}
                 >
-                  {s}s
+                  {opt.label}
                 </button>
               ))}
             </div>
@@ -289,14 +298,32 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
             </span>
           )}
 
-          <button
-            type="submit"
-            disabled={sending || (mode === 'image' ? !imagePreview : !text.trim())}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-40"
-          >
-            <Send className="h-3.5 w-3.5" />
-            <span>{sending ? 'Envoi…' : 'Afficher'}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {mode !== 'mandatory' && onFlashDismiss && (
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => {
+                  setSending(true);
+                  void onFlashDismiss().finally(() => {
+                    window.setTimeout(() => setSending(false), 300);
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-100 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Retirer</span>
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={sending || (mode === 'image' ? !imagePreview : !text.trim())}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-40"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{sending ? 'Envoi…' : 'Afficher'}</span>
+            </button>
+          </div>
         </div>
       </form>
     </div>

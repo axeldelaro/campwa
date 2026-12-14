@@ -17,42 +17,30 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Triple-Fail-Safe Fallback Activity for Fullscreen Flash Text / Image Overlays.
  * Used automatically whenever WindowManager overlay permission is missing or OEM-restricted,
- * or when waking over the lock screen. Always self-closes after [1..60] seconds.
+ * or when waking over the lock screen. Supports timed [1..86400s] or unlimited (0) until dismissed.
  */
 class FlashOverlayActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var displayedBitmap: Bitmap? = null
     private var autoFinishAtMs: Long = 0L
-    private var activeFinishedCallback: (() -> Unit)? = null
-    private var callbackFired = false
 
     private val primaryFinish = Runnable {
-        fireCallbackOnce()
         if (!isFinishing && !isDestroyed) finish()
     }
     private val watchdogFinish = Runnable {
-        fireCallbackOnce()
         if (!isFinishing && !isDestroyed) finishAffinityOrSelf()
-    }
-
-    private fun fireCallbackOnce() {
-        if (callbackFired) return
-        callbackFired = true
-        val cb = activeFinishedCallback
-        activeFinishedCallback = null
-        if (cb != null) {
-            try { cb.invoke() } catch (_: Throwable) {}
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeInstance = WeakReference(this)
         applyWakeFlags()
         renderPendingPayload()
     }
@@ -73,7 +61,6 @@ class FlashOverlayActivity : AppCompatActivity() {
     override fun onDestroy() {
         handler.removeCallbacks(primaryFinish)
         handler.removeCallbacks(watchdogFinish)
-        fireCallbackOnce()
         recycleBitmap()
         super.onDestroy()
     }
@@ -105,9 +92,7 @@ class FlashOverlayActivity : AppCompatActivity() {
             return
         }
 
-        val safeSec = payload.durationSec.coerceIn(1, 180)
-        activeFinishedCallback = payload.onFinished
-        callbackFired = false
+        val safeSec = if (payload.durationSec <= 0) 0 else payload.durationSec.coerceIn(1, 86_400)
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
@@ -185,9 +170,13 @@ class FlashOverlayActivity : AppCompatActivity() {
 
         setContentView(root)
         val durationMs = safeSec * 1000L
-        autoFinishAtMs = System.currentTimeMillis() + durationMs
-        handler.postDelayed(primaryFinish, durationMs)
-        handler.postDelayed(watchdogFinish, durationMs + 1500L)
+        if (durationMs > 0L) {
+            autoFinishAtMs = System.currentTimeMillis() + durationMs
+            handler.postDelayed(primaryFinish, durationMs)
+            handler.postDelayed(watchdogFinish, durationMs + 1500L)
+        } else {
+            autoFinishAtMs = 0L
+        }
     }
 
     private fun decodeScaledBitmap(bytes: ByteArray): Bitmap? {
@@ -232,11 +221,21 @@ class FlashOverlayActivity : AppCompatActivity() {
             val text: String = "",
             val imageBytes: ByteArray? = null,
             val caption: String = "",
-            val durationSec: Int = 3,
-            val onFinished: (() -> Unit)? = null
+            val durationSec: Int = 3
         )
 
         private val pendingPayload = AtomicReference<FlashPayload?>(null)
+        private var activeInstance: WeakReference<FlashOverlayActivity>? = null
+
+        fun dismissActive() {
+            Handler(Looper.getMainLooper()).post {
+                val act = activeInstance?.get()
+                if (act != null && !act.isFinishing && !act.isDestroyed) {
+                    act.finish()
+                }
+                activeInstance = null
+            }
+        }
 
         fun launch(context: Context, payload: FlashPayload): Boolean {
             return try {

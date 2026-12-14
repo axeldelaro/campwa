@@ -1,7 +1,6 @@
 package com.sentinelcam.app.control
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -18,14 +17,9 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import com.sentinelcam.app.MainActivity
-import com.sentinelcam.app.coach.CoachEventEngine
-import com.sentinelcam.app.coach.CoachNotificationHelper
-import com.sentinelcam.app.coach.CoachStore
 import com.sentinelcam.app.service.CameraForegroundService
 import com.sentinelcam.app.storage.PortalPreferences
 
@@ -73,14 +67,7 @@ object AccessibilityPinShieldOverlay {
                 return
             }
 
-            val coach = try { CoachStore(ctx) } catch (_: Throwable) { null }
-            if (!prefs.parentManaged && coach?.coachEnabled != true) {
-                hide()
-                return
-            }
-            if (coach?.coachEnabled == true && activeMode != AppBlockActivity.MODE_BYPASS && activeMode != AppBlockActivity.MODE_MANDATORY_MSG &&
-                coach.hasActivePassFor(activePkg, now)
-            ) {
+            if (!prefs.parentManaged) {
                 hide()
                 return
             }
@@ -88,40 +75,6 @@ object AccessibilityPinShieldOverlay {
             val stillBlocked = when (activeMode) {
                 AppBlockActivity.MODE_BYPASS -> prefs.settingsUnlockUntilMs <= now
                 AppBlockActivity.MODE_MANDATORY_MSG -> prefs.isMandatoryMessagePending()
-                AppBlockActivity.MODE_DETOX -> {
-                    val sc = try { com.sentinelcam.app.selfcontrol.SelfControlStore(ctx) } catch (_: Throwable) { null }
-                    activeUntilMs = sc?.nuclearDetoxUntilMs ?: 0L
-                    activeUntilMs > now
-                }
-                AppBlockActivity.MODE_SEDENTARY -> {
-                    val c = coach
-                    if (c != null && c.coachEnabled && c.sedentaryLockActive) {
-                        val done = c.getSedentaryStepsDone()
-                        val req = c.sedentaryRequiredSteps
-                        countdownTv?.text = "$done / $req pas"
-                        done < req
-                    } else {
-                        false
-                    }
-                }
-                AppBlockActivity.MODE_PICKUP_COOLDOWN -> {
-                    activeUntilMs = coach?.pickupCooldownUntilMs ?: 0L
-                    coach?.coachEnabled == true && activeUntilMs > now
-                }
-                AppBlockActivity.MODE_SCROLL_QUOTA -> {
-                    activeUntilMs = coach?.getScrollCooldownUntilMs(activePkg, now) ?: 0L
-                    coach?.coachEnabled == true && activeUntilMs > now
-                }
-                AppBlockActivity.MODE_DRIP_FEED -> {
-                    val c = coach
-                    if (c != null && c.coachEnabled && c.dripFeedEnabled) {
-                        val rem = com.sentinelcam.app.coach.CoachDripFeedEngine.getRemainingSliceSecForUi(c, now)
-                        activeUntilMs = com.sentinelcam.app.coach.CoachDripFeedEngine.getNextWindowAtMsForUi(c, now)
-                        rem <= 0 && activeUntilMs > now
-                    } else {
-                        false
-                    }
-                }
                 AppBlockActivity.MODE_PAUSE -> {
                     activeUntilMs = prefs.screenPausedUntilMs
                     activeUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
@@ -164,11 +117,6 @@ object AccessibilityPinShieldOverlay {
                     activeUntilMs = prefs.reelsCooldownUntilMs
                     activeUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now
                 }
-                AppBlockActivity.MODE_SCHOOL -> {
-                    activeUntilMs = prefs.schoolModeUntilMs
-                    activeUntilMs > now && prefs.getEffectiveFreeModeUntilMs(now) <= now &&
-                        !prefs.getSchoolAllowedPackages().contains(activePkg)
-                }
                 AppBlockActivity.MODE_QUOTA -> {
                     if (prefs.getEffectiveFreeModeUntilMs(now) > now) {
                         false
@@ -200,7 +148,7 @@ object AccessibilityPinShieldOverlay {
             }
 
             val tv = countdownTv
-            if (tv != null && tv.visibility == View.VISIBLE && activeMode != AppBlockActivity.MODE_SEDENTARY && activeUntilMs > now) {
+            if (tv != null && tv.visibility == View.VISIBLE && activeUntilMs > now) {
                 tv.text = formatRemaining((activeUntilMs - now).coerceAtLeast(0L))
             }
             mainHandler.postDelayed(this, 1_000L)
@@ -257,9 +205,6 @@ object AccessibilityPinShieldOverlay {
         val uiCtx = a11yCtx ?: appCtx
         val wm = if (useA11y) a11yWm!! else appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val prefs = PortalPreferences(appCtx)
-        val coach = CoachStore(appCtx)
-        val coachActive = coach.coachEnabled
-        val coachName = coach.coachName
         val density = uiCtx.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
@@ -365,77 +310,17 @@ object AccessibilityPinShieldOverlay {
                 subtitle = "La limite quotidienne de cette application est atteinte.",
                 showTimer = false
             )
-            AppBlockActivity.MODE_SCHOOL -> ShieldCopy(
-                badge = "MODE FOCUS ACTIF",
-                color = "#0284C7",
-                title = "${label.ifBlank { "Application" }} en pause Focus",
-                subtitle = "Seules les applications essentielles restent ouvertes pendant cette session Focus.",
-                showTimer = untilMs > System.currentTimeMillis()
-            )
-            AppBlockActivity.MODE_REELS -> ShieldCopy(
-                badge = "PAUSE ANTI-SCROLL",
-                color = "#D97706",
-                title = "Pause vidéos courtes sur ${label.ifBlank { "l’application" }}",
-                subtitle = "Limite de vidéos courtes atteinte. Prends quelques minutes pour décrocher !",
-                showTimer = untilMs > System.currentTimeMillis()
-            )
-            AppBlockActivity.MODE_DETOX -> ShieldCopy(
-                badge = "DÉTOX NUCLÉAIRE",
-                color = "#E11D48",
-                title = "Détox en cours",
-                subtitle = "Toutes les applis non essentielles sont mises en pause jusqu’à la fin de la détox.",
-                showTimer = untilMs > System.currentTimeMillis()
-            )
-            AppBlockActivity.MODE_SEDENTARY -> ShieldCopy(
-                badge = "PAUSE MOUVEMENT",
-                color = "#0D9488",
-                title = "Marche un peu pour rouvrir !",
-                subtitle = "Lève-toi et fais tes ${coach.sedentaryRequiredSteps} pas réels (${coach.getSedentaryStepsDone()}/${coach.sedentaryRequiredSteps} faits) — ça rouvre automatiquement.",
-                showTimer = true
-            )
-            AppBlockActivity.MODE_PICKUP_COOLDOWN -> ShieldCopy(
-                badge = "PAUSE DÉVERROUILLAGES",
-                color = "#D97706",
-                title = "Trop d’ouvertures cette heure",
-                subtitle = "Petite pause de quelques minutes pour souffler loin des distractions.",
-                showTimer = untilMs > System.currentTimeMillis()
-            )
-            AppBlockActivity.MODE_SCROLL_QUOTA -> ShieldCopy(
-                badge = "QUOTA SWIPES ATTEINT",
-                color = "#DB2777",
-                title = "Pause scroll sur ${label.ifBlank { "l’application" }}",
-                subtitle = "Tu as atteint ta limite de swipes ! Reviens nous voir dans le chat ou fais une pause.",
-                showTimer = untilMs > System.currentTimeMillis()
-            )
-            AppBlockActivity.MODE_DRIP_FEED -> ShieldCopy(
-                badge = "MODE COMPTE-GOUTTES",
-                color = "#0284C7",
-                title = "Tranche terminée sur ${label.ifBlank { "l’application" }}",
-                subtitle = "Ta tranche de ${coach.dripSliceMin} min est écoulée. Viens négocier un pass dans le chat ou attends la prochaine fenêtre !",
-                showTimer = untilMs > System.currentTimeMillis()
-            )
-            AppBlockActivity.MODE_CURFEW -> ShieldCopy(
-                badge = "MODE NUIT",
-                color = "#4338CA",
-                title = "Bonne nuit · Mode Nuit actif",
-                subtitle = "Les distractions dorment jusqu’à demain matin. Tu peux toujours venir nous écrire dans le chat !",
-                showTimer = untilMs > System.currentTimeMillis()
-            )
             else -> ShieldCopy(
                 badge = "APPLICATION VERROUILLÉE",
                 color = "#2563EB",
                 title = "${label.ifBlank { "Application" }} verrouillée",
-                subtitle = if (coachActive) "Viens m’écrire dans le chat si tu veux que je te l’ouvre !" else "Application restreinte par l’administrateur.",
+                subtitle = "Application restreinte par l’administrateur.",
                 showTimer = untilMs > System.currentTimeMillis()
             )
         }
 
         val badgeView = TextView(uiCtx).apply {
-            text = if (coachActive && !isBypassMode) {
-                "${coachName.uppercase()} · ${coach.getMoodLabelFr().uppercase()}"
-            } else {
-                badgeText
-            }
+            text = badgeText
             textSize = 11f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(Color.parseColor(badgeColor))
@@ -444,25 +329,6 @@ object AccessibilityPinShieldOverlay {
                 setColor(Color.parseColor("#F8FAFC"))
                 cornerRadius = dp(99).toFloat()
                 setStroke(dp(1), Color.parseColor("#E2E8F0"))
-            }
-        }
-        if (coachActive) {
-            val rawBmp = coach.loadAvatarBitmap(220)
-            if (rawBmp != null) {
-                val circ = CoachNotificationHelper.toCircularBitmap(rawBmp)
-                if (circ !== rawBmp) {
-                    try { rawBmp.recycle() } catch (_: Throwable) {}
-                }
-                val avatarIv = ImageView(uiCtx).apply {
-                    setImageBitmap(circ)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                }
-                card.addView(
-                    avatarIv,
-                    LinearLayout.LayoutParams(dp(76), dp(76)).apply {
-                        bottomMargin = dp(12)
-                    }
-                )
             }
         }
         card.addView(badgeView)
@@ -477,18 +343,8 @@ object AccessibilityPinShieldOverlay {
         }
         card.addView(titleView)
 
-        val coachSubtitle = if (coachActive && !isBypassMode && !isMandatoryMode) {
-            when (coach.getMoodState()) {
-                CoachStore.MOOD_INFLEXIBLE -> "$coachName verrouille cet accès. Pas de passe-droit — viens négocier ou passe à autre chose."
-                CoachStore.MOOD_SEVERITE -> "$coachName garde cet accès fermé pour le moment. Solde disponible : ${coach.balance} ${coach.currencyLabel}."
-                else -> "Accès contrôlé par $coachName. Tu peux lui demander un pass dans le chat (solde : ${coach.balance} ${coach.currencyLabel})."
-            }
-        } else {
-            subtitleText
-        }
-
         val subtitleView = TextView(uiCtx).apply {
-            text = coachSubtitle
+            text = subtitleText
             textSize = 13f
             setTextColor(Color.parseColor("#475569"))
             gravity = Gravity.CENTER
@@ -564,59 +420,34 @@ object AccessibilityPinShieldOverlay {
             )
         }
 
-        // Negotiate with Coach (or "+15 min" in Legacy Parent Console mode)
+        // "+15 min" button for child app/time blocks (not on Settings anti-tamper or Mandatory Message)
         if (!isBypassMode && !isMandatoryMode) {
             val reqBtn = Button(uiCtx).apply {
-                text = if (coachActive) "Négocier avec $coachName" else "Demander +15 min à l’administrateur"
+                text = "Demander +15 min à l’administrateur"
                 isAllCaps = false
                 textSize = 13f
                 setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (coachActive) "#FFFFFF" else "#0F172A"))
+                setTextColor(Color.parseColor("#0F172A"))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor(if (coachActive) "#0F172A" else "#F1F5F9"))
+                    setColor(Color.parseColor("#F1F5F9"))
                     cornerRadius = dp(12).toFloat()
-                    if (!coachActive) setStroke(dp(1), Color.parseColor("#CBD5E1"))
+                    setStroke(dp(1), Color.parseColor("#CBD5E1"))
                 }
                 setPadding(dp(16), dp(11), dp(16), dp(11))
                 setOnClickListener {
-                    if (coachActive) {
-                        val targetPkg = if (mode == AppBlockActivity.MODE_PAUSE || mode == AppBlockActivity.MODE_SCHEDULE) {
-                            "__global__"
-                        } else {
-                            pkg.ifBlank { "__global__" }
-                        }
-                        val targetName = if (mode == AppBlockActivity.MODE_PAUSE || mode == AppBlockActivity.MODE_SCHEDULE) {
-                            "l’appareil"
-                        } else {
-                            label.ifBlank { "cette appli" }
-                        }
-                        coach.pendingNegotiatePkg = targetPkg
-                        coach.pendingNegotiateAppName = targetName
-                        CoachEventEngine.notifyCoachStateChanged()
-                        hide()
-                        try {
-                            val chatIntent = Intent(appCtx, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                putExtra("open_coach_chat", true)
-                            }
-                            appCtx.startActivity(chatIntent)
-                        } catch (_: Throwable) {
-                        }
+                    val targetPkg = if (mode == AppBlockActivity.MODE_PAUSE || mode == AppBlockActivity.MODE_SCHEDULE) {
+                        "__global__"
                     } else {
-                        val targetPkg = if (mode == AppBlockActivity.MODE_PAUSE || mode == AppBlockActivity.MODE_SCHEDULE) {
-                            "__global__"
-                        } else {
-                            pkg.ifBlank { "__global__" }
-                        }
-                        val targetName = if (mode == AppBlockActivity.MODE_PAUSE || mode == AppBlockActivity.MODE_SCHEDULE) {
-                            "Appareil"
-                        } else {
-                            label.ifBlank { "Application" }
-                        }
-                        CameraForegroundService.submitTimeExtensionRequest(appCtx, targetPkg, targetName, 15)
-                        isEnabled = false
-                        text = "Demande envoyée ✓"
+                        pkg.ifBlank { "__global__" }
                     }
+                    val targetName = if (mode == AppBlockActivity.MODE_PAUSE || mode == AppBlockActivity.MODE_SCHEDULE) {
+                        "Appareil"
+                    } else {
+                        label.ifBlank { "Application" }
+                    }
+                    CameraForegroundService.submitTimeExtensionRequest(appCtx, targetPkg, targetName, 15)
+                    isEnabled = false
+                    text = "Demande envoyée ✓"
                 }
             }
             card.addView(
@@ -628,8 +459,8 @@ object AccessibilityPinShieldOverlay {
             )
         }
 
-        // Tactile Built-in PIN Keypad (on Settings anti-tamper, or legacy parent console locks)
-        if (hasPin && !isMandatoryMode && (!coachActive || isBypassMode)) {
+        // Tactile Built-in PIN Keypad (works 100% without soft keyboard focus bugs on MIUI/OneUI!)
+        if (hasPin && !isMandatoryMode) {
             val pinSection = LinearLayout(uiCtx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL

@@ -7,9 +7,6 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import com.sentinelcam.app.coach.CoachEventEngine
-import com.sentinelcam.app.coach.CoachStore
-import com.sentinelcam.app.coach.CoachTelemetryAnalyzer
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.storage.PortalPreferences
 import java.text.SimpleDateFormat
@@ -37,7 +34,6 @@ class AppLockMonitor(
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val handler = Handler(Looper.getMainLooper())
     private val scStore = SelfControlStore(appContext)
-    private val coachStore = CoachStore(appContext)
 
     @Volatile
     private var started = false
@@ -66,10 +62,6 @@ class AppLockMonitor(
 
     private val a11yWindowListener = object : SentinelAccessibilityService.WindowEventListener {
         override fun onWindowChanged(packageName: String) {
-            CoachTelemetryAnalyzer.notifyForegroundPackage(packageName)
-            if (coachStore.coachEnabled) {
-                CoachEventEngine.onLiveForegroundAppChanged(appContext, packageName)
-            }
             if (!started || !screenInteractive) return
             handler.removeCallbacks(quotaDeadlineRunnable)
             if (packageName != lastObservedFgPkg || prefs.multiWindowGuardEnabled) {
@@ -91,7 +83,6 @@ class AppLockMonitor(
                     activeSessionStartMs = 0L
                     AccessibilityPinShieldOverlay.hide()
                     ScreenTimeHelper.notifyScreenOff()
-                    com.sentinelcam.app.coach.CoachDripFeedEngine.notifyLeftDistraction(System.currentTimeMillis(), coachStore)
                     handler.removeCallbacks(pollRunnable)
                     handler.removeCallbacks(quotaDeadlineRunnable)
                 }
@@ -168,12 +159,10 @@ class AppLockMonitor(
                 scStore.getWeeklySchedules().isNotEmpty()
             )
 
-        val v43HasWork = coachStore.coachEnabled
-
         if (!lostEnabled && !mandatoryPending &&
             pausedUntil == 0L && !curfewConfigured && !hasEnabledSchedules &&
             schoolUntil == 0L && reelsCooldownUntil == 0L && globalCapMin == 0 && blockedCats.isEmpty() &&
-            rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !scHasAnyWork && !v43HasWork
+            rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && !scHasAnyWork
         ) {
             return // 0% CPU idle
         }
@@ -197,20 +186,6 @@ class AppLockMonitor(
             candidates.add(usageFg)
         }
         val detectedFg = a11yPkg?.takeIf { it.isNotEmpty() } ?: usageFg
-
-        // #14 Persistent Audio Volume Cap enforcement at 0ms on foreground app switch
-        if (coachStore.coachEnabled && coachStore.volumeCapEnabled) {
-            com.sentinelcam.app.coach.CoachAudioControlHelper.enforceVolumeCapIfApplicable(
-                appContext,
-                coachStore,
-                detectedFg.orEmpty()
-            )
-        }
-        if (coachStore.coachEnabled && coachStore.dripFeedEnabled &&
-            (detectedFg.isNullOrEmpty() || !coachStore.isDistractionPackage(detectedFg))
-        ) {
-            com.sentinelcam.app.coach.CoachDripFeedEngine.notifyLeftDistraction(now, coachStore)
-        }
 
         if (lostEnabled) {
             val isCallApp = candidates.any {
@@ -250,260 +225,6 @@ class AppLockMonitor(
             // Surgical Accessibility guards ONLY AdminHub settings & the Device Admin ("Administrateur") tab!
             if (ScreenTimeHelper.isProtectedSystemPackage(appContext, fgPkg)) continue
             if (ScreenTimeHelper.isSettingsOrStorePackage(fgPkg)) continue
-
-            // Nuclear Detox Mode overrides ALL passes (even paid passes) for non-essential apps!
-            if (coachStore.coachEnabled) {
-                val coachDetoxUntil = scStore.nuclearDetoxUntilMs
-                if (coachDetoxUntil > now && !scStore.getNuclearWhitelistPackages().contains(fgPkg)) {
-                    val fgNameDetox = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
-                    launchShield(AppBlockActivity.MODE_DETOX, fgPkg, fgNameDetox, coachDetoxUntil)
-                    break
-                }
-            }
-
-            // v37/v47: Honor active paid/AI-unlocked Coach Passes at 0 ms (bypasses ALL locks, categories, drip-feed, cooldowns & friction!)
-            if (coachStore.hasActivePassFor(fgPkg, now)) continue
-
-            // Check explicit App Lock & Blocked Categories BEFORE Drip-Feed so locked apps show the exact right shield!
-            val directLockHit = rules.firstOrNull { it.packageName == fgPkg }
-            if (directLockHit != null) {
-                launchShield(
-                    mode = AppBlockActivity.MODE_APP_LOCK,
-                    pkg = directLockHit.packageName,
-                    appName = directLockHit.appName,
-                    untilMs = directLockHit.blockedUntilMs
-                )
-                break
-            }
-            if (blockedCats.isNotEmpty()) {
-                val directCat = ScreenTimeHelper.getAppCategoryForPackage(appContext, fgPkg)
-                if (directCat != null && blockedCats.contains(directCat)) {
-                    launchShield(
-                        mode = AppBlockActivity.MODE_CATEGORY,
-                        pkg = fgPkg,
-                        appName = "${ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)} (${ScreenTimeHelper.getCategoryLabelFr(directCat)})",
-                        untilMs = endOfTodayMs(now)
-                    )
-                    break
-                }
-            }
-
-            // === v50 UNIFIED AUTONOMOUS COACH PER-APP RESTRICTIONS (ALL WORKING AT 0 MS!) ===
-            if (coachStore.coachEnabled) {
-                val fgNameV50 = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
-                val isDistractionV50 = coachStore.isDistractionPackage(fgPkg)
-                val profile = coachStore.db.getAppProfile(fgPkg)
-
-                // A. Temporary App Disable or Quarantine decided by the AI (0 ms native overlay with custom reason!)
-                if (profile != null) {
-                    if (profile.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_QUARANTINE) {
-                        launchShield(
-                            mode = AppBlockActivity.MODE_QUARANTINE,
-                            pkg = fgPkg,
-                            appName = fgNameV50,
-                            untilMs = if (profile.disabledUntilMs > now) profile.disabledUntilMs else now + 12L * 3600_000L,
-                            customReason = profile.disabledReason,
-                            speakerName = profile.disabledBy
-                        )
-                        break
-                    }
-                    if (profile.disabledUntilMs > now) {
-                        launchShield(
-                            mode = AppBlockActivity.MODE_APP_LOCK,
-                            pkg = fgPkg,
-                            appName = fgNameV50,
-                            untilMs = profile.disabledUntilMs,
-                            customReason = profile.disabledReason,
-                            speakerName = profile.disabledBy
-                        )
-                        break
-                    }
-                }
-
-                // A2. V51 Browser App-Mirror Anti-Bypass (e.g. opening youtube.com/tiktok.com in Chrome while app is disabled!)
-                if (com.sentinelcam.app.coach.CoachScreenContextSniffer.isBrowserPackage(fgPkg)) {
-                    val liveCtx = com.sentinelcam.app.coach.CoachScreenContextSniffer.captureNow(appContext, now)
-                    val mirroredPkg = liveCtx?.mirroredAppPkg
-                    if (!mirroredPkg.isNullOrBlank() && !coachStore.hasActivePassFor(mirroredPkg, now)) {
-                        val mirroredProf = coachStore.db.getAppProfile(mirroredPkg)
-                        val mirroredUntil = when {
-                            mirroredProf != null && mirroredProf.disabledUntilMs > now -> mirroredProf.disabledUntilMs
-                            mirroredProf != null && mirroredProf.sessionCooldownUntilMs > now -> mirroredProf.sessionCooldownUntilMs
-                            coachStore.getScrollCooldownUntilMs(mirroredPkg, now) > now -> coachStore.getScrollCooldownUntilMs(mirroredPkg, now)
-                            else -> 0L
-                        }
-                        if (mirroredUntil > now) {
-                            val mirroredName = mirroredProf?.appName ?: ScreenTimeHelper.resolveAppName(appContext.packageManager, mirroredPkg)
-                            launchShield(
-                                mode = AppBlockActivity.MODE_APP_LOCK,
-                                pkg = mirroredPkg,
-                                appName = "$mirroredName (via $fgNameV50)",
-                                untilMs = mirroredUntil,
-                                customReason = "Tu pensais contourner la coupure de $mirroredName en passant par $fgNameV50 ? Raté, je bloque aussi la version Web.",
-                                speakerName = mirroredProf?.disabledBy.orEmpty()
-                            )
-                            break
-                        }
-                    }
-                }
-
-                // B. Newly installed app quarantine (works even when legacy scOn == false!)
-                if (scStore.getQuarantinedPackages().contains(fgPkg)) {
-                    launchShield(
-                        mode = AppBlockActivity.MODE_QUARANTINE,
-                        pkg = fgPkg,
-                        appName = fgNameV50,
-                        untilMs = now + 3_600_000L
-                    )
-                    break
-                }
-
-                // C. #3 Anti-Sedentary Guard ("Bouge pour débloquer")
-                if (coachStore.sedentaryLockActive && isDistractionV50) {
-                    launchShield(AppBlockActivity.MODE_SEDENTARY, fgPkg, fgNameV50, now + 3_600_000L)
-                    break
-                }
-
-                // D. #18 Hourly / Daily Pickup Quota Automatic Cooldown
-                val pickupCool = coachStore.pickupCooldownUntilMs
-                if (pickupCool > now && isDistractionV50) {
-                    launchShield(AppBlockActivity.MODE_PICKUP_COOLDOWN, fgPkg, fgNameV50, pickupCool)
-                    break
-                }
-
-                // E. #7 Universal Feed Scroll Quota Cooldown
-                val scrollCool = coachStore.getScrollCooldownUntilMs(fgPkg, now)
-                if (scrollCool > now) {
-                    launchShield(AppBlockActivity.MODE_SCROLL_QUOTA, fgPkg, fgNameV50, scrollCool)
-                    break
-                }
-
-                // === V52 HUMAN GOVERNOR: warn -> grace -> joker -> explained cut (never an instant robotic wall) ===
-                val gov = com.sentinelcam.app.coach.CoachRestrictionGovernor
-                val isUtilityApp = gov.isLifeUtility(fgPkg)
-                val govClimate = gov.climate(coachStore, now)
-
-                // F. Per-App Max Daily Opens
-                if (!isUtilityApp && profile != null && profile.maxDailyOpens > 0 && profile.opensToday > profile.maxDailyOpens) {
-                    val v = gov.decideAtLimit(appContext, coachStore, fgPkg, fgNameV50, "opens", endOfTodayMs(now), now)
-                    if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.CUT) {
-                        launchShield(
-                            mode = AppBlockActivity.MODE_OPENS,
-                            pkg = fgPkg,
-                            appName = fgNameV50,
-                            untilMs = endOfTodayMs(now),
-                            customReason = v.line
-                        )
-                        break
-                    } else if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.WARN) {
-                        if (v.announce) gov.showSoftWarning(appContext, coachStore, fgPkg, fgNameV50, v.line)
-                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, v.reEvalMs.coerceAtLeast(3_000L))
-                    } else if (v.extraMin > 0) {
-                        coachStore.db.upsertAppProfile(profile.copy(maxDailyOpens = profile.maxDailyOpens + 1, updatedAt = now))
-                        com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(appContext, v.line, 7_500L)
-                    }
-                }
-
-                // G. Per-App Max Session Duration (heads-up 60 s before, grace, joker, then a real pause)
-                if (!isUtilityApp && profile != null && profile.maxSessionMin > 0) {
-                    if (profile.sessionCooldownUntilMs > now) {
-                        launchShield(
-                            mode = AppBlockActivity.MODE_SESSION,
-                            pkg = fgPkg,
-                            appName = fgNameV50,
-                            untilMs = profile.sessionCooldownUntilMs,
-                            customReason = "Tu as eu ta session de ${profile.maxSessionMin} min sur $fgNameV50 : on fait une pause, tu reprendras après."
-                        )
-                        break
-                    }
-                    if (activeSessionPkg != fgPkg) {
-                        activeSessionPkg = fgPkg
-                        activeSessionStartMs = now
-                    }
-                    val elapsedMs = now - activeSessionStartMs
-                    val maxMs = profile.maxSessionMin * 60_000L
-                    if (elapsedMs >= maxMs) {
-                        val coolMin = (6 + (100 - govClimate.leniency) / 8).coerceIn(6, 17)
-                        val coolUntil = now + coolMin * 60_000L
-                        val v = gov.decideAtLimit(appContext, coachStore, fgPkg, fgNameV50, "session", coolUntil, now)
-                        if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.CUT) {
-                            coachStore.db.upsertAppProfile(profile.copy(sessionCooldownUntilMs = coolUntil, updatedAt = now))
-                            activeSessionPkg = null
-                            activeSessionStartMs = 0L
-                            launchShield(
-                                mode = AppBlockActivity.MODE_SESSION,
-                                pkg = fgPkg,
-                                appName = fgNameV50,
-                                untilMs = coolUntil,
-                                customReason = v.line
-                            )
-                            break
-                        } else if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.WARN) {
-                            if (v.announce) gov.showSoftWarning(appContext, coachStore, fgPkg, fgNameV50, v.line)
-                            nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, v.reEvalMs.coerceAtLeast(3_000L))
-                        } else if (v.extraMin > 0) {
-                            activeSessionStartMs += v.extraMin * 60_000L
-                            com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(appContext, v.line, 7_500L)
-                        }
-                    } else {
-                        val remMs = maxMs - elapsedMs
-                        if (remMs <= 60_000L &&
-                            gov.markWarnedOnce("$fgPkg|sess_headsup", 6 * 60_000L, now)
-                        ) {
-                            gov.showSoftWarning(
-                                appContext, coachStore, fgPkg, fgNameV50,
-                                "Il te reste environ une minute sur $fgNameV50. Conclus tranquillement, je ne te coupe pas en plein milieu."
-                            )
-                        }
-                        val nextCheck = if (remMs > 65_000L) remMs - 60_000L else remMs
-                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, nextCheck.coerceIn(3_000L, 600_000L))
-                    }
-                }
-
-                // H. #12 Drip-Feed ("compte-gouttes") — only for apps the AI deliberately put on that tier
-                val shouldDrip = coachStore.dripFeedEnabled && !isUtilityApp && (
-                    profile?.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_DRIP_FEED ||
-                        profile?.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_QUOTA
-                    )
-                if (shouldDrip) {
-                    val drip = com.sentinelcam.app.coach.CoachDripFeedEngine.evaluateForegroundDistraction(
-                        appContext,
-                        coachStore,
-                        fgPkg,
-                        now
-                    )
-                    if (drip.blocked) {
-                        val v = gov.decideAtLimit(appContext, coachStore, fgPkg, fgNameV50, "drip", drip.nextWindowAtMs, now)
-                        if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.CUT) {
-                            launchShield(
-                                mode = AppBlockActivity.MODE_DRIP_FEED,
-                                pkg = fgPkg,
-                                appName = fgNameV50,
-                                untilMs = drip.nextWindowAtMs,
-                                customReason = v.line
-                            )
-                            break
-                        } else if (v.act == com.sentinelcam.app.coach.CoachRestrictionGovernor.Act.WARN) {
-                            if (v.announce) gov.showSoftWarning(appContext, coachStore, fgPkg, fgNameV50, v.line)
-                            nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, v.reEvalMs.coerceAtLeast(3_000L))
-                        } else if (v.extraMin > 0) {
-                            coachStore.dripUsedSecInWindow = (coachStore.dripUsedSecInWindow - v.extraMin * 60).coerceAtLeast(0)
-                            com.sentinelcam.app.coach.CoachFloatingPresenceOverlay.show(appContext, v.line, 7_500L)
-                        }
-                    } else {
-                        if (drip.remainingMs <= 60_000L &&
-                            gov.markWarnedOnce("$fgPkg|drip_headsup", 8 * 60_000L, now)
-                        ) {
-                            gov.showSoftWarning(
-                                appContext, coachStore, fgPkg, fgNameV50,
-                                "Dernière minute de ta dose de $fgNameV50 pour cette fenêtre. Termine ce que tu fais."
-                            )
-                        }
-                        val nextCheck = if (drip.remainingMs > 65_000L) drip.remainingMs - 60_000L else drip.remainingMs
-                        nextQuotaDeadlineMs = minOf(nextQuotaDeadlineMs ?: Long.MAX_VALUE, nextCheck.coerceAtLeast(3_000L))
-                    }
-                }
-            }
 
             // === v28 SELF-CONTROL GEO-VAULT ENFORCEMENT ===
             if (scOn) {
@@ -784,36 +505,6 @@ class AppLockMonitor(
                     if (blocked) break
                 }
             }
-
-            // #17 Mindful Friction Gate (triggers on friction-tier or high-addiction apps, NOT on silent bait traps!)
-            if (coachStore.coachEnabled && coachStore.frictionGateEnabled &&
-                !CoachEventEngine.isAnyModalOverlayShowing() &&
-                !com.sentinelcam.app.coach.CoachFrictionGateActivity.hasActiveGrace(fgPkg, now) &&
-                (now - lastFrictionLaunchMs) > 2_500L
-            ) {
-                val fProf = coachStore.db.getAppProfile(fgPkg)
-                val wantsFriction = fProf?.controlTier == com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_FRICTION ||
-                    (fProf != null && fProf.addictionScore >= 50 && fProf.controlTier != com.sentinelcam.app.coach.CoachAppLearningEngine.TIER_OBSERVATION) ||
-                    (fProf == null && coachStore.isDistractionPackage(fgPkg))
-                if (wantsFriction) {
-                    val liveCtx = com.sentinelcam.app.coach.CoachScreenContextSniffer.lastCapturedContext
-                        ?.takeIf { it.packageName == fgPkg && (now - it.capturedAtMs) < 60_000L }
-                    val plan = com.sentinelcam.app.coach.CoachRestrictionGovernor.frictionPlan(
-                        coachStore, fgPkg, fProf, liveCtx, now
-                    )
-                    if (!plan.skip) {
-                        lastFrictionLaunchMs = now
-                        val label = ScreenTimeHelper.resolveAppName(appContext.packageManager, fgPkg)
-                        com.sentinelcam.app.coach.CoachFrictionGateActivity.launch(
-                            appContext,
-                            fgPkg,
-                            label,
-                            plan.seconds
-                        )
-                        break
-                    }
-                }
-            }
         }
 
         if (!detectedFg.isNullOrEmpty()) {
@@ -895,8 +586,7 @@ class AppLockMonitor(
             prefs.getActiveAppLockRules(now).isNotEmpty() ||
             prefs.getAppQuotas().isNotEmpty() ||
             prefs.getAppGroupQuotas().isNotEmpty() ||
-            scStore.selfControlEnabled ||
-            coachStore.coachEnabled
+            scStore.selfControlEnabled
         if (hasWork) {
             handler.post(pollRunnable)
         }
@@ -939,48 +629,21 @@ class AppLockMonitor(
         scStore.recordReclaimedAction(pkg, reason, estimatedSavedMin = 8)
     }
 
-    private fun launchShield(
-        mode: String,
-        pkg: String,
-        appName: String,
-        untilMs: Long,
-        customReason: String = "",
-        speakerName: String = ""
-    ) {
+    private fun launchShield(mode: String, pkg: String, appName: String, untilMs: Long) {
         val now = System.currentTimeMillis()
         if (now - lastShieldLaunchMs < 1_000L) return
         lastShieldLaunchMs = now
 
-        if (coachStore.coachEnabled && mode != AppBlockActivity.MODE_BYPASS && mode != AppBlockActivity.MODE_MANDATORY_MSG) {
-            com.sentinelcam.app.coach.CoachAppLearningEngine.markAppCutOrLeft(pkg, appName, now)
-            CoachEventEngine.onBlockedAppAttempt(appContext, pkg, appName, mode)
-        }
-
-        // V50: In Coach Mode, ALWAYS use our 0-ms OEM-proof `CoachAppBlockOverlay` (works on Xiaomi/Android 15
-        // even when BAL kills background Activities, AND displays the AI's custom sarcastic reason + Negotiate button!)
-        if (coachStore.coachEnabled &&
-            mode != AppBlockActivity.MODE_BYPASS &&
-            mode != AppBlockActivity.MODE_MANDATORY_MSG &&
-            mode != AppBlockActivity.MODE_LOST
-        ) {
-            val shown = com.sentinelcam.app.coach.CoachAppBlockOverlay.show(
-                context = appContext,
-                mode = mode,
-                pkg = pkg,
-                appName = appName,
-                untilMs = untilMs,
-                customReason = customReason,
-                speakerNameOverride = speakerName
-            )
-            if (shown) return
-        }
-
-        // Legacy / Kidslox Parent Mode / Settings Bypass PIN Shield
+        // v35: On Xiaomi MIUI / HyperOS and strict OEMs, background startActivity() is silently
+        // blocked unless a hidden OEM permission is granted. When Accessibility is active, use our
+        // 0-ms TYPE_ACCESSIBILITY_OVERLAY interactive shield + GLOBAL_ACTION_HOME so app locks,
+        // schedules, daily limits and pause work 100% reliably on every phone!
         val useOverlayPrimary = SentinelAccessibilityService.isActiveNow() &&
             mode != AppBlockActivity.MODE_LOST &&
             !mode.startsWith("geo_") &&
             mode != AppBlockActivity.MODE_MORNING_STEPS &&
             mode != AppBlockActivity.MODE_BED_NIGHT &&
+            mode != AppBlockActivity.MODE_DETOX &&
             mode != AppBlockActivity.MODE_SESSION &&
             mode != AppBlockActivity.MODE_OPENS &&
             mode != AppBlockActivity.MODE_QUARANTINE

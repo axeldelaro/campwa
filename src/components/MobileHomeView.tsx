@@ -37,6 +37,7 @@ interface MobileHomeViewProps {
   onRingDevice: () => Promise<void>;
   onFlashText: (text: string, durationSec: number) => Promise<void>;
   onFlashImage: (base64Jpeg: string, durationSec: number, caption: string) => Promise<void>;
+  onFlashDismiss?: () => Promise<void>;
   onRespondTimeRequest: (
     timeRequestId: string,
     approve: boolean,
@@ -90,6 +91,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   onRingDevice,
   onFlashText,
   onFlashImage,
+  onFlashDismiss,
   onRespondTimeRequest,
   onRespondUnpair,
   onUpdateAdvanced,
@@ -578,6 +580,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
               onClose={() => setActiveDrawer('none')}
               onFlashText={onFlashText}
               onFlashImage={onFlashImage}
+              onFlashDismiss={onFlashDismiss}
               onSendMandatoryMessage={async (txt) => {
                 await onUpdateAdvanced({ mandatoryMessageText: txt });
               }}
