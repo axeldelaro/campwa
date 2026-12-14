@@ -122,17 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v57.0.${{ github.run_number }}
-          name: "AdminHub v57.0.${{ github.run_number }} — Refonte Intégrale Interface & Système"
+          tag_name: v58.0.${{ github.run_number }}
+          name: "AdminHub v58.0.${{ github.run_number }} — Trajets GPS & Zones, TTS Vocal, Anti-Scroll, Quotas Groupés & Optimisations"
           body: |
-            ### AdminHub v57.0 (`v57.0.${{ github.run_number }}`)
+            ### AdminHub v58.0 (`v58.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Navigation plate 5 onglets (zéro sous-onglet de 3e niveau)** : `Accueil`, `Règles` (`Temps` / `Applis` / `Web`), `Comms` (`SMS` / `Appels` / `Contacts` / `Réseaux`), `Médias` (`Position` / `Photos` / `Direct` / `Écran`) et `Appareil`.
-            - **Gestion unifiée des applications & appareil simplifié** : blocage, quotas, lancement à distance et désinstallation regroupés dans `Règles → Applis` ; onglet `Appareil` recentré sur Audio, Sonnerie, Luminosité, Alertes Push, Protection chirurgicale, PIN et Journal avec effacement 1 clic.
-            - **Design unifié clair & sombre (Royal Blue / Slate)** : modernisation complète des vues `Appels`, `Réseaux sociaux`, `Fond d’écran`, `Alertes Push` et extraction de `LiveMediaTab` (caméra, écran, micro, talkie, captures PNG).
-            - **Backend Android allégé (sans MDM)** : `SystemControlHelper.kt` nettoyé de tous les anciens helpers MDM morts (`versionCode 63`, `versionName "57.0.0"`).
+            - **Position, Trajets hors-ligne & Zones GPS (Géorepérage)** : historique des trajets (`Aujourd’hui` / `24 h` / `7 jours`, distance, arrêts, vitesse max), création de zones de sécurité (`Maison`, `École`, `Sport`) en 1 clic sur la carte et vue Satellite corrigée (CSP).
+            - **Nouvelles fonctions de contrôle parental** : annonce vocale sur haut-parleur (TTS en français), limite anti-scroll vidéos courtes (TikTok, Reels, Shorts), quotas journaliers cumulés par groupe d’applis, tri d’applis (`Temps` / `Bloquées` / `A–Z`), alerte recherches sensibles Web, Mode Téléphone Perdu et photos d’intrusion dans le journal.
+            - **Refonte SMS clair/sombre & optimisations profondes** : onglet `SMS` harmonisé en thème clair/sombre (filtre non lus, appel/copie en 1 clic), mise en cache mémoire zéro-allocation dans `SentinelAccessibilityService.kt` (`versionCode 64`), réduction de 93% des rafraîchissements CPU de la console et découpage des bundles (`map` / `qr`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

@@ -13,6 +13,8 @@ export default defineConfig({
         manualChunks: {
           vendor: ['react', 'react-dom', 'lucide-react'],
           mqtt: ['mqtt'],
+          map: ['leaflet'],
+          qr: ['qrcode'],
         },
       },
     },

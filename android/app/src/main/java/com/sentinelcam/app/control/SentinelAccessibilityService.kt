@@ -56,6 +56,28 @@ class SentinelAccessibilityService : AccessibilityService() {
     private var lastWebKeywordAlertMs = 0L
     private var lastFeedKillMs = 0L
     private var lastVpnReviveMs = 0L
+    @Volatile
+    private var cachedPrefs: PortalPreferences? = null
+    @Volatile
+    private var cachedScStore: SelfControlStore? = null
+
+    private fun obtainPrefs(): PortalPreferences? {
+        cachedPrefs?.let { return it }
+        return try {
+            PortalPreferences(applicationContext).also { cachedPrefs = it }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun obtainScStore(): SelfControlStore? {
+        cachedScStore?.let { return it }
+        return try {
+            SelfControlStore(applicationContext).also { cachedScStore = it }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -63,14 +85,14 @@ class SentinelAccessibilityService : AccessibilityService() {
         notifyConnectionChanged()
         reviveMainServiceIfNeeded()
         try {
-            val prefs = PortalPreferences(applicationContext)
-            if (prefs.parentManaged) {
+            val prefs = obtainPrefs()
+            if (prefs?.parentManaged == true) {
                 // v35: Immediately arm Settings & Device Admin protection at 0 ms the instant Accessibility turns ON!
                 prefs.settingsUnlockUntilMs = 0L
                 ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, prefs.readOnlyUntilMs)
             }
-            val sc = SelfControlStore(applicationContext)
-            if (sc.dnsVpnEnabled) {
+            val sc = obtainScStore()
+            if (sc?.dnsVpnEnabled == true) {
                 SentinelDnsVpnService.ensureRunningIfEnabled(applicationContext)
             }
         } catch (_: Throwable) {
@@ -90,8 +112,8 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (!SentinelDnsVpnService.isVpnActive && now - lastVpnReviveMs > 12_000L) {
             lastVpnReviveMs = now
             try {
-                val sc = SelfControlStore(applicationContext)
-                if (sc.dnsVpnEnabled) {
+                val sc = obtainScStore()
+                if (sc?.dnsVpnEnabled == true) {
                     SentinelDnsVpnService.ensureRunningIfEnabled(applicationContext)
                 }
             } catch (_: Throwable) {
@@ -217,9 +239,9 @@ class SentinelAccessibilityService : AccessibilityService() {
 
     private fun reviveMainServiceIfNeeded() {
         try {
-            val prefs = PortalPreferences(applicationContext)
-            val sc = SelfControlStore(applicationContext)
-            if ((prefs.onboardingCompleted || sc.selfControlEnabled) && !prefs.userManuallyStopped) {
+            val prefs = obtainPrefs() ?: return
+            val sc = obtainScStore()
+            if ((prefs.onboardingCompleted || sc?.selfControlEnabled == true) && !prefs.userManuallyStopped) {
                 CameraForegroundService.ensureRunningSafely(applicationContext)
                 KeepAliveReceiver.scheduleImmediateRevive(applicationContext, 2_000L)
             }
@@ -260,7 +282,7 @@ class SentinelAccessibilityService : AccessibilityService() {
     /** #60: Auto-dismisses Quick Settings / Notification shade when Locked / Curfew / School / Lost Mode! */
     private fun checkQuickSettingsGuard(event: AccessibilityEvent, now: Long) {
         if (now - lastQuickShadeDismissMs < 900L) return
-        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
+        val prefs = obtainPrefs() ?: return
         if (!prefs.parentManaged || !prefs.quickSettingsGuardEnabled) return
         if (prefs.getEffectiveFreeModeUntilMs(now) > now || prefs.settingsUnlockUntilMs > now) return
 
@@ -312,8 +334,8 @@ class SentinelAccessibilityService : AccessibilityService() {
      */
     private fun detectShortVideoContentSwipe(pkg: String, lower: String, now: Long) {
         if (now - lastReelsScrollCountMs < 1_500L) return
-        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
-        val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
+        val prefs = obtainPrefs() ?: return
+        val sc = obtainScStore()
         val managedOrSelf = prefs.parentManaged || (sc?.selfControlEnabled == true)
         if (!managedOrSelf || prefs.getEffectiveFreeModeUntilMs(now) > now) return
         if (prefs.reelsSwipeLimit <= 0) return
@@ -370,8 +392,8 @@ class SentinelAccessibilityService : AccessibilityService() {
         val isShortVideoApp = SHORT_VIDEO_PACKAGES.any { lower == it }
         if (!isShortVideoApp) return
 
-        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
-        val sc = try { SelfControlStore(applicationContext) } catch (_: Throwable) { null }
+        val prefs = obtainPrefs() ?: return
+        val sc = obtainScStore()
         val managedOrSelf = prefs.parentManaged || (sc?.selfControlEnabled == true)
         if (!managedOrSelf || prefs.getEffectiveFreeModeUntilMs(now) > now) return
         if (prefs.reelsSwipeLimit <= 0) return
@@ -429,7 +451,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (AccessibilityPinShieldOverlay.isShowing) return
         if (AccessibilityPinShieldOverlay.isInPostDismissGrace(now)) return
         if (pkg == applicationContext.packageName) return
-        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
+        val prefs = obtainPrefs() ?: return
         if (!prefs.parentManaged) return
         if (prefs.settingsUnlockUntilMs > now) return
 
@@ -468,7 +490,7 @@ class SentinelAccessibilityService : AccessibilityService() {
     private fun inspectAllVisibleWindowsForTamper(now: Long) {
         if (AccessibilityPinShieldOverlay.isShowing) return
         if (AccessibilityPinShieldOverlay.isInPostDismissGrace(now)) return
-        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
+        val prefs = obtainPrefs() ?: return
         if (!prefs.parentManaged) return
         if (prefs.settingsUnlockUntilMs > now) return
 
@@ -506,7 +528,7 @@ class SentinelAccessibilityService : AccessibilityService() {
      *   4) Incognito / Private browser tabs when enabled (paused during Free Mode).
      */
     private fun inspectActiveWindowForGuards(pkg: String, event: AccessibilityEvent, now: Long) {
-        val prefs = try { PortalPreferences(applicationContext) } catch (_: Throwable) { return }
+        val prefs = obtainPrefs() ?: return
         if (!prefs.parentManaged) return
         val lower = pkg.lowercase(Locale.US)
         val freeModeActive = prefs.getEffectiveFreeModeUntilMs(now) > now
@@ -1048,8 +1070,8 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
         // Self-Defense Tamper Alert: if Accessibility was disabled unexpectedly while managed/sealed, lock & alert Parent!
         try {
-            val prefs = PortalPreferences(applicationContext)
-            val sc = SelfControlStore(applicationContext)
+            val prefs = obtainPrefs() ?: return super.onUnbind(intent)
+            val sc = obtainScStore()
             val now = System.currentTimeMillis()
             val protectedNow = prefs.parentManaged && prefs.settingsUnlockUntilMs <= now
             if (protectedNow) {
@@ -1059,7 +1081,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                     title = "Service d’accessibilité désactivé !",
                     detail = "La protection écran a été coupée sans autorisation — verrouillage renforcé activé."
                 )
-                sc.notifyPartnerIfConfigured(
+                sc?.notifyPartnerIfConfigured(
                     "Service d’accessibilité désactivé",
                     "La protection Accessibilité a été coupée sous Pacte scellé."
                 )

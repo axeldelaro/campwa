@@ -38,6 +38,7 @@ interface MobileHomeViewProps {
   onFlashText: (text: string, durationSec: number) => Promise<void>;
   onFlashImage: (base64Jpeg: string, durationSec: number, caption: string) => Promise<void>;
   onFlashDismiss?: () => Promise<void>;
+  onSpeakText?: (text: string) => Promise<void>;
   onRespondTimeRequest: (
     timeRequestId: string,
     approve: boolean,
@@ -92,6 +93,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   onFlashText,
   onFlashImage,
   onFlashDismiss,
+  onSpeakText,
   onRespondTimeRequest,
   onRespondUnpair,
   onUpdateAdvanced,
@@ -486,9 +488,9 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           >
             <ImageIcon className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
             <div className="min-w-0">
-              <div className="truncate">Image / Message</div>
+              <div className="truncate">Écran / Voix</div>
               <div className="text-[11px] font-normal text-gray-500 dark:text-gray-400">
-                Afficher à l’écran
+                Image, message ou TTS
               </div>
             </div>
           </button>
@@ -581,6 +583,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
               onFlashText={onFlashText}
               onFlashImage={onFlashImage}
               onFlashDismiss={onFlashDismiss}
+              onSpeakText={onSpeakText}
               onSendMandatoryMessage={async (txt) => {
                 await onUpdateAdvanced({ mandatoryMessageText: txt });
               }}

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   BookOpen,
   CalendarClock,
   Clock,
@@ -86,6 +87,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
   const [newStart, setNewStart] = useState('21:30');
   const [newEnd, setNewEnd] = useState('07:00');
   const [newDaysMask, setNewDaysMask] = useState(127);
+  const [selectedHour, setSelectedHour] = useState<number | null>(null);
 
   const schedules = screenTime?.schedules ?? [];
   const activeScheduleName = screenTime?.activeScheduleName ?? null;
@@ -99,6 +101,12 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
     globalDailyEffective > 0
       ? Math.min(100, Math.round((usedTodayMin / globalDailyEffective) * 100))
       : 0;
+
+  const unlockMetrics = screenTime?.unlockMetrics;
+  const hourlyTimeline = screenTime?.hourlyTimeline ?? [];
+  const weeklyTrends = screenTime?.weeklyTrends;
+  const activeHourSlot =
+    selectedHour !== null ? hourlyTimeline.find((h) => h.hour === selectedHour) ?? null : null;
 
   const saveSchedules = (next: KidsloxScheduleItem[]) => {
     void onUpdateAdvanced({ schedules: next });
@@ -153,7 +161,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* ==================== CARD 1: KIDSLOX DAILY LIMIT & REWARDS ==================== */}
+      {/* ==================== CARD 1: DAILY LIMIT & REWARDS ==================== */}
       <div className="sc-card space-y-4 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -213,7 +221,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
               />
             </div>
 
-            {/* Instant Kidslox Rewards / Bonus Time */}
+            {/* Instant Rewards / Bonus Time */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
                 Ajustement du jour
@@ -244,8 +252,13 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
         {/* 7-Day Activity Chart */}
         {screenTime?.weeklyHistory && screenTime.weeklyHistory.length > 0 && (
           <div className="border-t border-gray-100 pt-3.5 dark:border-white/[0.06]">
-            <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-              Activité sur 7 jours
+            <div className="mb-2.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+              <span>Activité sur 7 jours</span>
+              {weeklyTrends && weeklyTrends.avgDailyMinutesThisWeek > 0 && (
+                <span className="sc-tabular normal-case font-medium text-gray-500 dark:text-gray-400">
+                  Moy. {weeklyTrends.avgDailyMinutesThisWeek} min/j
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-7 items-end gap-1.5">
               {(() => {
@@ -262,7 +275,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
                       <div className="flex h-14 w-full items-end rounded-md bg-gray-100 p-0.5 dark:bg-white/[0.05]">
                         <div
                           className={`w-full rounded ${
-                            day.isToday ? 'bg-teal-500' : 'bg-gray-300 dark:bg-gray-600'
+                            day.isToday ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600'
                           }`}
                           style={{ height: `${pct}%` }}
                         />
@@ -283,11 +296,145 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
         )}
       </div>
 
-      {/* ==================== CARD 2: KIDSLOX SCHEDULES (PLANNINGS HORAIRES) ==================== */}
+      {/* ==================== CARD 2: PICKUPS & HOURLY RHYTHM (0H-23H) ==================== */}
+      {(unlockMetrics || hourlyTimeline.length > 0) && (
+        <div className="sc-card space-y-3.5 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300">
+                <Activity className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
+                  Déverrouillages & rythme horaire
+                </h2>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Touchez une heure pour voir les applications utilisées
+                </p>
+              </div>
+            </div>
+
+            {unlockMetrics?.compulsionLabel && (
+              <span className="rounded-lg bg-gray-100 px-2.5 py-1 text-[11px] font-semibold text-gray-700 dark:bg-white/[0.06] dark:text-gray-300">
+                {unlockMetrics.compulsionLabel}
+              </span>
+            )}
+          </div>
+
+          {unlockMetrics && (
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl border border-gray-100 bg-gray-50/80 px-2 py-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+                <div className="sc-tabular text-xs font-bold text-gray-900 dark:text-white">
+                  {unlockMetrics.unlocksToday}
+                </div>
+                <div className="text-[10px] text-gray-500">Déverrouillages</div>
+              </div>
+              <div className="rounded-xl border border-gray-100 bg-gray-50/80 px-2 py-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+                <div className="sc-tabular text-xs font-bold text-gray-900 dark:text-white">
+                  {formatDuration(unlockMetrics.avgSessionSeconds)}
+                </div>
+                <div className="text-[10px] text-gray-500">Session moy.</div>
+              </div>
+              <div className="rounded-xl border border-gray-100 bg-gray-50/80 px-2 py-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+                <div className="sc-tabular text-xs font-bold text-gray-900 dark:text-white">
+                  {unlockMetrics.firstUnlockTs > 0
+                    ? new Date(unlockMetrics.firstUnlockTs).toLocaleTimeString('fr-FR', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : '—'}
+                </div>
+                <div className="text-[10px] text-gray-500">1er réveil</div>
+              </div>
+            </div>
+          )}
+
+          {hourlyTimeline.length === 24 && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-24 items-end gap-0.5" style={{ gridTemplateColumns: 'repeat(24, minmax(0, 1fr))' }}>
+                {(() => {
+                  const maxHourSec = Math.max(600, ...hourlyTimeline.map((h) => h.totalSeconds));
+                  return hourlyTimeline.map((slot) => {
+                    const pct =
+                      slot.totalSeconds > 0
+                        ? Math.max(12, Math.round((slot.totalSeconds / maxHourSec) * 100))
+                        : 6;
+                    const isSelected = selectedHour === slot.hour;
+                    return (
+                      <button
+                        key={slot.hour}
+                        type="button"
+                        onClick={() =>
+                          setSelectedHour((prev) => (prev === slot.hour ? null : slot.hour))
+                        }
+                        className="group flex flex-col items-center gap-1 focus:outline-none"
+                        title={`${slot.hour}h : ${formatDuration(slot.totalSeconds)}`}
+                      >
+                        <div className="flex h-12 w-full items-end rounded bg-gray-100 p-[1px] dark:bg-white/[0.05]">
+                          <div
+                            className={`w-full rounded-sm transition ${
+                              isSelected
+                                ? 'bg-blue-600'
+                                : slot.totalSeconds === 0
+                                  ? 'bg-transparent'
+                                  : slot.isNight
+                                    ? 'bg-amber-500'
+                                    : 'bg-blue-500/75 group-hover:bg-blue-600'
+                            }`}
+                            style={{ height: `${pct}%` }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+              <div className="flex justify-between text-[10px] text-gray-400 sc-tabular">
+                <span>00h</span>
+                <span>06h</span>
+                <span>12h</span>
+                <span>18h</span>
+                <span>23h</span>
+              </div>
+
+              {activeHourSlot && (
+                <div className="rounded-xl border border-gray-200 bg-gray-50/80 px-3 py-2 text-xs dark:border-white/[0.08] dark:bg-white/[0.03]">
+                  <div className="flex items-center justify-between font-semibold text-gray-900 dark:text-white">
+                    <span>
+                      Créneau {activeHourSlot.hour.toString().padStart(2, '0')}h00 –{' '}
+                      {activeHourSlot.hour.toString().padStart(2, '0')}h59
+                    </span>
+                    <span className="sc-tabular text-blue-600 dark:text-blue-400">
+                      {formatDuration(activeHourSlot.totalSeconds)} · {activeHourSlot.unlocks}{' '}
+                      dév.
+                    </span>
+                  </div>
+                  {activeHourSlot.topApps.length > 0 ? (
+                    <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-gray-600 dark:text-gray-300">
+                      {activeHourSlot.topApps.map((a) => (
+                        <span
+                          key={a.packageName}
+                          className="rounded-md border border-gray-200 bg-white px-2 py-0.5 dark:border-white/10 dark:bg-[#131720]"
+                        >
+                          {a.appName} ({formatDuration(a.seconds)})
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-0.5 text-[11px] text-gray-500">Aucune activité sur ce créneau.</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== CARD 3: SCHEDULES (PLANNINGS HORAIRES) ==================== */}
       <div className="sc-card space-y-3.5 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
               <CalendarClock className="h-4.5 w-4.5" />
             </div>
             <div>
@@ -310,7 +457,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
           </button>
         </div>
 
-        {/* 1-Tap Kidslox Quick Presets */}
+        {/* 1-Tap Quick Presets */}
         <div className="grid grid-cols-2 gap-2">
           {SCHEDULE_PRESETS.map((preset) => {
             const Icon = preset.Icon;
@@ -324,13 +471,13 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
                 onClick={() => handleAddPreset(preset)}
                 className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
                   added
-                    ? 'border-indigo-200 bg-indigo-50/70 dark:border-indigo-500/35 dark:bg-indigo-500/10'
+                    ? 'border-blue-200 bg-blue-50/70 dark:border-blue-500/35 dark:bg-blue-500/10'
                     : 'border-gray-200 bg-gray-50/70 hover:bg-gray-100 dark:border-white/[0.08] dark:bg-white/[0.03]'
                 }`}
               >
                 <Icon
                   className={`h-4 w-4 shrink-0 ${
-                    added ? 'text-indigo-600 dark:text-indigo-400' : 'text-gray-400'
+                    added ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400'
                   }`}
                 />
                 <div className="min-w-0">
@@ -358,7 +505,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               placeholder="Nom du créneau (ex: Soirée semaine)"
-              className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#131720] dark:text-white"
+              className="sc-input w-full"
             />
             <div className="grid grid-cols-2 gap-2.5">
               <label className="space-y-1 text-[11px] font-medium text-gray-600 dark:text-gray-300">
@@ -367,7 +514,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
                   type="time"
                   value={newStart}
                   onChange={(e) => setNewStart(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 font-mono text-xs text-gray-900 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#131720] dark:text-white"
+                  className="sc-input w-full font-mono"
                 />
               </label>
               <label className="space-y-1 text-[11px] font-medium text-gray-600 dark:text-gray-300">
@@ -376,7 +523,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
                   type="time"
                   value={newEnd}
                   onChange={(e) => setNewEnd(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 font-mono text-xs text-gray-900 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#131720] dark:text-white"
+                  className="sc-input w-full font-mono"
                 />
               </label>
             </div>

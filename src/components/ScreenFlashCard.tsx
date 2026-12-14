@@ -5,6 +5,7 @@ import {
   Send,
   Type,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react';
 
@@ -14,6 +15,7 @@ interface ScreenFlashCardProps {
   onFlashDismiss?: () => Promise<void>;
   onSendMandatoryMessage?: (text: string) => Promise<void>;
   onClearMandatoryMessage?: () => Promise<void>;
+  onSpeakText?: (text: string) => Promise<void>;
   mandatoryPending?: boolean;
   mandatoryText?: string;
   mandatoryAckAtMs?: number;
@@ -53,19 +55,26 @@ async function compressFileToBase64Jpeg(
   });
 }
 
+const VOICE_PRESETS = [
+  'À table !',
+  'Il est l’heure de poser le téléphone.',
+  'Appelle-moi dès que tu entends ce message.',
+];
+
 export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
   onFlashText,
   onFlashImage,
   onFlashDismiss,
   onSendMandatoryMessage,
   onClearMandatoryMessage,
+  onSpeakText,
   mandatoryPending = false,
   mandatoryText = '',
   mandatoryAckAtMs = 0,
   embedded = false,
   onClose,
 }) => {
-  const [mode, setMode] = useState<'image' | 'text' | 'mandatory'>('image');
+  const [mode, setMode] = useState<'image' | 'text' | 'mandatory' | 'voice'>('image');
   const [text, setText] = useState('');
   const [durationSec, setDurationSec] = useState(10);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -103,21 +112,28 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
         if (!text.trim()) return;
         await onSendMandatoryMessage(text.trim());
         setText('');
+      } else if (mode === 'voice' && onSpeakText) {
+        if (!text.trim()) return;
+        await onSpeakText(text.trim());
+        setText('');
       }
     } finally {
       window.setTimeout(() => setSending(false), 400);
     }
   };
 
+  const tabCols =
+    2 + (onSendMandatoryMessage ? 1 : 0) + (onSpeakText ? 1 : 0);
+
   return (
-    <div className={embedded ? 'space-y-3.5' : 'sc-card p-4 space-y-3.5'}>
+    <div className={embedded ? 'space-y-3.5' : 'sc-card space-y-3.5 p-4'}>
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-sm font-semibold text-gray-900 dark:text-white">
-            Imposer sur l’écran
+            Écran & annonce vocale
           </div>
           <div className="text-xs text-gray-500 dark:text-gray-400">
-            Affiche instantanément une image ou un message par-dessus toutes les applis
+            Affiche une image/message sur l’écran ou lit un message sur le haut-parleur
           </div>
         </div>
         {onClose && (
@@ -133,21 +149,25 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
       </div>
 
       {/* Mode Selector */}
-      <div className={`sc-segment ${onSendMandatoryMessage ? 'grid-cols-3' : 'grid-cols-2'}`}>
+      <div
+        className={`sc-segment ${
+          tabCols === 4 ? 'grid-cols-4' : tabCols === 3 ? 'grid-cols-3' : 'grid-cols-2'
+        }`}
+      >
         <button
           type="button"
           onClick={() => {
             setMode('image');
             if (durationSec < 5) setDurationSec(10);
           }}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+          className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-semibold transition sm:text-xs ${
             mode === 'image'
               ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
               : 'text-gray-600 dark:text-gray-300'
           }`}
         >
           <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-          <span>Image</span>
+          <span className="truncate">Image</span>
         </button>
 
         <button
@@ -156,28 +176,43 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
             setMode('text');
             setDurationSec(5);
           }}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+          className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-semibold transition sm:text-xs ${
             mode === 'text'
               ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
               : 'text-gray-600 dark:text-gray-300'
           }`}
         >
           <Type className="h-3.5 w-3.5 shrink-0" />
-          <span>Flash</span>
+          <span className="truncate">Flash</span>
         </button>
 
         {onSendMandatoryMessage && (
           <button
             type="button"
             onClick={() => setMode('mandatory')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+            className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-semibold transition sm:text-xs ${
               mode === 'mandatory'
                 ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
                 : 'text-gray-600 dark:text-gray-300'
             }`}
           >
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-            <span>Obligatoire</span>
+            <span className="truncate">Obligatoire</span>
+          </button>
+        )}
+
+        {onSpeakText && (
+          <button
+            type="button"
+            onClick={() => setMode('voice')}
+            className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-semibold transition sm:text-xs ${
+              mode === 'voice'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                : 'text-gray-600 dark:text-gray-300'
+            }`}
+          >
+            <Volume2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Voix</span>
           </button>
         )}
       </div>
@@ -223,22 +258,39 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
               placeholder="Texte sous l’image (optionnel)"
-              className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+              className="sc-input w-full"
             />
           </div>
         ) : (
           <div className="space-y-2">
+            {mode === 'voice' && (
+              <div className="flex flex-wrap gap-1.5">
+                {VOICE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setText(preset)}
+                    className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700 transition hover:border-blue-500 hover:text-blue-600 dark:border-white/10 dark:bg-[#131720] dark:text-gray-200"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <textarea
               rows={2}
               maxLength={240}
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder={
-                mode === 'mandatory'
-                  ? 'Bloque l’écran jusqu’à validation « J’ai lu et compris »…'
-                  : 'Message affiché en grand sur fond noir…'
+                mode === 'voice'
+                  ? 'Texte prononcé à voix haute sur le haut-parleur du téléphone…'
+                  : mode === 'mandatory'
+                    ? 'Bloque l’écran jusqu’à validation « J’ai lu et compris »…'
+                    : 'Message affiché en grand sur fond noir…'
               }
-              className="w-full rounded-xl border border-gray-200 bg-white p-3 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+              className="sc-input w-full p-3"
             />
             {mode === 'mandatory' && mandatoryPending && mandatoryText && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
@@ -268,7 +320,7 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
 
         {/* Duration + Submit */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          {mode !== 'mandatory' ? (
+          {mode === 'image' || mode === 'text' ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {[
                 { s: 5, label: '5s' },
@@ -294,12 +346,14 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
             </div>
           ) : (
             <span className="text-[11px] text-gray-500 dark:text-gray-400">
-              Reste affiché jusqu’à validation
+              {mode === 'voice'
+                ? 'Lecture vocale immédiate en français'
+                : 'Reste affiché jusqu’à validation'}
             </span>
           )}
 
           <div className="flex items-center gap-1.5">
-            {mode !== 'mandatory' && onFlashDismiss && (
+            {(mode === 'image' || mode === 'text') && onFlashDismiss && (
               <button
                 type="button"
                 disabled={sending}
@@ -320,8 +374,8 @@ export const ScreenFlashCard: React.FC<ScreenFlashCardProps> = ({
               disabled={sending || (mode === 'image' ? !imagePreview : !text.trim())}
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-40"
             >
-              <Send className="h-3.5 w-3.5" />
-              <span>{sending ? 'Envoi…' : 'Afficher'}</span>
+              {mode === 'voice' ? <Volume2 className="h-3.5 w-3.5" /> : <Send className="h-3.5 w-3.5" />}
+              <span>{sending ? 'Envoi…' : mode === 'voice' ? 'Prononcer' : 'Afficher'}</span>
             </button>
           </div>
         </div>
