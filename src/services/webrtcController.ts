@@ -617,26 +617,7 @@ export class SentinelWebRtcController {
     );
   }
 
-  public async sendRemoteSms(options: {
-    phoneNumber: string;
-    contactName?: string;
-    message: string;
-    includeGpsLink?: boolean;
-  }): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_SEND_SMS',
-        requestId: randomHex(8),
-        phoneNumber: options.phoneNumber,
-        contactName: options.contactName,
-        message: options.message,
-        includeGpsLink: Boolean(options.includeGpsLink),
-        ts: Date.now(),
-      },
-      'sess'
-    );
-  }
+  // Remote SMS sending is permanently disabled (Read-Only SMS architecture v60.0)
 
   public async toggleTorch(enable: boolean): Promise<void> {
     if (!this.signaling || !this.authenticated) return;

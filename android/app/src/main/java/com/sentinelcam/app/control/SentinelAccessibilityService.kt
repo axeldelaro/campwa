@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +19,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Base64
 import android.view.Display
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -1591,12 +1594,167 @@ class SentinelAccessibilityService : AccessibilityService() {
                     svc.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
                     return Pair(true, null)
                 }
+                "quick_settings" -> {
+                    svc.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                    return Pair(true, null)
+                }
                 "lock" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         svc.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
                         return Pair(true, null)
                     }
                     return ScreenTimeHelper.lockScreenNow(svc.applicationContext)
+                }
+                "media_play_pause", "media_next", "media_prev" -> {
+                    return try {
+                        val am = svc.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        val keyCode = when (action) {
+                            "media_next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                            "media_prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                        }
+                        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+                        Pair(true, null)
+                    } catch (t: Throwable) {
+                        Pair(false, "Contrôle média indisponible : ${t.message}")
+                    }
+                }
+                "volume_up", "volume_down", "volume_mute" -> {
+                    return try {
+                        val am = svc.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        when (action) {
+                            "volume_up" -> am.adjustStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                AudioManager.ADJUST_RAISE,
+                                AudioManager.FLAG_SHOW_UI
+                            )
+                            "volume_down" -> am.adjustStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                AudioManager.ADJUST_LOWER,
+                                AudioManager.FLAG_SHOW_UI
+                            )
+                            "volume_mute" -> {
+                                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                                am.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
+                                am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
+                            }
+                        }
+                        Pair(true, null)
+                    } catch (t: Throwable) {
+                        Pair(false, "Réglage volume impossible : ${t.message}")
+                    }
+                }
+                "open_url" -> {
+                    val trimmed = text.trim()
+                    val candidate = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+                        trimmed
+                    } else if (trimmed.contains('.') && !trimmed.contains("://") && !trimmed.contains(' ')) {
+                        "https://$trimmed"
+                    } else {
+                        ""
+                    }
+                    val parsed = try { Uri.parse(candidate) } catch (_: Throwable) { null }
+                    val scheme = parsed?.scheme?.lowercase(Locale.US).orEmpty()
+                    if (parsed == null || (scheme != "http" && scheme != "https") || parsed.host.isNullOrBlank()) {
+                        return Pair(false, "URL invalide (seuls http:// et https:// sont autorisés).")
+                    }
+                    return try {
+                        val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        svc.startActivity(intent)
+                        Pair(true, "Lien ouvert : ${parsed.host}")
+                    } catch (t: Throwable) {
+                        Pair(false, "Impossible d’ouvrir le lien : ${t.message}")
+                    }
+                }
+                "set_clipboard" -> {
+                    if (text.isEmpty()) return Pair(false, "Texte vide.")
+                    return try {
+                        val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("adminhub", text.take(4_000)))
+                        Pair(true, "Copié dans le presse-papiers de l’appareil.")
+                    } catch (t: Throwable) {
+                        Pair(false, "Presse-papiers indisponible : ${t.message}")
+                    }
+                }
+                "get_clipboard" -> {
+                    return try {
+                        val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clip = cm?.primaryClip
+                        val clipText = if (clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0)?.coerceToText(svc)?.toString()?.trim().orEmpty()
+                        } else {
+                            ""
+                        }
+                        if (clipText.isEmpty()) {
+                            Pair(true, "Presse-papiers vide ou protégé en arrière-plan par Android.")
+                        } else {
+                            Pair(true, "Presse-papiers : ${clipText.take(360)}")
+                        }
+                    } catch (t: Throwable) {
+                        Pair(false, "Lecture presse-papiers bloquée : ${t.message}")
+                    }
+                }
+                "key_enter" -> {
+                    val focused = try {
+                        svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                            ?: findFirstEditableNode(svc.rootInActiveWindow)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (focused != null) {
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                if (focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                                    return Pair(true, null)
+                                }
+                            }
+                            val existing = focused.text?.toString().orEmpty()
+                            val args = Bundle().apply {
+                                putCharSequence(
+                                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                    "$existing\n"
+                                )
+                            }
+                            focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                            return Pair(true, null)
+                        } finally {
+                            try { @Suppress("DEPRECATION") focused.recycle() } catch (_: Throwable) {}
+                        }
+                    }
+                    return Pair(false, "Aucun champ texte actif.")
+                }
+                "key_backspace", "key_clear", "input_append" -> {
+                    val focused = try {
+                        svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                            ?: findFirstEditableNode(svc.rootInActiveWindow)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (focused != null) {
+                        try {
+                            val existing = focused.text?.toString().orEmpty()
+                            val nextText = when (action) {
+                                "key_clear" -> ""
+                                "key_backspace" -> if (existing.isNotEmpty()) existing.dropLast(1) else ""
+                                else -> existing + text
+                            }
+                            val args = Bundle().apply {
+                                putCharSequence(
+                                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                    nextText
+                                )
+                            }
+                            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                                return Pair(true, null)
+                            }
+                        } finally {
+                            try { @Suppress("DEPRECATION") focused.recycle() } catch (_: Throwable) {}
+                        }
+                    }
+                    return Pair(false, "Touchez d’abord un champ texte à l’écran.")
                 }
                 "input_text" -> {
                     if (text.isEmpty()) return Pair(false, "Texte vide.")
@@ -1635,20 +1793,82 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
 
             val (screenW, screenH) = readRealDisplaySize(svc)
-            val x1 = (normX.coerceIn(0.005f, 0.995f) * screenW)
-            val y1 = (normY.coerceIn(0.005f, 0.995f) * screenH)
-            val x2 = (normX2.coerceIn(0.005f, 0.995f) * screenW)
-            val y2 = (normY2.coerceIn(0.005f, 0.995f) * screenH)
+
+            // Simultaneous 2-finger Pinch-to-Zoom (Zoom + / Zoom -)
+            if (action == "pinch_out" || action == "pinch_in") {
+                val cx = screenW * 0.5f
+                val cy = screenH * 0.5f
+                val nearDx = screenW * 0.08f
+                val farDx = screenW * 0.34f
+                val nearDy = screenH * 0.05f
+                val farDy = screenH * 0.18f
+
+                val p1 = Path().apply {
+                    if (action == "pinch_out") {
+                        moveTo(cx - nearDx, cy - nearDy)
+                        lineTo(cx - farDx, cy - farDy)
+                    } else {
+                        moveTo(cx - farDx, cy - farDy)
+                        lineTo(cx - nearDx, cy - nearDy)
+                    }
+                }
+                val p2 = Path().apply {
+                    if (action == "pinch_out") {
+                        moveTo(cx + nearDx, cy + nearDy)
+                        lineTo(cx + farDx, cy + farDy)
+                    } else {
+                        moveTo(cx + farDx, cy + farDy)
+                        lineTo(cx + nearDx, cy + nearDy)
+                    }
+                }
+                val pinchDuration = 320L
+                val pinchGesture = try {
+                    GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(p1, 0L, pinchDuration))
+                        .addStroke(GestureDescription.StrokeDescription(p2, 0L, pinchDuration))
+                        .build()
+                } catch (t: Throwable) {
+                    return Pair(false, t.message)
+                }
+                ReadOnlyScreenOverlay.beginGesturePassthrough(pinchDuration + 180L)
+                svc.mainHandler.post {
+                    val ok = try {
+                        svc.dispatchGesture(
+                            pinchGesture,
+                            object : GestureResultCallback() {
+                                override fun onCompleted(gestureDescription: GestureDescription?) {
+                                    ReadOnlyScreenOverlay.endGesturePassthrough()
+                                }
+                                override fun onCancelled(gestureDescription: GestureDescription?) {
+                                    ReadOnlyScreenOverlay.endGesturePassthrough()
+                                }
+                            },
+                            null
+                        )
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (!ok) ReadOnlyScreenOverlay.endGesturePassthrough()
+                }
+                return Pair(true, null)
+            }
+
+            // Assisted Wake + Swipe-Up Unlock gesture
+            val effAction = if (action == "swipe_unlock") "swipe" else action
+            val x1 = ((if (action == "swipe_unlock") 0.5f else normX).coerceIn(0.005f, 0.995f) * screenW)
+            val y1 = ((if (action == "swipe_unlock") 0.86f else normY).coerceIn(0.005f, 0.995f) * screenH)
+            val x2 = ((if (action == "swipe_unlock") 0.5f else normX2).coerceIn(0.005f, 0.995f) * screenW)
+            val y2 = ((if (action == "swipe_unlock") 0.22f else normY2).coerceIn(0.005f, 0.995f) * screenH)
 
             val path = Path().apply {
                 moveTo(x1, y1)
-                if (action == "swipe") {
+                if (effAction == "swipe") {
                     lineTo(x2, y2)
                 }
             }
-            val strokeDuration = when (action) {
+            val strokeDuration = when (effAction) {
                 "long_press" -> durationMs.coerceIn(480L, 1_500L)
-                "swipe" -> durationMs.coerceIn(120L, 800L)
+                "swipe" -> if (action == "swipe_unlock") 280L else durationMs.coerceIn(120L, 800L)
                 else -> 55L
             }
 

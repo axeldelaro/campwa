@@ -26,12 +26,7 @@ object SmsInboxHelper {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun hasSendSmsPermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.SEND_SMS
-        ) == PackageManager.PERMISSION_GRANTED
-    }
+    fun hasSendSmsPermission(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = false
 
     private fun normalizePhoneKey(raw: String): String {
         val digits = raw.filter { it.isDigit() }

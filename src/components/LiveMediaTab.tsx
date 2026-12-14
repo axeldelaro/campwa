@@ -2,13 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUp,
   Bell,
   Camera,
   CameraOff,
+  ChevronDown,
+  ChevronUp,
   Circle,
+  Clipboard,
+  CornerDownLeft,
+  Delete,
   Download,
   Eye,
+  EyeOff,
   Flashlight,
+  Globe,
   Hand,
   Home,
   Lock,
@@ -16,17 +24,25 @@ import {
   Mic,
   MicOff,
   Monitor,
+  Play,
   Power,
   RefreshCw,
   Send,
   ShieldOff,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
   Square,
   Sun,
   Type,
   Video,
+  Volume1,
   Volume2,
   VolumeX,
+  Wrench,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   CameraFacingMode,
@@ -38,6 +54,16 @@ import type {
 } from '../types/sentinel';
 
 export type LiveInnerView = 'camera' | 'remote';
+type RemoteQualityPreset = 'eco' | 'balanced' | 'sharp';
+
+const QUALITY_PRESETS: Record<
+  RemoteQualityPreset,
+  { label: string; maxWidth: number; quality: number }
+> = {
+  eco: { label: 'Éco', maxWidth: 480, quality: 52 },
+  balanced: { label: 'Std', maxWidth: 640, quality: 66 },
+  sharp: { label: 'Net', maxWidth: 900, quality: 82 },
+};
 
 interface LiveMediaTabProps {
   activeView?: LiveInnerView;
@@ -82,6 +108,13 @@ interface TapRipple {
   kind: 'tap' | 'long' | 'swipe';
 }
 
+interface DragPreview {
+  startXPct: number;
+  startYPct: number;
+  curXPct: number;
+  curYPct: number;
+}
+
 export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   activeView = 'camera',
   onChangeView,
@@ -117,20 +150,32 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
 }) => {
   const [view, setView] = useState<LiveInnerView>(activeView);
   const [silentLiveActive, setSilentLiveActive] = useState(false);
+  const [qualityPreset, setQualityPreset] = useState<RemoteQualityPreset>('balanced');
   const [remoteText, setRemoteText] = useState('');
+  const [openUrlInput, setOpenUrlInput] = useState('');
+  const [clipInput, setClipInput] = useState('');
   const [showTextBar, setShowTextBar] = useState(false);
+  const [showToolsDrawer, setShowToolsDrawer] = useState(false);
   const [ripples, setRipples] = useState<TapRipple[]>([]);
+  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
+  const [lastRttMs, setLastRttMs] = useState<number | null>(null);
   const [optimisticTouchMuted, setOptimisticTouchMuted] = useState<boolean | null>(null);
+  const [optimisticCurtainDim, setOptimisticCurtainDim] = useState<boolean | null>(null);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const gestureSurfaceRef = useRef<HTMLDivElement | null>(null);
   const lastFrameReqAtRef = useRef<number>(0);
   const lastWheelAtRef = useRef<number>(0);
   const nextFrameTimerRef = useRef<number | null>(null);
+  const qualityPresetRef = useRef<RemoteQualityPreset>(qualityPreset);
+  qualityPresetRef.current = qualityPreset;
+
   const pointerDownRef = useRef<{
     pointerId: number;
     normX: number;
     normY: number;
+    startXPct: number;
+    startYPct: number;
     clientX: number;
     clientY: number;
     downAt: number;
@@ -146,6 +191,12 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     }
   }, [telemetry?.remoteTouchMuted]);
 
+  useEffect(() => {
+    if (telemetry?.remoteCurtainDimmed !== undefined) {
+      setOptimisticCurtainDim(null);
+    }
+  }, [telemetry?.remoteCurtainDimmed]);
+
   const switchView = (next: LiveInnerView) => {
     setView(next);
     onChangeView?.(next);
@@ -158,7 +209,22 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   const touchMuted =
     optimisticTouchMuted !== null
       ? optimisticTouchMuted
-      : Boolean(telemetry?.remoteTouchMuted);
+      : Boolean(telemetry?.remoteTouchMuted ?? remoteFrame?.touchMuted);
+  const curtainDimmed =
+    optimisticCurtainDim !== null
+      ? optimisticCurtainDim
+      : Boolean(telemetry?.remoteCurtainDimmed ?? remoteFrame?.curtainDimmed);
+
+  const fireGetFrameNow = () => {
+    if (!onSendRemoteControl) return;
+    const preset = QUALITY_PRESETS[qualityPresetRef.current];
+    lastFrameReqAtRef.current = Date.now();
+    void onSendRemoteControl({
+      action: 'get_frame',
+      maxWidth: preset.maxWidth,
+      quality: preset.quality,
+    });
+  };
 
   const requestFreshFrameRespectingCooldown = (minDelayMs = 0) => {
     if (isWebRtcScreen || !onSendRemoteControl) return;
@@ -167,16 +233,15 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       nextFrameTimerRef.current = null;
     }
     const elapsed = Date.now() - lastFrameReqAtRef.current;
-    const waitMs = Math.max(minDelayMs, 1_220 - elapsed);
+    const waitMs = Math.max(minDelayMs, 1_180 - elapsed);
     nextFrameTimerRef.current = window.setTimeout(() => {
       nextFrameTimerRef.current = null;
       if (document.hidden) return;
-      lastFrameReqAtRef.current = Date.now();
-      void onSendRemoteControl({ action: 'get_frame', maxWidth: 640 });
+      fireGetFrameNow();
     }, waitMs);
   };
 
-  // Sequential Android 11+ Accessibility frame loop (>= 1220ms spacing so Android OS never rate-limits!)
+  // Sequential Android 11+ Accessibility frame loop (>= 1180ms spacing so Android OS never rate-limits!)
   useEffect(() => {
     if (view !== 'remote' || !silentLiveActive || isWebRtcScreen || !onSendRemoteControl) {
       if (nextFrameTimerRef.current !== null) {
@@ -189,8 +254,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     const watchdog = window.setInterval(() => {
       if (document.hidden) return;
       if (Date.now() - lastFrameReqAtRef.current >= 4_200) {
-        lastFrameReqAtRef.current = Date.now();
-        void onSendRemoteControl({ action: 'get_frame', maxWidth: 640 });
+        fireGetFrameNow();
       }
     }, 2_200);
     return () => {
@@ -203,10 +267,15 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, silentLiveActive, isWebRtcScreen, onSendRemoteControl]);
 
-  // Whenever a frame arrives from the phone, schedule the next sequential frame cleanly
+  // Whenever a frame arrives, compute round-trip latency and schedule the next sequential frame
   useEffect(() => {
-    if (view !== 'remote' || !silentLiveActive || isWebRtcScreen || !remoteFrame?.ts) return;
-    requestFreshFrameRespectingCooldown(p2pOpen ? 1_180 : 1_350);
+    if (!remoteFrame?.ts) return;
+    if (lastFrameReqAtRef.current > 0) {
+      const rtt = Date.now() - lastFrameReqAtRef.current;
+      if (rtt > 0 && rtt < 10_000) setLastRttMs(rtt);
+    }
+    if (view !== 'remote' || !silentLiveActive || isWebRtcScreen) return;
+    requestFreshFrameRespectingCooldown(p2pOpen ? 1_160 : 1_320);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remoteFrame?.ts, view, silentLiveActive, isWebRtcScreen, p2pOpen]);
 
@@ -214,34 +283,15 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     requestFreshFrameRespectingCooldown(320);
   };
 
-  const handleWheelScroll = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (view !== 'remote' || !canControlScreen || !onSendRemoteControl) return;
-    const now = Date.now();
-    if (now - lastWheelAtRef.current < 420) return;
-    if (Math.abs(e.deltaY) < 8) return;
-    lastWheelAtRef.current = now;
-    const scrollDown = e.deltaY > 0;
-    void onSendRemoteControl({
-      action: 'swipe',
-      x: 0.5,
-      y: scrollDown ? 0.72 : 0.3,
-      x2: 0.5,
-      y2: scrollDown ? 0.28 : 0.74,
-      durationMs: 220,
-    });
-    scheduleQuickFrameRefresh();
-  };
-
   const computeNormalizedCoords = (
     clientX: number,
     clientY: number
-  ): { x: number; y: number } | null => {
+  ): { x: number; y: number; xPct: number; yPct: number } | null => {
     const surface = gestureSurfaceRef.current;
     if (!surface) return null;
     const rect = surface.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
-    // Account for object-contain letterboxing using actual media dimensions
     let mediaW = 0;
     let mediaH = 0;
     if (isWebRtcScreen && videoRef.current && videoRef.current.videoWidth > 0) {
@@ -276,17 +326,17 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
 
     const x = Math.max(0, Math.min(1, (clientX - boxLeft) / Math.max(1, boxW)));
     const y = Math.max(0, Math.min(1, (clientY - boxTop) / Math.max(1, boxH)));
-    return { x, y };
+    const xPct = Math.max(0, Math.min(100, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
+    const yPct = Math.max(0, Math.min(100, ((clientY - rect.top) / Math.max(1, rect.height)) * 100));
+    return { x, y, xPct, yPct };
   };
 
-  const pushRipple = (clientX: number, clientY: number, kind: TapRipple['kind']) => {
-    const surface = gestureSurfaceRef.current;
-    if (!surface) return;
-    const rect = surface.getBoundingClientRect();
-    const xPct = Math.max(2, Math.min(98, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
-    const yPct = Math.max(2, Math.min(98, ((clientY - rect.top) / Math.max(1, rect.height)) * 100));
+  const pushRipple = (xPct: number, yPct: number, kind: TapRipple['kind']) => {
     const id = Date.now() + Math.random();
-    setRipples((prev) => [...prev.slice(-3), { id, xPct, yPct, kind }]);
+    setRipples((prev) => [
+      ...prev.slice(-3),
+      { id, xPct: Math.max(2, Math.min(98, xPct)), yPct: Math.max(2, Math.min(98, yPct)), kind },
+    ]);
     window.setTimeout(() => {
       setRipples((prev) => prev.filter((r) => r.id !== id));
     }, 520);
@@ -294,28 +344,50 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (view !== 'remote' || !canControlScreen || !onSendRemoteControl) return;
-    if (!isWebRtcScreen && !remoteFrame?.base64) return;
     const norm = computeNormalizedCoords(e.clientX, e.clientY);
     if (!norm) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.focus({ preventScroll: true });
     pointerDownRef.current = {
       pointerId: e.pointerId,
       normX: norm.x,
       normY: norm.y,
+      startXPct: norm.xPct,
+      startYPct: norm.yPct,
       clientX: e.clientX,
       clientY: e.clientY,
       downAt: Date.now(),
     };
   };
 
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = pointerDownRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    const distPx = Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY);
+    if (distPx > 14) {
+      const cur = computeNormalizedCoords(e.clientX, e.clientY);
+      if (cur) {
+        setDragPreview({
+          startXPct: start.startXPct,
+          startYPct: start.startYPct,
+          curXPct: cur.xPct,
+          curYPct: cur.yPct,
+        });
+      }
+    }
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const start = pointerDownRef.current;
     pointerDownRef.current = null;
+    setDragPreview(null);
     if (!start || start.pointerId !== e.pointerId || !onSendRemoteControl) return;
 
     const end = computeNormalizedCoords(e.clientX, e.clientY) ?? {
       x: start.normX,
       y: start.normY,
+      xPct: start.startXPct,
+      yPct: start.startYPct,
     };
     const dxPx = e.clientX - start.clientX;
     const dyPx = e.clientY - start.clientY;
@@ -323,7 +395,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     const dtMs = Math.max(40, Date.now() - start.downAt);
 
     if (distPx > 18) {
-      pushRipple(e.clientX, e.clientY, 'swipe');
+      pushRipple(end.xPct, end.yPct, 'swipe');
       void onSendRemoteControl({
         action: 'swipe',
         x: Number(start.normX.toFixed(4)),
@@ -333,7 +405,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
         durationMs: Math.min(550, Math.max(170, dtMs)),
       });
     } else if (dtMs >= 460) {
-      pushRipple(e.clientX, e.clientY, 'long');
+      pushRipple(end.xPct, end.yPct, 'long');
       void onSendRemoteControl({
         action: 'long_press',
         x: Number(start.normX.toFixed(4)),
@@ -341,7 +413,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
         durationMs: 620,
       });
     } else {
-      pushRipple(e.clientX, e.clientY, 'tap');
+      pushRipple(end.xPct, end.yPct, 'tap');
       void onSendRemoteControl({
         action: 'tap',
         x: Number(start.normX.toFixed(4)),
@@ -351,21 +423,65 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     scheduleQuickFrameRefresh();
   };
 
+  const handleWheelScroll = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (view !== 'remote' || !canControlScreen || !onSendRemoteControl) return;
+    const now = Date.now();
+    if (now - lastWheelAtRef.current < 400) return;
+    if (Math.abs(e.deltaY) < 8) return;
+    lastWheelAtRef.current = now;
+    const scrollDown = e.deltaY > 0;
+    void onSendRemoteControl({
+      action: 'swipe',
+      x: 0.5,
+      y: scrollDown ? 0.72 : 0.3,
+      x2: 0.5,
+      y2: scrollDown ? 0.28 : 0.74,
+      durationMs: 220,
+    });
+    scheduleQuickFrameRefresh();
+  };
+
+  const handleRemoteSurfaceKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (view !== 'remote' || !canControlScreen || !onSendRemoteControl) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void onSendRemoteControl({ action: 'key_enter' });
+      scheduleQuickFrameRefresh();
+    } else if (e.key === 'Backspace') {
+      e.preventDefault();
+      void onSendRemoteControl({ action: 'key_backspace' });
+      scheduleQuickFrameRefresh();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      void onSendRemoteControl({ action: 'back' });
+      scheduleQuickFrameRefresh();
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      void onSendRemoteControl({ action: 'input_append', text: e.key });
+      scheduleQuickFrameRefresh();
+    }
+  };
+
   const handleTogglePhysicalTouchMute = async () => {
     if (!onSendRemoteControl) return;
     const nextMuted = !touchMuted;
     setOptimisticTouchMuted(nextMuted);
-    await onSendRemoteControl({
-      action: 'set_touch_mute',
-      muted: nextMuted,
-    });
+    await onSendRemoteControl({ action: 'set_touch_mute', muted: nextMuted });
   };
 
-  const handleNavKey = async (
-    action: 'back' | 'home' | 'recents' | 'notifications' | 'lock'
+  const handleToggleCurtainDim = async () => {
+    if (!onSendRemoteControl) return;
+    const nextDim = !curtainDimmed;
+    setOptimisticCurtainDim(nextDim);
+    await onSendRemoteControl({ action: 'set_curtain_dim', muted: nextDim });
+  };
+
+  const runRemoteAction = async (
+    action: CmdRemoteControlMsg['action'],
+    extra?: Partial<Omit<CmdRemoteControlMsg, 'type' | 'requestId' | 'ts' | 'action'>>
   ) => {
     if (!onSendRemoteControl) return;
-    await onSendRemoteControl({ action });
+    await onSendRemoteControl({ action, ...extra });
     scheduleQuickFrameRefresh();
   };
 
@@ -376,6 +492,20 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     setRemoteText('');
     await onSendRemoteControl({ action: 'input_text', text: clean });
     scheduleQuickFrameRefresh();
+  };
+
+  const handleSaveRemotePng = () => {
+    if (isWebRtcScreen) {
+      onCaptureSnapshot();
+      return;
+    }
+    if (!remoteFrame?.base64) return;
+    const link = document.createElement('a');
+    link.href = `data:image/jpeg;base64,${remoteFrame.base64}`;
+    link.download = `ecran_distant_${Date.now()}.jpg`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   const isPortraitRemote =
@@ -411,8 +541,8 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
         >
           <Hand className="h-3.5 w-3.5 shrink-0" />
           <span>Télécommande Écran</span>
-          {touchMuted && (
-            <span className="h-2 w-2 rounded-full bg-rose-500" title="Tactile téléphone coupé" />
+          {(touchMuted || curtainDimmed) && (
+            <span className="h-2 w-2 rounded-full bg-rose-500" title="Mode assistance actif" />
           )}
         </button>
       </div>
@@ -424,34 +554,43 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
         </div>
       )}
 
-      {/* Remote Control Top Strip (Touch Freeze Switch + Mode) */}
+      {/* Remote Control Pro Top Strip (Touch Freeze, Curtain Mode, Quality, Wake) */}
       {view === 'remote' && (
-        <div className="sc-card space-y-3 p-3.5">
+        <div className="sc-card space-y-2.5 p-3.5">
+          {/* Row 1: Primary Protection & Live Mode */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              disabled={!canControlScreen || !onSendRemoteControl}
-              onClick={() => void handleTogglePhysicalTouchMute()}
-              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:opacity-40 ${
-                touchMuted
-                  ? 'border-rose-600 bg-rose-600 text-white sc-solid-white shadow-xs'
-                  : 'border-gray-200 bg-gray-50 text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-100'
-              }`}
-            >
-              <ShieldOff className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {touchMuted ? 'Tactile téléphone COUPÉ' : 'Couper le tactile du téléphone'}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!canControlScreen || !onSendRemoteControl}
+                onClick={() => void handleTogglePhysicalTouchMute()}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition disabled:opacity-40 ${
+                  touchMuted
+                    ? 'border-rose-600 bg-rose-600 text-white sc-solid-white shadow-xs'
+                    : 'border-gray-200 bg-gray-50 text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-100'
+                }`}
+              >
+                <ShieldOff className="h-3.5 w-3.5 shrink-0" />
+                <span>{touchMuted ? 'Tactile COUPÉ' : 'Couper tactile'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!canControlScreen || !onSendRemoteControl}
+                onClick={() => void handleToggleCurtainDim()}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition disabled:opacity-40 ${
+                  curtainDimmed
+                    ? 'border-slate-900 bg-slate-900 text-white sc-solid-white dark:border-indigo-500 dark:bg-indigo-600'
+                    : 'border-gray-200 bg-gray-50 text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-100'
+                }`}
+                title="Baisse la luminosité physique de l’écran au minimum (flux console à 100 %)"
+              >
+                <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                <span>{curtainDimmed ? 'Rideau ON' : 'Mode Rideau'}</span>
+              </button>
+            </div>
 
             <div className="flex items-center gap-1.5">
-              {p2pOpen && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-1 text-[10px] font-semibold text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
-                  <Zap className="h-3 w-3" />
-                  P2P
-                </span>
-              )}
-
               {!isWebRtcScreen ? (
                 <button
                   type="button"
@@ -463,7 +602,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
                   }`}
                 >
                   <Eye className="h-3.5 w-3.5" />
-                  <span>{silentLiveActive ? 'Aperçu actif' : 'Démarrer aperçu'}</span>
+                  <span>{silentLiveActive ? 'Aperçu ON' : 'Démarrer'}</span>
                 </button>
               ) : (
                 <button
@@ -485,7 +624,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
                   requestFreshFrameRespectingCooldown(450);
                 }}
                 className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
-                title="Réveiller l’écran du téléphone s’il est en veille"
+                title="Réveiller l’écran du téléphone"
               >
                 <Sun className="h-3.5 w-3.5 text-amber-500" />
                 <span className="hidden sm:inline">Réveiller</span>
@@ -499,12 +638,76 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
                     void onWakeMedia('screen');
                   }}
                   className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
-                  title="Flux écran WebRTC HD"
+                  title="Basculer en Flux HD WebRTC 24 fps"
                 >
                   <Monitor className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Flux HD</span>
+                  <span className="hidden sm:inline">HD</span>
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* Row 2: Adaptive Quality + Latency Telemetry + Local PNG Save + Tools Drawer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-2.5 dark:border-white/[0.06]">
+            <div className="flex items-center gap-1.5">
+              <div className="sc-segment grid-cols-3">
+                {(['eco', 'balanced', 'sharp'] as const).map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => {
+                      setQualityPreset(q);
+                      qualityPresetRef.current = q;
+                      requestFreshFrameRespectingCooldown(120);
+                    }}
+                    className={`rounded-md px-2 py-1 text-[10px] font-semibold transition ${
+                      qualityPreset === q
+                        ? 'bg-white text-gray-900 shadow-xs dark:bg-[#232a38] dark:text-white'
+                        : 'text-gray-500 dark:text-gray-400'
+                    }`}
+                  >
+                    {QUALITY_PRESETS[q].label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="sc-tabular inline-flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1 text-[10px] font-semibold text-gray-600 dark:bg-white/[0.06] dark:text-gray-300">
+                {p2pOpen && <Zap className="h-2.5 w-2.5 text-blue-500" />}
+                {p2pOpen ? 'P2P' : 'Relais'}
+                {lastRttMs !== null ? ` · ${lastRttMs} ms` : ''}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {hasRemoteVisual && (
+                <button
+                  type="button"
+                  onClick={handleSaveRemotePng}
+                  className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                  title="Enregistrer une capture de l’écran distant"
+                >
+                  <Camera className="h-3 w-3" />
+                  <span>Capture</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowToolsDrawer((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  showToolsDrawer
+                    ? 'border-blue-600 bg-blue-600 text-white sc-solid-white'
+                    : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200'
+                }`}
+              >
+                <Wrench className="h-3 w-3" />
+                <span>Outils+</span>
+                {showToolsDrawer ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </button>
             </div>
           </div>
 
@@ -527,7 +730,6 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             : 'aspect-video w-full'
         }`}
       >
-        {/* Live Status Pill */}
         {(view === 'camera' ? isStreaming : hasRemoteVisual) && (
           <div className="pointer-events-none absolute left-3 top-3 z-20 flex items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white sc-solid-white backdrop-blur">
             <span
@@ -540,10 +742,10 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             <span>
               {view === 'remote'
                 ? isWebRtcScreen
-                  ? 'Contrôle HD en direct'
+                  ? 'Contrôle HD'
                   : silentLiveActive
-                    ? 'Télécommande silencieuse'
-                    : 'Aperçu en pause'
+                    ? 'Télécommande active'
+                    : 'En pause'
                 : mediaMode === 'screen'
                   ? 'Écran en direct'
                   : `Caméra ${cameraFacing === 'front' ? 'avant' : 'arrière'}`}
@@ -551,9 +753,18 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           </div>
         )}
 
-        {view === 'remote' && touchMuted && (
-          <div className="pointer-events-none absolute right-3 top-3 z-20 rounded-full bg-rose-600/90 px-2.5 py-1 text-[10px] font-bold text-white sc-solid-white backdrop-blur">
-            Tactile coupé
+        {view === 'remote' && (touchMuted || curtainDimmed) && (
+          <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1">
+            {touchMuted && (
+              <span className="rounded-full bg-rose-600/90 px-2 py-0.5 text-[10px] font-bold text-white sc-solid-white backdrop-blur">
+                Tactile coupé
+              </span>
+            )}
+            {curtainDimmed && (
+              <span className="rounded-full bg-slate-900/90 px-2 py-0.5 text-[10px] font-bold text-white sc-solid-white backdrop-blur">
+                Rideau
+              </span>
+            )}
           </div>
         )}
 
@@ -581,16 +792,42 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           />
         )}
 
-        {/* Interactive Touch / Long-Press / Swipe / Wheel Capture Surface (#1) */}
+        {/* Interactive Touch / Long-Press / Swipe + Live Drag Arrow + Wheel + Direct PC Keyboard */}
         {view === 'remote' && hasRemoteVisual && (
           <div
             ref={gestureSurfaceRef}
+            tabIndex={0}
             onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onWheel={handleWheelScroll}
-            className="absolute inset-0 z-10 cursor-crosshair touch-none select-none"
-            title="Touchez pour cliquer · Maintenez pour appui long · Glissez ou molette pour scroller"
+            onKeyDown={handleRemoteSurfaceKeyDown}
+            className="absolute inset-0 z-10 cursor-crosshair touch-none select-none focus:outline-none"
+            title="Cliquez, maintenez, glissez, utilisez la molette ou tapez directement au clavier"
           >
+            {dragPreview && (
+              <svg className="pointer-events-none absolute inset-0 h-full w-full">
+                <line
+                  x1={`${dragPreview.startXPct}%`}
+                  y1={`${dragPreview.startYPct}%`}
+                  x2={`${dragPreview.curXPct}%`}
+                  y2={`${dragPreview.curYPct}%`}
+                  stroke="#38bdf8"
+                  strokeWidth="3"
+                  strokeDasharray="6 4"
+                  strokeLinecap="round"
+                />
+                <circle
+                  cx={`${dragPreview.curXPct}%`}
+                  cy={`${dragPreview.curYPct}%`}
+                  r="7"
+                  fill="rgba(56, 189, 248, 0.35)"
+                  stroke="#38bdf8"
+                  strokeWidth="2"
+                />
+              </svg>
+            )}
+
             {ripples.map((r) => (
               <span
                 key={r.id}
@@ -642,11 +879,11 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center">
             <Hand className="h-8 w-8 text-blue-400" />
             <div className="mt-2 text-sm font-semibold text-white sc-solid-white">
-              Télécommande tactile à distance
+              Télécommande tactile AnyDesk Pro
             </div>
             <p className="mt-1 max-w-xs text-[11px] leading-relaxed text-gray-400">
-              Pilotez tout l’écran (clic, appui long, glisser, saisie) sans popup grâce au service
-              d’accessibilité Android 11+, avec option de coupure du tactile physique.
+              Clic, appui long, glisser, molette PC, zoom 2 doigts, Mode Rideau et coupure tactile
+              sécurisée (rétablissement automatique en cas de déconnexion).
             </p>
             <button
               type="button"
@@ -811,14 +1048,15 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
         </>
       )}
 
-      {/* SUB-VIEW B: ANDROID HARDWARE KEYS & REMOTE KEYBOARD BAR */}
+      {/* SUB-VIEW B: ANDROID HARDWARE KEYS, KEYBOARD & COLLAPSIBLE ANYDESK PRO TOOLS */}
       {view === 'remote' && (
         <div className="sc-card space-y-3 p-3.5">
+          {/* Primary 6-Key Android Bar */}
           <div className="grid grid-cols-6 gap-1.5">
             <button
               type="button"
               disabled={!onSendRemoteControl}
-              onClick={() => void handleNavKey('back')}
+              onClick={() => void runRemoteAction('back')}
               className="flex flex-col items-center justify-center gap-1 rounded-xl border border-gray-200 bg-gray-50 py-2 text-[10px] font-semibold text-gray-800 transition hover:bg-gray-100 active:scale-95 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -828,7 +1066,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             <button
               type="button"
               disabled={!onSendRemoteControl}
-              onClick={() => void handleNavKey('home')}
+              onClick={() => void runRemoteAction('home')}
               className="flex flex-col items-center justify-center gap-1 rounded-xl border border-gray-200 bg-gray-50 py-2 text-[10px] font-semibold text-gray-800 transition hover:bg-gray-100 active:scale-95 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
             >
               <Home className="h-4 w-4" />
@@ -838,7 +1076,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             <button
               type="button"
               disabled={!onSendRemoteControl}
-              onClick={() => void handleNavKey('recents')}
+              onClick={() => void runRemoteAction('recents')}
               className="flex flex-col items-center justify-center gap-1 rounded-xl border border-gray-200 bg-gray-50 py-2 text-[10px] font-semibold text-gray-800 transition hover:bg-gray-100 active:scale-95 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
             >
               <Square className="h-3.5 w-3.5" />
@@ -848,7 +1086,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             <button
               type="button"
               disabled={!onSendRemoteControl}
-              onClick={() => void handleNavKey('notifications')}
+              onClick={() => void runRemoteAction('notifications')}
               className="flex flex-col items-center justify-center gap-1 rounded-xl border border-gray-200 bg-gray-50 py-2 text-[10px] font-semibold text-gray-800 transition hover:bg-gray-100 active:scale-95 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
             >
               <Bell className="h-4 w-4" />
@@ -871,7 +1109,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             <button
               type="button"
               disabled={!onSendRemoteControl}
-              onClick={() => void handleNavKey('lock')}
+              onClick={() => void runRemoteAction('lock')}
               className="flex flex-col items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 py-2 text-[10px] font-semibold text-rose-700 transition hover:bg-rose-100 active:scale-95 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
             >
               <Lock className="h-4 w-4" />
@@ -879,33 +1117,220 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             </button>
           </div>
 
+          {/* Remote Keyboard + Edit Keys */}
           {showTextBar && (
-            <form onSubmit={(e) => void handleSendText(e)} className="flex items-center gap-2">
-              <input
-                type="text"
-                maxLength={320}
-                value={remoteText}
-                onChange={(e) => setRemoteText(e.target.value)}
-                placeholder="Saisir du texte dans le champ focalisé sur l’écran…"
-                className="sc-input min-w-0 flex-1"
-              />
-              <button
-                type="submit"
-                disabled={!remoteText.trim()}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-40"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>Écrire</span>
-              </button>
-            </form>
+            <div className="space-y-2 border-t border-gray-100 pt-2.5 dark:border-white/[0.06]">
+              <form onSubmit={(e) => void handleSendText(e)} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  maxLength={320}
+                  value={remoteText}
+                  onChange={(e) => setRemoteText(e.target.value)}
+                  placeholder="Texte à saisir dans le champ actif…"
+                  className="sc-input min-w-0 flex-1"
+                />
+                <button
+                  type="submit"
+                  disabled={!remoteText.trim()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Écrire</span>
+                </button>
+              </form>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('key_enter')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                >
+                  <CornerDownLeft className="h-3 w-3" />
+                  <span>Entrée</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('key_backspace')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                >
+                  <Delete className="h-3 w-3" />
+                  <span>Effacer ⌫</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('key_clear')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                >
+                  <span>Vider le champ</span>
+                </button>
+              </div>
+            </div>
           )}
 
-          <div className="flex items-center justify-between text-[10px] text-gray-500 dark:text-gray-400">
+          {/* Collapsible AnyDesk Pro Tools Drawer (Pinch Zoom, Swipe Unlock, Media/Vol, Clipboard, Open URL) */}
+          {showToolsDrawer && (
+            <div className="space-y-3 border-t border-gray-100 pt-3 dark:border-white/[0.06]">
+              {/* Gestures & Quick System Actions */}
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('swipe_unlock')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-gray-50 py-2 text-[11px] font-semibold text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                >
+                  <ArrowUp className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>Glisser déverr.</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('quick_settings')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-gray-50 py-2 text-[11px] font-semibold text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+                  <span>Param. rapides</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('pinch_out')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-gray-50 py-2 text-[11px] font-semibold text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                >
+                  <ZoomIn className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Zoom +</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('pinch_in')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-gray-50 py-2 text-[11px] font-semibold text-gray-800 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                >
+                  <ZoomOut className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Zoom −</span>
+                </button>
+              </div>
+
+              {/* Media & Volume Quick Bar */}
+              <div className="grid grid-cols-6 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('media_prev')}
+                  className="flex items-center justify-center rounded-xl border border-gray-200 bg-gray-50 py-2 text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                  title="Piste précédente"
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('media_play_pause')}
+                  className="flex items-center justify-center rounded-xl border border-gray-200 bg-gray-50 py-2 text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                  title="Lecture / Pause"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('media_next')}
+                  className="flex items-center justify-center rounded-xl border border-gray-200 bg-gray-50 py-2 text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                  title="Piste suivante"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('volume_down')}
+                  className="flex items-center justify-center rounded-xl border border-gray-200 bg-gray-50 py-2 text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                  title="Baisser le volume"
+                >
+                  <Volume1 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('volume_up')}
+                  className="flex items-center justify-center rounded-xl border border-gray-200 bg-gray-50 py-2 text-gray-700 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                  title="Monter le volume"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('volume_mute')}
+                  className="flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 py-2 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+                  title="Tout couper (Muet)"
+                >
+                  <VolumeX className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {/* Bidirectional Clipboard */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = clipInput.trim();
+                  if (!clean) return;
+                  setClipInput('');
+                  void runRemoteAction('set_clipboard', { text: clean });
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={clipInput}
+                  onChange={(e) => setClipInput(e.target.value)}
+                  placeholder="Envoyer au presse-papiers du téléphone…"
+                  className="sc-input min-w-0 flex-1"
+                />
+                <button
+                  type="submit"
+                  disabled={!clipInput.trim()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-[11px] font-semibold text-white sc-solid-white disabled:opacity-40 dark:bg-blue-600"
+                >
+                  <Clipboard className="h-3.5 w-3.5" />
+                  <span>Copier</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runRemoteAction('get_clipboard')}
+                  className="shrink-0 rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                  title="Lire le presse-papiers du téléphone"
+                >
+                  Lire
+                </button>
+              </form>
+
+              {/* Open URL on Remote Phone (Strict https:// only) */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = openUrlInput.trim();
+                  if (!clean) return;
+                  setOpenUrlInput('');
+                  void runRemoteAction('open_url', { text: clean });
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={openUrlInput}
+                  onChange={(e) => setOpenUrlInput(e.target.value)}
+                  placeholder="Ouvrir une page web sur le téléphone (ex: wikipedia.org)…"
+                  className="sc-input min-w-0 flex-1"
+                />
+                <button
+                  type="submit"
+                  disabled={!openUrlInput.trim()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-blue-600 px-3 py-2 text-[11px] font-semibold text-white sc-solid-white disabled:opacity-40"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>Ouvrir</span>
+                </button>
+              </form>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-gray-500 dark:text-gray-400">
             <span className="inline-flex items-center gap-1">
               <Circle className="h-2 w-2 fill-blue-500 text-blue-500" />
-              Tap = clic · Appui long = menu · Glisser = scroll
+              Clic · Appui long · Glisser · Molette · Clavier direct
             </span>
-            <span>Fenêtres FLAG_SECURE masquées par Android OS</span>
+            <span>Rétablissement auto tactile/luminosité en cas de coupure</span>
           </div>
         </div>
       )}

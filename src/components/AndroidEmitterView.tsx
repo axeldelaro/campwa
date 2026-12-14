@@ -515,10 +515,10 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       action: () => runAction(() => SentinelNative.requestContactsPermission()),
     });
   }
-  if (!p.sms || !p.readSms) {
+  if (!p.readSms) {
     missingOsSteps.push({
       key: 'sms',
-      label: 'Messages SMS',
+      label: 'Lecture des SMS (lecture seule)',
       icon: MessageSquare,
       action: () => runAction(() => SentinelNative.requestSmsPermission()),
     });

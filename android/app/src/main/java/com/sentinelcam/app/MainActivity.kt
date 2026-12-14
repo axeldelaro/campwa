@@ -28,6 +28,10 @@ class MainActivity : BridgeActivity() {
             WebView.setWebContentsDebuggingEnabled(false)
             bridge?.webView?.settings?.apply {
                 allowFileAccess = false
+                allowContentAccess = false
+                setGeolocationEnabled(false)
+                @Suppress("DEPRECATION")
+                saveFormData = false
                 @Suppress("DEPRECATION")
                 allowFileAccessFromFileURLs = false
                 @Suppress("DEPRECATION")
@@ -90,7 +94,7 @@ class MainActivity : BridgeActivity() {
             val uri = intent?.data ?: return
             if (uri.scheme == "sentinelcam" && uri.host == "wake") {
                 val prefs = PortalPreferences(this)
-                if (prefs.onboardingCompleted) {
+                if (prefs.onboardingCompleted && prefs.parentManaged) {
                     prefs.userManuallyStopped = false
                     CameraForegroundService.startFromUi(this)
                 }

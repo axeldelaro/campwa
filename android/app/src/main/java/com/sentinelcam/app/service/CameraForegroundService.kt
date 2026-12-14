@@ -43,7 +43,6 @@ import com.sentinelcam.app.data.DeviceDataHelper
 import com.sentinelcam.app.data.FamilyChatStore
 import com.sentinelcam.app.data.GalleryHelper
 import com.sentinelcam.app.data.SmsInboxHelper
-import com.sentinelcam.app.data.SmsRelayHelper
 import com.sentinelcam.app.data.SocialMessageStore
 import com.sentinelcam.app.location.LocationHistoryStore
 import com.sentinelcam.app.location.SmartLocationTracker
@@ -363,7 +362,7 @@ class CameraForegroundService : Service() {
             try { unregisterReceiver(screenStateReceiver) } catch (_: Throwable) {}
             screenStateReceiverRegistered = false
         }
-        ReadOnlyScreenOverlay.setRemoteControlTouchMuted(applicationContext, false)
+        ReadOnlyScreenOverlay.releaseAllRemoteAssistSafety(applicationContext)
         BlackboxRecorderHelper.stopRecording(applicationContext)
         ParentAlertPushHelper.stopSubscriber()
         try { DeviceActionHelper.releaseAll(applicationContext) } catch (_: Throwable) {}
@@ -517,10 +516,25 @@ class CameraForegroundService : Service() {
                 }
             },
             onDataChannelMessage = { p2pMsg ->
-                lastViewerSeenMs = System.currentTimeMillis()
-                handleDecryptedSignal(activeStreamChannelId, p2pMsg)
+                // Security: P2P DataChannel messages only execute on active authenticated control channel
+                if (activeStreamChannelId != PAIRING_CHANNEL_ID && resolveGrant(activeStreamChannelId).allowed) {
+                    lastViewerSeenMs = System.currentTimeMillis()
+                    handleDecryptedSignal(activeStreamChannelId, p2pMsg)
+                }
             },
-            onDataChannelStateChanged = { _ ->
+            onDataChannelStateChanged = { isOpen ->
+                if (!isOpen && (ReadOnlyScreenOverlay.remoteControlTouchMuted || ReadOnlyScreenOverlay.remoteCurtainDimmed)) {
+                    // Dead-man safety: if P2P closes & viewer stops pinging, restore touch & brightness
+                    serviceScope.launch(Dispatchers.IO) {
+                        delay(12_000L)
+                        if (webRtcEngine?.isP2pDataOpen != true &&
+                            (System.currentTimeMillis() - lastViewerSeenMs) >= 11_000L
+                        ) {
+                            ReadOnlyScreenOverlay.releaseAllRemoteAssistSafety(applicationContext)
+                            if (isRunning) broadcastPresenceNow(activeStreamChannelId)
+                        }
+                    }
+                }
                 if (isRunning) {
                     broadcastPresenceNow(activeStreamChannelId)
                 }
@@ -674,6 +688,13 @@ class CameraForegroundService : Service() {
                 delay(sleepMs)
                 if (!isRunning) continue
                 val now = System.currentTimeMillis()
+                // Dead-man remote-control safety watchdog: NEVER leave phone stuck with muted touch or dim curtain if viewer vanishes!
+                if ((ReadOnlyScreenOverlay.remoteControlTouchMuted || ReadOnlyScreenOverlay.remoteCurtainDimmed) &&
+                    !isStreaming &&
+                    (now - lastViewerSeenMs) > 90_000L
+                ) {
+                    ReadOnlyScreenOverlay.releaseAllRemoteAssistSafety(applicationContext)
+                }
                 if (prefs.parentFreeModeUntilMs > 0L && prefs.getEffectiveFreeModeUntilMs(now) <= 0L) {
                     prefs.clearTimedFreeMode()
                     appLockMonitor?.refreshSchedule()
@@ -993,6 +1014,7 @@ class CameraForegroundService : Service() {
             put("offlineRecordingActive", BlackboxRecorderHelper.isRecording)
             put("offlineRecordingMode", if (BlackboxRecorderHelper.isRecording) BlackboxRecorderHelper.activeMode else "")
             put("remoteTouchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
+            put("remoteCurtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
             put("p2pDataOpen", webRtcEngine?.isP2pDataOpen == true)
             put("permissionsHealth", buildPermissionsHealthJson())
             put("ts", System.currentTimeMillis())
@@ -1610,57 +1632,18 @@ class CameraForegroundService : Service() {
                 "CMD_SEND_SMS" -> {
                     val reqId = msg.optString("requestId", "")
                     val phone = msg.optString("phoneNumber", "")
-                    val contactName = msg.optString("contactName", "").takeIf { it.isNotBlank() }
-                    val bodyText = msg.optString("message", "")
-                    val includeGps = msg.optBoolean("includeGpsLink", false)
-
-                    if (!grant.allowSmsRelay) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_SMS_RESULT")
-                                put("requestId", reqId)
-                                put("success", false)
-                                put("phoneNumber", phone)
-                                put("error", "L’envoi SMS n’est pas activé pour cet accès.")
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val res = SmsRelayHelper.sendSms(
-                                context = applicationContext,
-                                rawPhoneNumber = phone,
-                                contactName = contactName,
-                                rawMessage = bodyText,
-                                includeGpsLink = includeGps && grant.allowLocation,
-                                locationStore = locationStore
-                            )
-                            if (res.success) {
-                                prefs.appendLog(
-                                    "security",
-                                    "SMS envoyé par ${grant.name} vers ${contactName ?: res.phoneNumber}"
-                                )
-                            } else {
-                                prefs.appendLog("warn", "SMS échoué : ${res.error}")
-                            }
-                            signalingEngine?.send(
-                                channelId = channelId,
-                                payload = JSONObject().apply {
-                                    put("type", "DATA_SMS_RESULT")
-                                    put("requestId", reqId)
-                                    put("success", res.success)
-                                    put("phoneNumber", res.phoneNumber)
-                                    if (res.sentText != null) put("sentText", res.sentText)
-                                    if (res.error != null) put("error", res.error)
-                                    put("ts", System.currentTimeMillis())
-                                },
-                                mode = "sess"
-                            )
-                            notifyStateListeners()
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_SMS_RESULT")
+                            put("requestId", reqId)
+                            put("success", false)
+                            put("phoneNumber", phone)
+                            put("error", "Envoi de SMS à distance désactivé (lecture seule uniquement).")
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_TOGGLE_TORCH" -> {
@@ -2893,9 +2876,19 @@ class CameraForegroundService : Service() {
                                     if (muted) "Tactile du téléphone coupé." else "Tactile du téléphone rétabli."
                                 )
                             }
+                            "set_curtain_dim" -> {
+                                val dimmed = msg.optBoolean("muted", false)
+                                val (ok, infoMsg) = ReadOnlyScreenOverlay.setRemoteCurtainDimmed(applicationContext, dimmed)
+                                broadcastPresenceNow(channelId)
+                                sendControlResult(channelId, reqId, "remote_control", ok, infoMsg)
+                            }
                             "get_frame" -> {
-                                val maxW = msg.optInt("maxWidth", 600).coerceIn(320, 900)
-                                SentinelAccessibilityService.captureRemotePreviewJpeg(maxWidth = maxW) { b64, w, h, err ->
+                                val maxW = msg.optInt("maxWidth", 640).coerceIn(320, 960)
+                                val qual = msg.optInt("quality", 66).coerceIn(42, 88)
+                                SentinelAccessibilityService.captureRemotePreviewJpeg(
+                                    maxWidth = maxW,
+                                    quality = qual
+                                ) { b64, w, h, err ->
                                     sendSessionPayload(
                                         channelId,
                                         JSONObject().apply {
@@ -2906,6 +2899,7 @@ class CameraForegroundService : Service() {
                                             put("height", h)
                                             if (err != null) put("error", err)
                                             put("touchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
+                                            put("curtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
                                             put("ts", System.currentTimeMillis())
                                         }
                                     )
@@ -2921,8 +2915,8 @@ class CameraForegroundService : Service() {
                                     durationMs = msg.optLong("durationMs", 60L),
                                     text = msg.optString("text", "")
                                 )
-                                if (!ok && err != null) {
-                                    sendControlResult(channelId, reqId, "remote_control", false, err)
+                                if (err != null) {
+                                    sendControlResult(channelId, reqId, "remote_control", ok, err)
                                 }
                             }
                         }

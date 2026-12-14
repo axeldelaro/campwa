@@ -122,15 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v59.1.${{ github.run_number }}
-          name: "AdminHub v59.1.${{ github.run_number }} — Correctif Télécommande Écran (HardwareBuffer + Anti-RateLimit 1s + Réveil écran)"
+          tag_name: v60.0.${{ github.run_number }}
+          name: "AdminHub v60.0.${{ github.run_number }} — SMS Lecture Seule, Télécommande AnyDesk Pro & Durcissement Sécurité Complet"
           body: |
-            ### AdminHub v59.1 (`v59.1.${{ github.run_number }}`)
+            ### AdminHub v60.0 (`v60.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Correctif majeur Télécommande Écran (`FLAG_SECURE` faussement affiché)** : correction de la durée de vie `HardwareBuffer` avant `Bitmap.copy()`, respect strict de la cadence système Android (`1 120 ms` avec file d’attente + cache de la dernière image), diagnostic précis de chaque code d’erreur Android 11–15 et maintien de l’image affichée en cas de transition.
-            - **Bouton « Réveiller l’écran » & défilement molette PC** : allumage d’un écran éteint à distance (`wake_screen`), scroll fluide à la molette de souris et coupure du tactile physique sur le téléphone (`versionCode 66`).
+            - **SMS strictement en lecture seule (zéro envoi à distance)** : suppression définitive de la permission `SEND_SMS` et de tout envoi SMS dans l’APK Android et sur la console Web.
+            - **Télécommande du téléphone façon AnyDesk Pro** : Mode Rideau (luminosité écran à 0 % sur le téléphone tout en gardant le flux console à 100 %), Zoom 2 doigts (`Zoom + / −`), glisser déverrouillage assisté, clavier PC direct (`Entrée`, `Effacer ⌫`, `Vider`), presse-papiers bidirectionnel, contrôle média/volume, ouverture d’URL sécurisée, qualité adaptative (`Éco | Std | Net`), flèche de glisser en direct, capture PNG et **rétablissement automatique** du tactile/luminosité en cas de déconnexion.
+            - **Audit & Durcissement Sécurité complet (Android + Site Web)** : règles `data_extraction_rules.xml` anti-extraction cloud/ADB, WebView durcie, protection anti-brute-force sur le code PIN administrateur (verrouillage progressif + journalisation), CSP stricte sans `'unsafe-inline'` sur `script-src`, anti-brute-force de connexion web et purge totale du cache local à la déconnexion (`versionCode 67`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

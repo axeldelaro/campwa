@@ -14,8 +14,8 @@ android {
         applicationId "com.sentinelcam.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 66
-        versionName "59.1.0"
+        versionCode 67
+        versionName "60.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -45,6 +45,7 @@ android {
             debuggable true
         }
         release {
+            debuggable false
             minifyEnabled false
             shrinkResources false
             if (keystorePath != null && file(keystorePath).exists()) {

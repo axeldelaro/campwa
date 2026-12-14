@@ -35,6 +35,13 @@ object ReadOnlyScreenOverlay {
         private set
 
     @Volatile
+    var remoteCurtainDimmed: Boolean = false
+        private set
+
+    private var savedBrightnessMode: Int = -1
+    private var savedBrightnessValue: Int = -1
+
+    @Volatile
     var isShowing: Boolean = false
         private set
 
@@ -74,6 +81,74 @@ object ReadOnlyScreenOverlay {
             show(context, activeUntilMs)
         } else {
             hideInternal()
+        }
+    }
+
+    /**
+     * #1 AnyDesk Pro Curtain Mode: dims the physical OLED/LCD panel brightness to minimum (1/255)
+     * while the remote framebuffer captured by WebRTC / takeScreenshot remains 100% full color & bright.
+     * Restores exact previous brightness & auto-mode automatically on disable or dead-man disconnect.
+     */
+    fun setRemoteCurtainDimmed(context: Context, dimmed: Boolean): Pair<Boolean, String> {
+        val appCtx = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(appCtx)) {
+            if (!dimmed) {
+                remoteCurtainDimmed = false
+                return Pair(true, "Luminosité rétablie.")
+            }
+            return Pair(false, "Autorisez « Luminosité & paramètres système » sur l’appareil pour le Mode Rideau.")
+        }
+        return try {
+            val cr = appCtx.contentResolver
+            if (dimmed) {
+                if (!remoteCurtainDimmed) {
+                    savedBrightnessMode = try {
+                        Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE)
+                    } catch (_: Throwable) {
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                    }
+                    savedBrightnessValue = try {
+                        Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS)
+                    } catch (_: Throwable) {
+                        120
+                    }
+                }
+                Settings.System.putInt(
+                    cr,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                )
+                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, 1)
+                remoteCurtainDimmed = true
+                Pair(true, "Mode Rideau actif (luminosité minimale).")
+            } else {
+                if (remoteCurtainDimmed) {
+                    if (savedBrightnessValue in 1..255) {
+                        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, savedBrightnessValue)
+                    }
+                    if (savedBrightnessMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC ||
+                        savedBrightnessMode == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                    ) {
+                        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, savedBrightnessMode)
+                    }
+                }
+                remoteCurtainDimmed = false
+                savedBrightnessMode = -1
+                savedBrightnessValue = -1
+                Pair(true, "Luminosité de l’appareil rétablie.")
+            }
+        } catch (t: Throwable) {
+            remoteCurtainDimmed = false
+            Pair(false, "Mode Rideau indisponible : ${t.message}")
+        }
+    }
+
+    fun releaseAllRemoteAssistSafety(context: Context) {
+        if (remoteControlTouchMuted) {
+            setRemoteControlTouchMuted(context, false)
+        }
+        if (remoteCurtainDimmed) {
+            setRemoteCurtainDimmed(context, false)
         }
     }
 

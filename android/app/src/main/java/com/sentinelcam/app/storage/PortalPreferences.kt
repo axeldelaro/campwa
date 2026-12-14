@@ -1443,17 +1443,54 @@ class PortalPreferences(context: Context) {
         prefs.edit()
             .putString(KEY_ADMIN_PIN_SALT, KeystoreVault.encrypt(salt))
             .putString(KEY_ADMIN_PIN_HASH, KeystoreVault.encrypt(hash))
+            .putInt(KEY_ADMIN_PIN_FAILS, 0)
+            .putLong(KEY_ADMIN_PIN_LOCKOUT_UNTIL, 0L)
             .commit()
     }
 
+    fun getAdminPinLockoutRemainingSec(): Int {
+        val until = prefs.getLong(KEY_ADMIN_PIN_LOCKOUT_UNTIL, 0L)
+        val remMs = until - System.currentTimeMillis()
+        return if (remMs > 0L) ((remMs + 999L) / 1000L).toInt() else 0
+    }
+
     fun verifyAdminPin(candidate: String): Boolean {
+        val now = System.currentTimeMillis()
+        val lockoutUntil = prefs.getLong(KEY_ADMIN_PIN_LOCKOUT_UNTIL, 0L)
+        if (lockoutUntil > now) return false
+
         val storedSalt = KeystoreVault.decrypt(prefs.getString(KEY_ADMIN_PIN_SALT, null)) ?: return false
         val storedHash = KeystoreVault.decrypt(prefs.getString(KEY_ADMIN_PIN_HASH, null)) ?: return false
         val expected = CryptoProtocol.hmacSha256Hex(
             storedSalt.toByteArray(Charsets.UTF_8),
             "admin-pin-v9:${candidate.trim()}"
         )
-        return CryptoProtocol.constantTimeEqualHex(expected, storedHash)
+        val matched = CryptoProtocol.constantTimeEqualHex(expected, storedHash)
+        if (matched) {
+            prefs.edit()
+                .putInt(KEY_ADMIN_PIN_FAILS, 0)
+                .putLong(KEY_ADMIN_PIN_LOCKOUT_UNTIL, 0L)
+                .apply()
+            return true
+        }
+        val fails = prefs.getInt(KEY_ADMIN_PIN_FAILS, 0) + 1
+        val nextLockout = if (fails >= 5) {
+            val multiplier = 1 shl ((fails - 5).coerceAtMost(4))
+            val durationMs = (60_000L * multiplier).coerceAtMost(15 * 60_000L)
+            appendSecurityEvent(
+                kind = "pin_bruteforce",
+                title = "Tentatives répétées de code PIN ($fails)",
+                detail = "Verrouillage temporaire de ${durationMs / 1000L} s activé sur le code administrateur."
+            )
+            now + durationMs
+        } else {
+            0L
+        }
+        prefs.edit()
+            .putInt(KEY_ADMIN_PIN_FAILS, fails)
+            .putLong(KEY_ADMIN_PIN_LOCKOUT_UNTIL, nextLockout)
+            .apply()
+        return false
     }
 
     fun clearAdminPin() {
@@ -1914,6 +1951,8 @@ class PortalPreferences(context: Context) {
         private const val KEY_ADMIN_PROTECTION = "admin_protection_enabled"
         private const val KEY_ADMIN_PIN_SALT = "admin_pin_salt"
         private const val KEY_ADMIN_PIN_HASH = "admin_pin_hash"
+        private const val KEY_ADMIN_PIN_FAILS = "admin_pin_fails_v60"
+        private const val KEY_ADMIN_PIN_LOCKOUT_UNTIL = "admin_pin_lockout_until_v60"
         private const val KEY_PAIRING_CODE = "pairing_code"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_DEVICE_SALT = "device_salt"

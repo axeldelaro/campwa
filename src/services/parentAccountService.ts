@@ -8,6 +8,7 @@ import {
   randomHex,
 } from '../crypto/cryptoEngine';
 import type { FamilyAnnounceMsg, PairedDeviceRecord } from '../types/sentinel';
+import { clearAllLocalDeviceSnapshots } from './deviceStateCache';
 import {
   getOrCreateControllerTokenId,
   listPairedDevices,
@@ -345,10 +346,15 @@ export function saveParentAccountSession(session: ParentAccountSession): void {
   }
 }
 
+let failedLoginCount = 0;
+let loginLockoutUntilMs = 0;
+
 export function logoutParentAccount(): void {
   try {
     localStorage.removeItem(ACCOUNT_SESSION_KEY);
+    setFamilyKey('');
     replacePairedDevices([]);
+    clearAllLocalDeviceSnapshots();
   } catch {
     // Ignore
   }
@@ -393,6 +399,9 @@ export async function registerParentAccount(options: {
   password: string;
   displayName?: string;
 }): Promise<ParentAccountSession> {
+  if (options.password.length < 8) {
+    throw new Error('Par sécurité, le mot de passe doit contenir au moins 8 caractères.');
+  }
   const derived = await deriveParentAccountKeys(options.email, options.password);
 
   // Check if an account already exists for this identifier on the broker pool
@@ -439,6 +448,11 @@ export async function loginParentAccount(options: {
   password: string;
   onLiveChild?: (status: ChildLiveStatus) => void;
 }): Promise<{ session: ParentAccountSession; liveStatuses: Record<string, ChildLiveStatus> }> {
+  const nowCheck = Date.now();
+  if (loginLockoutUntilMs > nowCheck) {
+    const waitSec = Math.ceil((loginLockoutUntilMs - nowCheck) / 1000);
+    throw new Error(`Trop de tentatives. Patientez ${waitSec} s avant de réessayer.`);
+  }
   const derived = await deriveParentAccountKeys(options.email, options.password);
 
   // Read Account Marker + Encrypted Vault in parallel
@@ -461,6 +475,11 @@ export async function loginParentAccount(options: {
       }
     }
     if (!markerVerified) {
+      failedLoginCount += 1;
+      if (failedLoginCount >= 3) {
+        const backoffMs = Math.min(30_000, 3_000 * (1 << Math.min(4, failedLoginCount - 3)));
+        loginLockoutUntilMs = Date.now() + backoffMs;
+      }
       throw new Error('Mot de passe incorrect.');
     }
   }
@@ -514,8 +533,15 @@ export async function loginParentAccount(options: {
   }
 
   if (!markerVerified && !latestVault && liveDiscovered.length === 0) {
+    failedLoginCount += 1;
+    if (failedLoginCount >= 3) {
+      const backoffMs = Math.min(30_000, 3_000 * (1 << Math.min(4, failedLoginCount - 3)));
+      loginLockoutUntilMs = Date.now() + backoffMs;
+    }
     throw new Error('Compte introuvable. Vérifiez vos identifiants ou créez un compte.');
   }
+  failedLoginCount = 0;
+  loginLockoutUntilMs = 0;
 
   const now = Date.now();
   const mergedDeleted = mergeDeletedCodes(latestVault?.deletedCodes);

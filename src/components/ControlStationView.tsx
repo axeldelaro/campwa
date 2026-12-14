@@ -212,18 +212,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [smsThreadsLoading, setSmsThreadsLoading] = useState(false);
   const [smsThreadsError, setSmsThreadsError] = useState<string | null>(null);
   const [activeSmsThread, setActiveSmsThread] = useState<SmsThreadItem | null>(null);
-  const activeSmsThreadRef = useRef<SmsThreadItem | null>(null);
-  activeSmsThreadRef.current = activeSmsThread;
   const [smsMessages, setSmsMessages] = useState<SmsMessageItem[]>([]);
   const [smsMessagesLoading, setSmsMessagesLoading] = useState(false);
   const [smsMessagesError, setSmsMessagesError] = useState<string | null>(null);
-  const [smsSending, setSmsSending] = useState(false);
-  const [smsSendFeedback, setSmsSendFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [smsComposeTarget, setSmsComposeTarget] = useState<{
-    phone: string;
-    name: string;
-    nonce: number;
-  } | null>(null);
   const [callLogData, setCallLogData] = useState<DataCallLogMsg | null>(null);
   const [callLogLoading, setCallLogLoading] = useState(false);
   const [socialThreadsData, setSocialThreadsData] = useState<DataSocialThreadsMsg | null>(null);
@@ -478,27 +469,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           setSmsMessages(data.messages || []);
         }
       },
-      onSmsResult: (res) => {
-        setSmsSending(false);
-        if (res.success) {
-          setSmsSendFeedback({
-            ok: true,
-            text: `SMS envoyé vers ${res.phoneNumber}.`,
-          });
-          void ctrl.requestSmsThreads();
-          const cur = activeSmsThreadRef.current;
-          if (cur) {
-            window.setTimeout(() => {
-              void ctrl.requestSmsMessages(cur.threadId, cur.address);
-            }, 600);
-          }
-        } else {
-          setSmsSendFeedback({
-            ok: false,
-            text: res.error || 'Échec de l’envoi SMS.',
-          });
-        }
-      },
       onCallLogData: (data) => {
         setCallLogLoading(false);
         setCallLogData(data);
@@ -544,6 +514,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               ...prev,
               ts: frame.ts,
               touchMuted: frame.touchMuted ?? prev.touchMuted,
+              curtainDimmed: frame.curtainDimmed ?? prev.curtainDimmed,
               error: frame.error,
             };
           }
@@ -769,8 +740,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setActiveSmsThread(null);
     setSmsMessages([]);
     setSmsMessagesError(null);
-    setSmsSendFeedback(null);
-    setSmsComposeTarget(null);
     setCallLogData(null);
     setSocialThreadsData(null);
     setSocialMessagesData(null);
@@ -1003,7 +972,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const canViewContacts = accessGrant ? accessGrant.allowContacts : true;
   const canViewLocation = accessGrant ? accessGrant.allowLocation : false;
   const canUseIntercom = accessGrant ? accessGrant.allowIntercom : true;
-  const canSendSms = accessGrant ? accessGrant.allowSmsRelay : false;
   const canUseDeviceControl = accessGrant ? accessGrant.allowDeviceControl : true;
 
   const handleFetchScreenTime = async () => {
@@ -1034,18 +1002,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setSmsMessagesError(null);
     await controllerRef.current?.requestSmsMessages(thread.threadId, thread.address);
     window.setTimeout(() => setSmsMessagesLoading(false), 9000);
-  };
-
-  const handleSendSmsReply = async (address: string, contactName: string, body: string) => {
-    setSmsSending(true);
-    setSmsSendFeedback(null);
-    await controllerRef.current?.sendRemoteSms({
-      phoneNumber: address,
-      contactName: contactName || undefined,
-      message: body,
-      includeGpsLink: false,
-    });
-    window.setTimeout(() => setSmsSending(false), 10000);
   };
 
   const handleFetchCallLog = async () => {
@@ -1963,17 +1919,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       messages={smsMessages}
                       messagesLoading={smsMessagesLoading}
                       messagesError={smsMessagesError}
-                      sending={smsSending}
-                      sendFeedback={smsSendFeedback}
-                      contacts={contacts}
-                      contactsLoading={contactsLoading}
-                      canSendSms={canSendSms}
                       onRefreshThreads={handleFetchSmsThreads}
                       onOpenThread={handleOpenSmsThread}
                       onCloseThread={() => setActiveSmsThread(null)}
-                      onReply={handleSendSmsReply}
-                      onLoadContacts={handleFetchContacts}
-                      composeTarget={smsComposeTarget}
                     />
                   )}
 
@@ -2022,13 +1970,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       contacts={contacts}
                       loading={contactsLoading}
                       error={contactsError}
-                      canSendSms={canSendSms}
                       onRefresh={handleFetchContacts}
-                      onSendSmsToContact={(phone, name) => {
-                        setSmsComposeTarget({ phone, name, nonce: Date.now() });
-                        setCommsSubTab('sms');
-                        if (smsThreads.length === 0) void handleFetchSmsThreads();
-                      }}
                     />
                   )}
 

@@ -261,6 +261,7 @@ export interface DeviceTelemetry {
   offlineRecordingActive?: boolean;
   offlineRecordingMode?: 'audio' | 'video' | '';
   remoteTouchMuted?: boolean;
+  remoteCurtainDimmed?: boolean;
   p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   updatedAt: number;
@@ -378,6 +379,7 @@ export interface HelloAckMsg {
   offlineRecordingActive?: boolean;
   offlineRecordingMode?: 'audio' | 'video' | '';
   remoteTouchMuted?: boolean;
+  remoteCurtainDimmed?: boolean;
   p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   ts: number;
@@ -455,6 +457,7 @@ export interface PortalStatusMsg {
   offlineRecordingActive?: boolean;
   offlineRecordingMode?: 'audio' | 'video' | '';
   remoteTouchMuted?: boolean;
+  remoteCurtainDimmed?: boolean;
   p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   ts: number;
@@ -1793,14 +1796,32 @@ export interface CmdRemoteControlMsg {
     | 'tap'
     | 'long_press'
     | 'swipe'
+    | 'swipe_unlock'
+    | 'pinch_in'
+    | 'pinch_out'
     | 'back'
     | 'home'
     | 'recents'
     | 'notifications'
+    | 'quick_settings'
     | 'lock'
     | 'wake_screen'
     | 'input_text'
+    | 'input_append'
+    | 'key_enter'
+    | 'key_backspace'
+    | 'key_clear'
+    | 'set_clipboard'
+    | 'get_clipboard'
+    | 'open_url'
+    | 'media_play_pause'
+    | 'media_next'
+    | 'media_prev'
+    | 'volume_up'
+    | 'volume_down'
+    | 'volume_mute'
     | 'set_touch_mute'
+    | 'set_curtain_dim'
     | 'get_frame';
   x?: number;
   y?: number;
@@ -1810,6 +1831,7 @@ export interface CmdRemoteControlMsg {
   text?: string;
   muted?: boolean;
   maxWidth?: number;
+  quality?: number;
   ts: number;
 }
 
@@ -1820,6 +1842,7 @@ export interface DataRemoteScreenFrameMsg {
   width: number;
   height: number;
   touchMuted?: boolean;
+  curtainDimmed?: boolean;
   error?: string;
   ts: number;
 }

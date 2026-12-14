@@ -59,6 +59,28 @@ function retainedTopicFor(topicId: string): string {
   return `scam/v6/snap/${topicId}`;
 }
 
+export function clearAllLocalDeviceSnapshots(): void {
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (
+        k &&
+        (k.startsWith(LOCAL_CACHE_PREFIX) ||
+          k.startsWith('sentinelcam.offline.queue') ||
+          k.startsWith('adminhub_zerowait_'))
+      ) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadLocalDeviceSnapshot(code: string): CachedDeviceSnapshot | null {
   const clean = normalizePairingCode(code);
   if (clean.length !== 6) return null;

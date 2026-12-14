@@ -84,8 +84,7 @@ import org.json.JSONObject
         Permission(
             alias = "sms",
             strings = [
-                Manifest.permission.READ_SMS,
-                Manifest.permission.SEND_SMS
+                Manifest.permission.READ_SMS
             ]
         ),
         Permission(
@@ -524,17 +523,13 @@ class SentinelNativePlugin : Plugin() {
 
     @PermissionCallback
     fun smsPermissionCallback(call: PluginCall) {
-        val sendGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.SEND_SMS
-        ) == PackageManager.PERMISSION_GRANTED
         val readGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.READ_SMS
         ) == PackageManager.PERMISSION_GRANTED
-        prefs.globalAllowSmsRelay = sendGranted
-        if (sendGranted || readGranted) {
-            prefs.appendLog("security", "Autorisation SMS mise à jour.")
+        prefs.globalAllowSmsRelay = false
+        if (readGranted) {
+            prefs.appendLog("security", "Autorisation lecture SMS accordée.")
         }
         CameraForegroundService.syncAccessChannels(context)
         call.resolve(buildPortalStateObject())
@@ -1583,14 +1578,11 @@ class SentinelNativePlugin : Plugin() {
             locationGranted
         }
 
-        val smsGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.SEND_SMS
-        ) == PackageManager.PERMISSION_GRANTED
         val readSmsGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.READ_SMS
         ) == PackageManager.PERMISSION_GRANTED
+        val smsGranted = readSmsGranted
 
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val batteryIgnored = pm.isIgnoringBatteryOptimizations(context.packageName)
