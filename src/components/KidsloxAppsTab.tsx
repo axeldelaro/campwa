@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AppWindow,
   ExternalLink,
   Film,
   Gamepad2,
@@ -19,10 +20,14 @@ import {
 } from 'lucide-react';
 import type { AppUsageEntry, DataScreenTimeMsg } from '../types/sentinel';
 
+export type AppsInnerSection = 'list' | 'filters' | 'groups';
+
 interface KidsloxAppsTabProps {
   screenTime: DataScreenTimeMsg | null;
   loading: boolean;
   nowMs: number;
+  activeSection?: AppsInnerSection;
+  onChangeSection?: (section: AppsInnerSection) => void;
   onApplyAppLock: (app: AppUsageEntry, minutes: number, explicitUntilMs?: number) => Promise<void>;
   onClearAllAppLocks: () => Promise<void>;
   onSetAppQuota: (app: AppUsageEntry, dailyLimitMinutes: number) => Promise<void>;
@@ -88,6 +93,8 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
   screenTime,
   loading,
   nowMs,
+  activeSection = 'list',
+  onChangeSection,
   onApplyAppLock,
   onClearAllAppLocks,
   onSetAppQuota,
@@ -96,9 +103,19 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
   onUninstallApp,
   onUpdateAdvanced,
 }) => {
+  const [section, setSection] = useState<AppsInnerSection>(activeSection);
   const [search, setSearch] = useState('');
   const [sortMode, setSortMode] = useState<'usage' | 'blocked' | 'az'>('usage');
   const [expandedPkg, setExpandedPkg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSection(activeSection);
+  }, [activeSection]);
+
+  const switchSection = (next: AppsInnerSection) => {
+    setSection(next);
+    onChangeSection?.(next);
+  };
 
   // Group Quota Creator
   const [addingGroup, setAddingGroup] = useState(false);
@@ -163,8 +180,45 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
+      {/* Focused Sub-Menu: Applications | Catégories & Scroll | Quotas cumulés */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {[
+          {
+            id: 'list' as const,
+            label: `Applications${apps.length > 0 ? ` (${apps.length})` : ''}`,
+            Icon: AppWindow,
+          },
+          {
+            id: 'filters' as const,
+            label: `Catégories & Scroll${blockedCategories.length > 0 ? ` (${blockedCategories.length})` : ''}`,
+            Icon: Film,
+          },
+          {
+            id: 'groups' as const,
+            label: `Quotas cumulés${groupQuotas.length > 0 ? ` (${groupQuotas.length})` : ''}`,
+            Icon: Layers,
+          },
+        ].map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => switchSection(id)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              section === id
+                ? 'border-blue-600 bg-blue-600 text-white sc-solid-white shadow-xs'
+                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-white/[0.08] dark:bg-[#131720] dark:text-gray-300'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5 shrink-0" />
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+
       {/* ==================== CARD 1: 1-CLICK APP CATEGORIES & QUARANTINE ==================== */}
+      {section === 'filters' && (
+      <>
       <div className="sc-card space-y-3.5 p-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-gray-900 dark:text-white">
@@ -288,9 +342,11 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
           ))}
         </div>
       </div>
+      </>
+      )}
 
       {/* ==================== CARD 3: SHARED GROUP QUOTAS ==================== */}
-      {onSaveGroupQuota && (
+      {section === 'groups' && onSaveGroupQuota && (
         <div className="sc-card space-y-3 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -435,6 +491,8 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
       )}
 
       {/* ==================== CARD 4: INDIVIDUAL APPS & QUOTAS ==================== */}
+      {section === 'list' && (
+      <>
       <div className="sc-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
@@ -644,6 +702,8 @@ export const KidsloxAppsTab: React.FC<KidsloxAppsTabProps> = ({
           <strong>Administrateur</strong> sont protégés par le code PIN.
         </span>
       </div>
+      </>
+      )}
     </div>
   );
 };

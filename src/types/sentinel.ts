@@ -259,7 +259,9 @@ export interface DeviceTelemetry {
   gpsPointsCount?: number;
   gpsTodayPointsCount?: number;
   offlineRecordingActive?: boolean;
-  offlineRecordingMode?: 'audio' | 'video';
+  offlineRecordingMode?: 'audio' | 'video' | '';
+  remoteTouchMuted?: boolean;
+  p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   updatedAt: number;
 }
@@ -374,7 +376,9 @@ export interface HelloAckMsg {
   gpsPointsCount?: number;
   gpsTodayPointsCount?: number;
   offlineRecordingActive?: boolean;
-  offlineRecordingMode?: 'audio' | 'video';
+  offlineRecordingMode?: 'audio' | 'video' | '';
+  remoteTouchMuted?: boolean;
+  p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   ts: number;
 }
@@ -449,7 +453,9 @@ export interface PortalStatusMsg {
   gpsPointsCount?: number;
   gpsTodayPointsCount?: number;
   offlineRecordingActive?: boolean;
-  offlineRecordingMode?: 'audio' | 'video';
+  offlineRecordingMode?: 'audio' | 'video' | '';
+  remoteTouchMuted?: boolean;
+  p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   ts: number;
 }
@@ -852,6 +858,9 @@ export interface GalleryPhotoItem {
   width: number;
   height: number;
   thumbBase64: string;
+  mediaType?: 'image' | 'video';
+  durationSec?: number;
+  sizeBytes?: number;
   quarantined?: boolean;
 }
 
@@ -983,6 +992,7 @@ export interface DataGalleryPhotoMsg {
   type: 'DATA_GALLERY_PHOTO';
   requestId: string;
   mediaId: string;
+  mimeType?: string;
   chunkIndex: number;
   totalChunks: number;
   data: string;
@@ -1293,6 +1303,7 @@ export interface CmdRecordingActionMsg {
   action: 'list' | 'start' | 'stop' | 'delete' | 'get_file';
   mode?: 'audio' | 'video';
   durationMinutes?: number;
+  durationSec?: number;
   facing?: CameraFacingMode;
   recordingId?: string;
   ts: number;
@@ -1775,6 +1786,69 @@ export interface DataDrivingReportMsg {
   ts: number;
 }
 
+export interface CmdRemoteControlMsg {
+  type: 'CMD_REMOTE_CONTROL';
+  requestId: string;
+  action:
+    | 'tap'
+    | 'long_press'
+    | 'swipe'
+    | 'back'
+    | 'home'
+    | 'recents'
+    | 'notifications'
+    | 'lock'
+    | 'input_text'
+    | 'set_touch_mute'
+    | 'get_frame';
+  x?: number;
+  y?: number;
+  x2?: number;
+  y2?: number;
+  durationMs?: number;
+  text?: string;
+  muted?: boolean;
+  maxWidth?: number;
+  ts: number;
+}
+
+export interface DataRemoteScreenFrameMsg {
+  type: 'DATA_REMOTE_SCREEN_FRAME';
+  requestId: string;
+  base64?: string;
+  width: number;
+  height: number;
+  touchMuted?: boolean;
+  error?: string;
+  ts: number;
+}
+
+export interface FamilyChatMessageItem {
+  id: string;
+  sender: 'parent' | 'child';
+  text: string;
+  isSos?: boolean;
+  latitude?: number;
+  longitude?: number;
+  batteryLevel?: number;
+  timestamp: number;
+}
+
+export interface CmdFamilyChatMsg {
+  type: 'CMD_FAMILY_CHAT';
+  requestId: string;
+  action: 'list' | 'send' | 'clear';
+  text?: string;
+  ts: number;
+}
+
+export interface DataFamilyChatMsg {
+  type: 'DATA_FAMILY_CHAT';
+  requestId: string;
+  messages: FamilyChatMessageItem[];
+  ts: number;
+}
+
 export type SignalMessage =
   | HelloWakeMsg
   | HelloAckMsg
@@ -1859,7 +1933,11 @@ export type SignalMessage =
   | SdpOfferMsg
   | SdpAnswerMsg
   | IceCandidateMsg
-  | StreamStateMsg;
+  | StreamStateMsg
+  | CmdRemoteControlMsg
+  | DataRemoteScreenFrameMsg
+  | CmdFamilyChatMsg
+  | DataFamilyChatMsg;
 
 /* ==================== ANDROID NATIVE PLUGIN TYPES ==================== */
 

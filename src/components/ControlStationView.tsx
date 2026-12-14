@@ -11,25 +11,36 @@ import {
   CheckCircle2,
   Clock,
   CloudOff,
+  Disc,
   EyeOff,
   Globe,
   Home,
   Image as ImageIcon,
   KeyRound,
   MapPin,
+  Menu,
+  MessageCircleHeart,
   MessageSquare,
   Moon,
   Phone,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
   Smartphone,
   Sun,
   Trash2,
   Video,
   X,
+  Zap,
 } from 'lucide-react';
 import { normalizePairingCode } from '../crypto/cryptoEngine';
+import {
+  loadLocalDeviceSnapshot,
+  publishEncryptedRetainedSnapshot,
+  readEncryptedRetainedSnapshot,
+  saveLocalDeviceSnapshot,
+} from '../services/deviceStateCache';
 import { removePairedDevice } from '../services/deviceVault';
 import {
   loadParentAccountSession,
@@ -45,6 +56,12 @@ import {
 } from '../services/parentAccountService';
 import { clearOfflineQueue } from '../services/offlineCommandQueue';
 import { ParentPairingSession } from '../services/parentPairingService';
+import {
+  firePwaSystemNotification,
+  loadPwaNotificationsEnabled,
+  togglePwaNotifications,
+  updatePwaAppBadge,
+} from '../services/pwaNotifications';
 import type { BrokerHealth } from '../services/signalingService';
 import { SentinelWebRtcController } from '../services/webrtcController';
 import type {
@@ -53,15 +70,19 @@ import type {
   AuthErrMsg,
   CameraFacingMode,
   DataCallLogMsg,
+  DataRecordingsMsg,
+  DataRemoteScreenFrameMsg,
   DataScreenTimeMsg,
   DataSocialMessagesMsg,
   DataSocialThreadsMsg,
   DataSystemStatusMsg,
   DeviceTelemetry,
+  FamilyChatMessageItem,
   GalleryAlbumItem,
   GalleryPhotoItem,
   LocationHistoryBundle,
   MediaSourceMode,
+  OfflineRecordingItem,
   PortalOperationalState,
   SharedContactItem,
   SharedLocationData,
@@ -70,14 +91,17 @@ import type {
   SnapshotItem,
   SocialThreadItem,
 } from '../types/sentinel';
+import { BlackboxRecorderTab } from './BlackboxRecorderTab';
 import { CallsTab } from './CallsTab';
 import { ContactsTab } from './ContactsTab';
 import { DnsFirewallCard } from './DnsFirewallCard';
+import { FamilyChatTab } from './FamilyChatTab';
 import { GalleryTab } from './GalleryTab';
-import { KidsloxAppsTab } from './KidsloxAppsTab';
-import { KidsloxTimeTab } from './KidsloxTimeTab';
-import { LiveMediaTab } from './LiveMediaTab';
+import { KidsloxAppsTab, type AppsInnerSection } from './KidsloxAppsTab';
+import { KidsloxTimeTab, type TimeInnerSection } from './KidsloxTimeTab';
+import { LiveMediaTab, type LiveInnerView } from './LiveMediaTab';
 import { MobileHomeView } from './MobileHomeView';
+import { NavigationDrawer, type DrawerTarget } from './NavigationDrawer';
 import { ParentFamilyHub } from './ParentFamilyHub';
 import { ParentPushAlertsCard } from './ParentPushAlertsCard';
 import { SimpleLocationView } from './SimpleLocationView';
@@ -94,8 +118,9 @@ interface ControlStationViewProps {
 
 type ViewerTab = 'home' | 'rules' | 'comms' | 'media' | 'device';
 type RulesSubTab = 'time' | 'apps' | 'web';
-type CommsSubTab = 'sms' | 'calls' | 'contacts' | 'social';
-type MediaSubTab = 'location' | 'photos' | 'live' | 'wallpaper';
+type CommsSubTab = 'chat' | 'sms' | 'calls' | 'contacts' | 'social';
+type MediaSubTab = 'location' | 'photos' | 'live' | 'blackbox' | 'wallpaper';
+type DeviceSubTab = 'controls' | 'security' | 'emergency' | 'logs';
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
 
@@ -124,12 +149,56 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
 
-  // Unified Flat 5-Tab Architecture: Accueil | Règles | Comms | Médias | Appareil
+  // Unified Flat 5-Tab Architecture + Burger & Focused Sub-Menus
   const [viewerTab, setViewerTab] = useState<ViewerTab>('home');
   const [rulesSubTab, setRulesSubTab] = useState<RulesSubTab>('time');
-  const [commsSubTab, setCommsSubTab] = useState<CommsSubTab>('sms');
+  const [timeInnerSub, setTimeInnerSub] = useState<TimeInnerSection>('limit');
+  const [appsInnerSub, setAppsInnerSub] = useState<AppsInnerSection>('list');
+  const [commsSubTab, setCommsSubTab] = useState<CommsSubTab>('chat');
   const [mediaSubTab, setMediaSubTab] = useState<MediaSubTab>('location');
+  const [liveInnerView, setLiveInnerView] = useState<LiveInnerView>('camera');
+  const [deviceSubTab, setDeviceSubTab] = useState<DeviceSubTab>('controls');
   const [newPinInput, setNewPinInput] = useState('');
+
+  // Burger Drawer, P2P DataChannel (#13), Zero-Wait Cache (#14) & PWA Notifications (#18)
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [p2pOpen, setP2pOpen] = useState(false);
+  const [isCachedPreview, setIsCachedPreview] = useState(false);
+  const [pwaNotifsEnabled, setPwaNotifsEnabled] = useState<boolean>(() =>
+    loadPwaNotificationsEnabled()
+  );
+
+  // Remote Interactive Screen Control (#1)
+  const [remoteScreenFrame, setRemoteScreenFrame] = useState<DataRemoteScreenFrameMsg | null>(null);
+
+  // Encrypted Family Chat & SOS (#28)
+  const [familyChatMessages, setFamilyChatMessages] = useState<FamilyChatMessageItem[]>([]);
+  const [familyChatLoading, setFamilyChatLoading] = useState(false);
+  const [sosUnreadCount, setSosUnreadCount] = useState(0);
+
+  // Blackbox Offline Audio/Video Clip Recorder (#26)
+  const [recordingsData, setRecordingsData] = useState<DataRecordingsMsg | null>(null);
+  const [recordingsLoading, setRecordingsLoading] = useState(false);
+  const [activeClipMedia, setActiveClipMedia] = useState<{
+    recordingId: string;
+    mimeType: string;
+    base64?: string;
+    progressPct?: number;
+    loading: boolean;
+    error?: string;
+  } | null>(null);
+
+  const activeCodeRef = useRef('');
+  activeCodeRef.current = activeCode;
+  const viewerTabRef = useRef<ViewerTab>('home');
+  viewerTabRef.current = viewerTab;
+  const commsSubTabRef = useRef<CommsSubTab>('chat');
+  commsSubTabRef.current = commsSubTab;
+  const lastRetainedPublishMsRef = useRef(0);
+  const seenChatIdsRef = useRef<Set<string>>(new Set());
+  const chatHydratedRef = useRef(false);
+  const seenReqCountRef = useRef(0);
+  const seenSecEventIdRef = useRef('');
 
   // System & MDM State
   const [systemStatus, setSystemStatus] = useState<DataSystemStatusMsg | null>(null);
@@ -203,6 +272,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [lightboxPhoto, setLightboxPhoto] = useState<{
     item: GalleryPhotoItem;
     base64?: string;
+    mimeType?: string;
     loading: boolean;
     error?: string;
   } | null>(null);
@@ -273,15 +343,45 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     });
   };
 
+  const persistAndMaybeReplicateSnapshot = (
+    patch: Parameters<typeof saveLocalDeviceSnapshot>[1]
+  ) => {
+    const code = activeCodeRef.current;
+    if (code.length !== 6) return;
+    const snap = saveLocalDeviceSnapshot(code, patch);
+    if (!snap) return;
+    const now = Date.now();
+    if (now - lastRetainedPublishMsRef.current > 25_000) {
+      lastRetainedPublishMsRef.current = now;
+      void publishEncryptedRetainedSnapshot(code, snap);
+    }
+  };
+
   useEffect(() => {
     const ctrl = new SentinelWebRtcController({
       onStateChange: (st) => setPortalState(st),
       onBrokerHealth: (connected, brokers) => onBrokerHealthChange(connected, brokers),
+      onP2pStateChange: (open) => setP2pOpen(open),
       onTelemetry: (t) => {
+        setIsCachedPreview(false);
         setTelemetry(t);
         setCameraFacing(t.cameraFacing);
         if (t.mediaMode) setMediaMode(t.mediaMode);
         setRemoteMicEnabled(t.micEnabled);
+        persistAndMaybeReplicateSnapshot({ telemetry: t });
+
+        const pendingReqs = t.pendingRequestsCount ?? 0;
+        const badgeCount = pendingReqs + (t.unpairRequestPending ? 1 : 0);
+        updatePwaAppBadge(badgeCount);
+        if (pendingReqs > seenReqCountRef.current) {
+          void firePwaSystemNotification({
+            title: 'Demande de temps (+15 min)',
+            body: `${t.deviceName} demande une autorisation sur l’appareil.`,
+            tag: `req_${activeCodeRef.current}`,
+          });
+        }
+        seenReqCountRef.current = pendingReqs;
+
         if (t.accessRole) {
           setAccessGrant((prev) => ({
             role: t.accessRole ?? prev?.role ?? 'owner',
@@ -303,14 +403,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       onAuthSuccess: (info) => {
         setAuthError(null);
         setStreamNotice(null);
+        setIsCachedPreview(false);
         setAccessGrant(info.accessGrant);
         setSessionConnected(true);
         setConnectedDeviceName(info.deviceName);
         if (info.accessGrant.allowDeviceControl) {
-          setViewerTab('home');
           setScreenTimeLoading(true);
           void ctrl.requestScreenTime();
           void ctrl.sendSystemControl({ action: 'get_status' });
+          void ctrl.performFamilyChatAction({ action: 'list' });
           window.setTimeout(() => setScreenTimeLoading(false), 8000);
         } else {
           setViewerTab('media');
@@ -321,6 +422,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         setAuthError(err);
         if (err.reason === 'ACCESS_EXPIRED' || err.reason === 'ACCESS_REVOKED') {
           setSessionConnected(false);
+          setIsCachedPreview(false);
           setAccessGrant(null);
           setTelemetry(null);
         }
@@ -351,6 +453,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         } else {
           setLocationError(null);
           setLocationData(data.location);
+          persistAndMaybeReplicateSnapshot({ locationData: data.location });
         }
       },
       onLocationHistoryData: (bundle) => {
@@ -411,11 +514,77 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       onSystemStatusData: (data) => {
         setSystemStatusLoading(false);
         setSystemStatus(data);
+        persistAndMaybeReplicateSnapshot({ systemStatus: data });
       },
       onScreenTimeData: (data) => {
+        setIsCachedPreview(false);
         setScreenTimeLoading(false);
         setScreenTime(data);
+        persistAndMaybeReplicateSnapshot({ screenTime: data });
+        const latestSec = data.securityEvents?.[0];
+        if (latestSec) {
+          if (seenSecEventIdRef.current && seenSecEventIdRef.current !== latestSec.id) {
+            void firePwaSystemNotification({
+              title: latestSec.title,
+              body: latestSec.detail,
+              tag: `sec_${latestSec.id}`,
+            });
+          }
+          seenSecEventIdRef.current = latestSec.id;
+        }
         if (data.error) setControlFeedback({ ok: false, text: data.error });
+      },
+      onRemoteScreenFrameData: (frame) => {
+        setRemoteScreenFrame(frame);
+      },
+      onFamilyChatData: (messages) => {
+        setFamilyChatLoading(false);
+        setFamilyChatMessages(messages);
+        persistAndMaybeReplicateSnapshot({ familyChat: messages });
+        const wasHydrated = chatHydratedRef.current;
+        chatHydratedRef.current = true;
+        for (const m of messages) {
+          if (!seenChatIdsRef.current.has(m.id)) {
+            seenChatIdsRef.current.add(m.id);
+            if (wasHydrated && m.sender === 'child') {
+              const viewingChat =
+                viewerTabRef.current === 'comms' && commsSubTabRef.current === 'chat';
+              if (!viewingChat) {
+                setSosUnreadCount((c) => c + 1);
+              }
+              void firePwaSystemNotification({
+                title: m.isSos ? '🚨 ALERTE SOS URGENCE' : 'Nouveau message familial',
+                body: m.text,
+                tag: `fchat_${m.id}`,
+                urgent: Boolean(m.isSos),
+              });
+            }
+          }
+        }
+      },
+      onRecordingsData: (data) => {
+        setRecordingsLoading(false);
+        setRecordingsData(data);
+      },
+      onRecordingFileProgress: (info) => {
+        setActiveClipMedia((prev) => {
+          if (!prev || prev.recordingId !== info.recordingId) return prev;
+          const pct = Math.min(99, Math.round((info.received / Math.max(1, info.total)) * 100));
+          return { ...prev, progressPct: pct };
+        });
+      },
+      onRecordingFileData: (info) => {
+        setActiveClipMedia((prev) => {
+          if (prev && prev.recordingId !== info.recordingId) return prev;
+          return {
+            recordingId: info.recordingId,
+            mimeType: info.mimeType || 'audio/mp4',
+            base64: info.base64,
+            progressPct: 100,
+            loading: false,
+            error: info.error,
+          };
+        });
       },
       onControlResult: (res) => {
         if (res.action.startsWith('gallery_')) {
@@ -468,6 +637,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             set_wallpaper: res.error || 'Fond d’écran appliqué.',
             call_block: res.error || 'Filtrage d’appels mis à jour.',
             system_control: res.error || 'Commande système appliquée.',
+            recording_action: res.error || 'Boîte noire mise à jour.',
+            remote_control: res.error || 'Commande écran envoyée.',
           };
           setControlFeedback({ ok: true, text: labels[res.action] || 'Enregistré.' });
         } else {
@@ -502,7 +673,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       onGalleryPhotoData: (info) => {
         setLightboxPhoto((prev) => {
           if (!prev || prev.item.id !== info.mediaId) return prev;
-          return { ...prev, loading: false, base64: info.base64, error: info.error };
+          return {
+            ...prev,
+            loading: false,
+            base64: info.base64,
+            mimeType: info.mimeType,
+            error: info.error,
+          };
         });
       },
       onStreamError: (msg) => setStreamNotice(msg),
@@ -526,9 +703,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     const clean = normalizePairingCode(initialCode);
     if (clean.length === 6) {
       autoConnectedInitialRef.current = true;
-      setActiveCode(clean);
-      void controllerRef.current?.connectToPortal(clean, false);
+      void handleConnect(clean);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialCode]);
 
   const fullCode = activeCode;
@@ -562,10 +739,16 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setAuthError(null);
     setStreamNotice(null);
     setPushSentFeedback(null);
+    setDrawerOpen(false);
+    setP2pOpen(false);
     setViewerTab('home');
     setRulesSubTab('time');
-    setCommsSubTab('sms');
+    setTimeInnerSub('limit');
+    setAppsInnerSub('list');
+    setCommsSubTab('chat');
     setMediaSubTab('location');
+    setLiveInnerView('camera');
+    setDeviceSubTab('controls');
     setContacts([]);
     setContactsError(null);
     setSmsThreads([]);
@@ -579,19 +762,67 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setSocialThreadsData(null);
     setSocialMessagesData(null);
     setSocialReplyFeedback(null);
-    setSystemStatus(null);
     setGalleryItems([]);
     setQuarantineItems([]);
     setGalleryCanManageFiles(true);
     setGalleryActionBusy(false);
     setGalleryActionFeedback(null);
-    setLocationData(null);
     setLocationError(null);
     setLocationHistory(null);
     setLocationHistoryLoading(false);
-    setScreenTime(null);
+    setRemoteScreenFrame(null);
+    setRecordingsData(null);
+    setActiveClipMedia(null);
+    setSosUnreadCount(0);
+    seenChatIdsRef.current = new Set();
+    chatHydratedRef.current = false;
+    seenReqCountRef.current = 0;
+    seenSecEventIdRef.current = '';
     setControlFeedback(null);
     setActiveCode(normalized);
+    activeCodeRef.current = normalized;
+
+    // #14: Zero-Wait (<20ms) instant local snapshot hydration
+    const localSnap = loadLocalDeviceSnapshot(normalized);
+    if (localSnap && (localSnap.telemetry || localSnap.screenTime)) {
+      setTelemetry(localSnap.telemetry);
+      setScreenTime(localSnap.screenTime);
+      setSystemStatus(localSnap.systemStatus);
+      setLocationData(localSnap.locationData);
+      const cachedChat = localSnap.familyChat ?? [];
+      setFamilyChatMessages(cachedChat);
+      for (const m of cachedChat) seenChatIdsRef.current.add(m.id);
+      if (cachedChat.length > 0) chatHydratedRef.current = true;
+      setConnectedDeviceName(localSnap.telemetry?.deviceName || '');
+      setIsCachedPreview(true);
+      setSessionConnected(true);
+    } else {
+      setTelemetry(null);
+      setScreenTime(null);
+      setSystemStatus(null);
+      setLocationData(null);
+      setFamilyChatMessages([]);
+      setIsCachedPreview(false);
+    }
+
+    // #14b: Serverless E2EE retained MQTT snapshot hydration (~150ms on cold devices)
+    void readEncryptedRetainedSnapshot(normalized).then((remoteSnap) => {
+      if (!remoteSnap || activeCodeRef.current !== normalized) return;
+      if (localSnap && localSnap.savedAt >= remoteSnap.savedAt) return;
+      setTelemetry((prev) => prev ?? remoteSnap.telemetry);
+      setScreenTime((prev) => prev ?? remoteSnap.screenTime);
+      setSystemStatus((prev) => prev ?? remoteSnap.systemStatus);
+      setLocationData((prev) => prev ?? remoteSnap.locationData);
+      if (remoteSnap.familyChat && remoteSnap.familyChat.length > 0) {
+        setFamilyChatMessages((prev) => (prev.length > 0 ? prev : remoteSnap.familyChat!));
+      }
+      if (remoteSnap.telemetry || remoteSnap.screenTime) {
+        setConnectedDeviceName((prev) => prev || remoteSnap.telemetry?.deviceName || '');
+        setIsCachedPreview(true);
+        setSessionConnected(true);
+      }
+    });
+
     try {
       await controllerRef.current?.connectToPortal(normalized, false);
     } catch {
@@ -610,6 +841,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const handleDisconnect = () => {
     setTalkieLocked(false);
     setTalkieActive(false);
+    setDrawerOpen(false);
+    setP2pOpen(false);
+    setIsCachedPreview(false);
     const prevCode = fullCode;
     controllerRef.current?.disconnect();
     setTelemetry(null);
@@ -617,6 +851,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setConnectedDeviceName('');
     setAccessGrant(null);
     setStreamNotice(null);
+    setRemoteScreenFrame(null);
     setActiveCode('');
     if (prevCode && !accountRef.current) {
       removePairedDevice(prevCode);
@@ -942,9 +1177,41 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   }
 
   /* ==================== SCREEN 2: UNIFIED 5-TAB CONSOLE WORKSPACE ==================== */
+  const handleFetchFamilyChat = async () => {
+    setFamilyChatLoading(true);
+    await controllerRef.current?.performFamilyChatAction({ action: 'list' });
+    window.setTimeout(() => setFamilyChatLoading(false), 7000);
+  };
+
+  const handleFetchRecordings = async () => {
+    setRecordingsLoading(true);
+    await controllerRef.current?.performRecordingAction({ action: 'list' });
+    window.setTimeout(() => setRecordingsLoading(false), 8000);
+  };
+
+  const handleTogglePwaNotifs = async () => {
+    const res = await togglePwaNotifications(!pwaNotifsEnabled);
+    setPwaNotifsEnabled(res.enabled);
+    if (res.error) {
+      setControlFeedback({ ok: false, text: res.error });
+    } else {
+      setControlFeedback({
+        ok: true,
+        text: res.enabled
+          ? 'Notifications système PWA activées (SOS, demandes +15m, sécurité).'
+          : 'Notifications système PWA désactivées.',
+      });
+    }
+  };
+
   const openCommsSubTab = (sub: CommsSubTab) => {
     setCommsSubTab(sub);
-    if (sub === 'sms' && smsThreads.length === 0 && !smsThreadsLoading) {
+    if (sub === 'chat') {
+      setSosUnreadCount(0);
+      if (familyChatMessages.length === 0 && !familyChatLoading) {
+        void handleFetchFamilyChat();
+      }
+    } else if (sub === 'sms' && smsThreads.length === 0 && !smsThreadsLoading) {
       void handleFetchSmsThreads();
     } else if (sub === 'calls' && !callLogData && !callLogLoading) {
       void handleFetchCallLog();
@@ -961,6 +1228,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       void handlePingLocation();
     } else if (sub === 'photos' && galleryItems.length === 0 && !galleryLoading) {
       void handleFetchGallery(0, '');
+    } else if (sub === 'blackbox' && !recordingsData && !recordingsLoading) {
+      void handleFetchRecordings();
     }
   };
 
@@ -976,6 +1245,76 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       void handleFetchSystemStatus();
     }
   };
+
+  const handleDrawerNavigate = (target: DrawerTarget) => {
+    setViewerTab(target.tab);
+    if (target.tab === 'home') {
+      if (!screenTime && !screenTimeLoading && canUseDeviceControl) {
+        void handleFetchScreenTime();
+      }
+    } else if (target.tab === 'rules') {
+      if (target.sub === 'time' || target.sub === 'apps' || target.sub === 'web') {
+        setRulesSubTab(target.sub);
+      }
+      if (
+        target.sub === 'time' &&
+        (target.innerSub === 'limit' ||
+          target.innerSub === 'schedules' ||
+          target.innerSub === 'rhythm')
+      ) {
+        setTimeInnerSub(target.innerSub);
+      }
+      if (
+        target.sub === 'apps' &&
+        (target.innerSub === 'list' ||
+          target.innerSub === 'filters' ||
+          target.innerSub === 'groups')
+      ) {
+        setAppsInnerSub(target.innerSub);
+      }
+      if (!screenTime && !screenTimeLoading && canUseDeviceControl) {
+        void handleFetchScreenTime();
+      }
+    } else if (target.tab === 'comms') {
+      const nextSub: CommsSubTab =
+        target.sub === 'chat' ||
+        target.sub === 'sms' ||
+        target.sub === 'calls' ||
+        target.sub === 'contacts' ||
+        target.sub === 'social'
+          ? target.sub
+          : 'chat';
+      openCommsSubTab(nextSub);
+    } else if (target.tab === 'media') {
+      if (target.innerSub === 'camera' || target.innerSub === 'remote') {
+        setLiveInnerView(target.innerSub);
+      }
+      const nextSub: MediaSubTab =
+        target.sub === 'location' ||
+        target.sub === 'photos' ||
+        target.sub === 'live' ||
+        target.sub === 'blackbox' ||
+        target.sub === 'wallpaper'
+          ? target.sub
+          : 'location';
+      openMediaSubTab(nextSub);
+    } else if (target.tab === 'device') {
+      if (
+        target.sub === 'controls' ||
+        target.sub === 'security' ||
+        target.sub === 'emergency' ||
+        target.sub === 'logs'
+      ) {
+        setDeviceSubTab(target.sub);
+      }
+      if (!systemStatus && !systemStatusLoading) {
+        void handleFetchSystemStatus();
+      }
+    }
+  };
+
+  const pendingAlertsCount =
+    (telemetry?.pendingRequestsCount ?? 0) + (telemetry?.unpairRequestPending ? 1 : 0);
 
   const navItems: Array<{
     id: ViewerTab;
@@ -1006,6 +1345,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       label: 'Comms',
       Icon: MessageSquare,
       disabled: !canUseDeviceControl,
+      badge: sosUnreadCount > 0 ? `${sosUnreadCount}` : undefined,
     },
     {
       id: 'media',
@@ -1024,13 +1364,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     if (viewerTab === 'home' || viewerTab === 'rules') {
       void handleFetchScreenTime();
     } else if (viewerTab === 'comms') {
-      if (commsSubTab === 'sms') void handleFetchSmsThreads();
+      if (commsSubTab === 'chat') void handleFetchFamilyChat();
+      else if (commsSubTab === 'sms') void handleFetchSmsThreads();
       else if (commsSubTab === 'calls') void handleFetchCallLog();
       else if (commsSubTab === 'contacts') void handleFetchContacts();
       else void handleFetchSocialThreads();
     } else if (viewerTab === 'media') {
       if (mediaSubTab === 'location') void handlePingLocation();
       else if (mediaSubTab === 'photos') void handleFetchGallery(0, galleryAlbum);
+      else if (mediaSubTab === 'blackbox') void handleFetchRecordings();
       else void handleFetchScreenTime();
     } else {
       void handleFetchSystemStatus();
@@ -1044,28 +1386,77 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
 
   return (
     <div className="min-h-screen pb-24 lg:pb-10">
-      {/* SINGLE STICKY TOP APP BAR */}
+      {/* SLIDE-OVER BURGER MENU & SUB-SECTIONS DRAWER */}
+      <NavigationDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        deviceName={displayChildName}
+        isOnline={isOnline}
+        isCachedPreview={isCachedPreview}
+        p2pOpen={p2pOpen}
+        telemetry={telemetry}
+        activeAppName={screenTime?.currentAppName}
+        viewerTab={viewerTab}
+        darkMode={darkMode}
+        pwaNotifsEnabled={pwaNotifsEnabled}
+        pendingAlertsCount={pendingAlertsCount}
+        sosUnreadCount={sosUnreadCount}
+        onNavigate={handleDrawerNavigate}
+        onToggleTheme={toggleTheme}
+        onTogglePwaNotifs={() => void handleTogglePwaNotifs()}
+        onRefreshAll={handleGlobalRefresh}
+        onSwitchDevice={handleDisconnect}
+      />
+
+      {/* SINGLE STICKY TOP APP BAR WITH BURGER MENU */}
       <header className="sticky top-0 z-40 border-b border-gray-200/90 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/[0.08] dark:bg-[#0b0e14]/95">
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-2 px-3 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-gray-700 transition hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-white/[0.07]"
+              title="Menu rapide & sous-sections"
+              aria-label="Ouvrir le menu"
+            >
+              <Menu className="h-5 w-5" />
+              {(sosUnreadCount > 0 || pendingAlertsCount > 0) && (
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-rose-600" />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={handleDisconnect}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-gray-600 transition hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-white/[0.07]"
+              className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl text-gray-500 transition hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-white/[0.07] sm:inline-flex"
               title={account ? 'Retour aux appareils' : 'Changer d’appareil'}
             >
-              <ArrowLeft className="h-5 w-5" />
+              <ArrowLeft className="h-4.5 w-4.5" />
             </button>
-            <div className="min-w-0">
+
+            <div className="min-w-0 pl-0.5">
               <div className="flex items-center gap-1.5">
                 <span className="truncate text-sm font-semibold text-gray-900 dark:text-white">
                   {displayChildName}
                 </span>
                 <span
                   className={`h-2 w-2 shrink-0 rounded-full ${
-                    isOnline ? 'bg-emerald-500' : 'bg-gray-400'
+                    isOnline
+                      ? 'bg-emerald-500'
+                      : isCachedPreview
+                        ? 'animate-pulse bg-amber-400'
+                        : 'bg-gray-400'
                   }`}
                 />
+                {p2pOpen && (
+                  <span
+                    className="hidden items-center gap-0.5 rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-500/15 dark:text-blue-300 sm:inline-flex"
+                    title="Canal P2P WebRTC direct actif"
+                  >
+                    <Zap className="h-2.5 w-2.5" />
+                    P2P
+                  </span>
+                )}
               </div>
               <div className="sc-tabular flex items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
                 {telemetry ? (
@@ -1078,9 +1469,18 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                     {telemetry.batteryLevel}%
                   </span>
                 ) : (
-                  <span>{isOnline ? 'Connecté' : 'Hors ligne'}</span>
+                  <span>
+                    {isOnline
+                      ? 'Connecté'
+                      : isCachedPreview
+                        ? 'Aperçu instantané…'
+                        : 'Hors ligne'}
+                  </span>
                 )}
                 {telemetry?.networkType && <span>· {telemetry.networkType}</span>}
+                {isCachedPreview && !isOnline && (
+                  <span className="text-amber-600 dark:text-amber-400">· Réveil…</span>
+                )}
                 {isOnline && screenTime?.currentAppName && (
                   <span className="hidden truncate font-medium text-blue-600 dark:text-blue-400 sm:inline">
                     · {screenTime.currentAppName}
@@ -1090,7 +1490,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={handleDisconnect}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-gray-600 transition hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-white/[0.07] sm:hidden"
+              title="Tous les appareils"
+            >
+              <ArrowLeft className="h-4.5 w-4.5" />
+            </button>
             <button
               type="button"
               onClick={handleGlobalRefresh}
@@ -1099,7 +1507,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             >
               <RefreshCw
                 className={`h-4 w-4 ${
-                  screenTimeLoading || locationLoading || galleryLoading ? 'animate-spin' : ''
+                  screenTimeLoading ||
+                  locationLoading ||
+                  galleryLoading ||
+                  recordingsLoading ||
+                  familyChatLoading
+                    ? 'animate-spin'
+                    : ''
                 }`}
               />
             </button>
@@ -1320,6 +1734,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               {rulesSubTab === 'time' && (
                 <KidsloxTimeTab
                   screenTime={screenTime}
+                  activeSection={timeInnerSub}
+                  onChangeSection={setTimeInnerSub}
                   onUpdateAdvanced={async (opts) => {
                     setControlFeedback(null);
                     await controllerRef.current?.setAdvancedControls(opts);
@@ -1332,6 +1748,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   screenTime={screenTime}
                   loading={screenTimeLoading}
                   nowMs={nowMs}
+                  activeSection={appsInnerSub}
+                  onChangeSection={setAppsInnerSub}
                   onApplyAppLock={async (
                     app: AppUsageEntry,
                     minutes: number,
@@ -1468,21 +1886,27 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 3: COMMS (SMS | APPELS | CONTACTS | RÉSEAUX) */}
+          {/* TAB 3: COMMS (CHAT & SOS | SMS | APPELS | CONTACTS | RÉSEAUX) */}
           {viewerTab === 'comms' && (
             <div className="space-y-3.5">
-                  <div className="sc-segment grid-cols-4">
+                  <div className="sc-segment grid-cols-5">
                     {[
-                      { id: 'sms' as const, label: 'SMS', Icon: MessageSquare },
-                      { id: 'calls' as const, label: 'Appels', Icon: Phone },
-                      { id: 'contacts' as const, label: 'Contacts', Icon: BookUser },
-                      { id: 'social' as const, label: 'Réseaux', Icon: Bell },
-                    ].map(({ id, label, Icon }) => (
+                      {
+                        id: 'chat' as const,
+                        label: 'Chat & SOS',
+                        Icon: MessageCircleHeart,
+                        badge: sosUnreadCount > 0 ? sosUnreadCount : 0,
+                      },
+                      { id: 'sms' as const, label: 'SMS', Icon: MessageSquare, badge: 0 },
+                      { id: 'calls' as const, label: 'Appels', Icon: Phone, badge: 0 },
+                      { id: 'contacts' as const, label: 'Contacts', Icon: BookUser, badge: 0 },
+                      { id: 'social' as const, label: 'Réseaux', Icon: Bell, badge: 0 },
+                    ].map(({ id, label, Icon, badge }) => (
                       <button
                         key={id}
                         type="button"
                         onClick={() => openCommsSubTab(id)}
-                        className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-semibold transition sm:text-xs ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] font-semibold transition sm:text-xs ${
                           commsSubTab === id
                             ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
                             : 'text-gray-600 dark:text-gray-300'
@@ -1490,9 +1914,32 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       >
                         <Icon className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">{label}</span>
+                        {badge > 0 && (
+                          <span className="rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white sc-solid-white">
+                            {badge}
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>
+
+                  {commsSubTab === 'chat' && (
+                    <FamilyChatTab
+                      messages={familyChatMessages}
+                      loading={familyChatLoading}
+                      deviceName={displayChildName}
+                      onRefresh={handleFetchFamilyChat}
+                      onSendMessage={async (text) => {
+                        await controllerRef.current?.performFamilyChatAction({
+                          action: 'send',
+                          text,
+                        });
+                      }}
+                      onClearChat={async () => {
+                        await controllerRef.current?.performFamilyChatAction({ action: 'clear' });
+                      }}
+                    />
+                  )}
 
                   {commsSubTab === 'sms' && (
                     <SmsMessagesTab
@@ -1604,15 +2051,16 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 4: MÉDIAS (POSITION | PHOTOS | DIRECT | ÉCRAN) */}
+          {/* TAB 4: MÉDIAS (POSITION | GALERIE | DIRECT | BOÎTE NOIRE | FOND) */}
           {viewerTab === 'media' && (
             <div className="space-y-3.5">
-              <div className="sc-segment grid-cols-4">
+              <div className="sc-segment grid-cols-5">
                 {[
                   { id: 'location' as const, label: 'Position', Icon: MapPin },
-                  { id: 'photos' as const, label: 'Photos', Icon: ImageIcon },
+                  { id: 'photos' as const, label: 'Galerie', Icon: ImageIcon },
                   { id: 'live' as const, label: 'Direct', Icon: Video },
-                  { id: 'wallpaper' as const, label: 'Écran', Icon: ImageIcon },
+                  { id: 'blackbox' as const, label: 'Boîte noire', Icon: Disc },
+                  { id: 'wallpaper' as const, label: 'Fond', Icon: Smartphone },
                 ].map(({ id, label, Icon }) => (
                   <button
                     key={id}
@@ -1731,8 +2179,50 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       }}
                       onDismissFeedback={() => setGalleryActionFeedback(null)}
                     />
+                  ) : mediaSubTab === 'blackbox' ? (
+                    <BlackboxRecorderTab
+                      data={recordingsData}
+                      loading={recordingsLoading}
+                      activeClipMedia={activeClipMedia}
+                      onRefresh={handleFetchRecordings}
+                      onStartRecording={async ({ mode, durationSec, facing }) => {
+                        setControlFeedback(null);
+                        await controllerRef.current?.performRecordingAction({
+                          action: 'start',
+                          mode,
+                          durationSec,
+                          facing,
+                        });
+                      }}
+                      onStopRecording={async () => {
+                        await controllerRef.current?.performRecordingAction({ action: 'stop' });
+                      }}
+                      onDownloadOrPlayClip={async (item: OfflineRecordingItem) => {
+                        setActiveClipMedia({
+                          recordingId: item.id,
+                          mimeType: item.mode === 'video' ? 'video/mp4' : 'audio/mp4',
+                          progressPct: 0,
+                          loading: true,
+                        });
+                        await controllerRef.current?.performRecordingAction({
+                          action: 'get_file',
+                          recordingId: item.id,
+                        });
+                      }}
+                      onDeleteClip={async (recordingId) => {
+                        if (activeClipMedia?.recordingId === recordingId) {
+                          setActiveClipMedia(null);
+                        }
+                        await controllerRef.current?.performRecordingAction({
+                          action: 'delete',
+                          recordingId,
+                        });
+                      }}
+                    />
                   ) : (
                     <LiveMediaTab
+                      activeView={liveInnerView}
+                      onChangeView={setLiveInnerView}
                       streamNotice={streamNotice}
                       videoContainerRef={videoContainerRef}
                       videoRef={videoRef}
@@ -1744,10 +2234,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       canSwitchCam={canSwitchCam}
                       canUseAudio={canUseAudio}
                       canUseIntercom={canUseIntercom}
+                      canControlScreen={canUseDeviceControl}
+                      p2pOpen={p2pOpen}
                       remoteMicEnabled={remoteMicEnabled}
                       talkieActive={talkieActive}
                       talkieLocked={talkieLocked}
                       telemetry={telemetry}
+                      remoteFrame={remoteScreenFrame}
                       snapshots={snapshots}
                       onWakeMedia={handleWakeMedia}
                       onStopStream={async () => {
@@ -1770,264 +2263,329 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                           void controllerRef.current?.startTalkie();
                         }
                       }}
+                      onSendRemoteControl={async (opts) => {
+                        await controllerRef.current?.sendRemoteControl(opts);
+                      }}
                     />
                   )}
             </div>
           )}
 
-          {/* TAB 5: APPAREIL & SÉCURITÉ */}
+          {/* TAB 5: APPAREIL & SÉCURITÉ (SYSTÈME | SÉCURITÉ | URGENCE | JOURNAL) */}
           {viewerTab === 'device' && (
-            <div className="space-y-4">
-              <SystemCommandCard
-                data={systemStatus}
-                loading={systemStatusLoading}
-                onRefresh={handleFetchSystemStatus}
-                onSetVolume={async (stream, percent) => {
-                  await controllerRef.current?.sendSystemControl({
-                    action: 'set_volume',
-                    stream,
-                    percent,
-                  });
-                }}
-                onSetRinger={async (mode) => {
-                  await controllerRef.current?.sendSystemControl({
-                    action: 'set_ringer',
-                    mode,
-                  });
-                }}
-                onSetBrightness={async (percent) => {
-                  await controllerRef.current?.sendSystemControl({
-                    action: 'set_brightness',
-                    percent,
-                  });
-                }}
-              />
-
-              <ParentPushAlertsCard
-                familyKey={account?.familyKey}
-                childCode={fullCode}
-              />
-
-              {/* Surgical Total Accessibility & Protection Card */}
-              <div className="sc-card space-y-3 p-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
-                    <ShieldCheck className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
-                      Protection chirurgicale & Accessibilité
-                    </h3>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      Paramètres généraux & Play Store ouverts · AdminHub & onglet
-                      Administrateur verrouillés par PIN
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  {[
-                    {
-                      label: 'Service d’accessibilité',
-                      ok: Boolean(ph?.accessibilityService),
-                    },
-                    {
-                      label: 'Droits administrateur',
-                      ok: Boolean(ph?.deviceAdmin),
-                    },
-                    {
-                      label: 'Données d’utilisation',
-                      ok: Boolean(ph?.usageAccess),
-                    },
-                    {
-                      label: 'Superposition écran',
-                      ok: Boolean(ph?.overlay),
-                    },
-                  ].map((item) => (
-                    <div
-                      key={item.label}
-                      className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 ${
-                        item.ok
-                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300'
-                          : 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300'
-                      }`}
-                    >
-                      {item.ok ? (
-                        <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      ) : (
-                        <AlertTriangle className="h-4 w-4 shrink-0" />
-                      )}
-                      <span className="truncate font-medium">{item.label}</span>
-                    </div>
-                  ))}
-                </div>
+            <div className="space-y-3.5">
+              <div className="sc-segment grid-cols-4">
+                {[
+                  { id: 'controls' as const, label: 'Système', Icon: Sliders },
+                  { id: 'security' as const, label: 'Sécurité', Icon: KeyRound },
+                  { id: 'emergency' as const, label: 'Urgence', Icon: ShieldAlert },
+                  {
+                    id: 'logs' as const,
+                    label: `Journal${securityEvents.length > 0 ? ` (${securityEvents.length})` : ''}`,
+                    Icon: ShieldCheck,
+                  },
+                ].map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setDeviceSubTab(id)}
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:text-xs ${
+                      deviceSubTab === id
+                        ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                        : 'text-gray-600 dark:text-gray-300'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                ))}
               </div>
 
-              {/* Lost Mode / Emergency Recovery Card */}
-              {canUseDeviceControl && (
-                <div className="sc-card space-y-3 p-4">
-                  <div className="flex items-center justify-between gap-2">
+              {/* SUB-TAB 1: SYSTÈME (VOLUME, SONNERIE, LUMINOSITÉ) */}
+              {deviceSubTab === 'controls' && (
+                <SystemCommandCard
+                  data={systemStatus}
+                  loading={systemStatusLoading}
+                  onRefresh={handleFetchSystemStatus}
+                  onSetVolume={async (stream, percent) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'set_volume',
+                      stream,
+                      percent,
+                    });
+                  }}
+                  onSetRinger={async (mode) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'set_ringer',
+                      mode,
+                    });
+                  }}
+                  onSetBrightness={async (percent) => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'set_brightness',
+                      percent,
+                    });
+                  }}
+                />
+              )}
+
+              {/* SUB-TAB 2: SÉCURITÉ & CODE PIN */}
+              {deviceSubTab === 'security' && (
+                <div className="space-y-3.5">
+                  <div className="sc-card space-y-3 p-4">
                     <div className="flex items-center gap-2.5">
-                      <div
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                          screenTime?.lostMode?.enabled || telemetry?.lostModeEnabled
-                            ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400'
-                            : 'bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300'
-                        }`}
-                      >
-                        <Smartphone className="h-4.5 w-4.5" />
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
+                        <ShieldCheck className="h-5 w-5" />
                       </div>
                       <div>
                         <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
-                          Mode Téléphone Perdu
+                          Protection chirurgicale & Accessibilité
                         </h3>
                         <p className="text-xs text-gray-500 dark:text-gray-400">
-                          Verrouille l’appareil avec un message et un numéro d’appel d’urgence
+                          Paramètres généraux & Play Store ouverts · AdminHub & onglet
+                          Administrateur verrouillés par PIN
                         </p>
                       </div>
                     </div>
 
-                    {(screenTime?.lostMode?.enabled || telemetry?.lostModeEnabled) && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void controllerRef.current?.setRemoteLostMode({ enabled: false })
-                        }
-                        className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white sc-solid-white transition hover:bg-emerald-700"
-                      >
-                        Désactiver
-                      </button>
-                    )}
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      {[
+                        {
+                          label: 'Service d’accessibilité',
+                          ok: Boolean(ph?.accessibilityService),
+                        },
+                        {
+                          label: 'Droits administrateur',
+                          ok: Boolean(ph?.deviceAdmin),
+                        },
+                        {
+                          label: 'Données d’utilisation',
+                          ok: Boolean(ph?.usageAccess),
+                        },
+                        {
+                          label: 'Superposition écran',
+                          ok: Boolean(ph?.overlay),
+                        },
+                      ].map((item) => (
+                        <div
+                          key={item.label}
+                          className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 ${
+                            item.ok
+                              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300'
+                              : 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300'
+                          }`}
+                        >
+                          {item.ok ? (
+                            <CheckCircle2 className="h-4 w-4 shrink-0" />
+                          ) : (
+                            <AlertTriangle className="h-4 w-4 shrink-0" />
+                          )}
+                          <span className="truncate font-medium">{item.label}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
 
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      setControlFeedback(null);
-                      void controllerRef.current?.setRemoteLostMode({
-                        enabled: true,
-                        message:
-                          lostMessageInput.trim() ||
-                          screenTime?.lostMode?.message ||
-                          'Ce téléphone est égaré. Merci d’appeler le propriétaire.',
-                        phoneNumber:
-                          lostPhoneInput.trim() || screenTime?.lostMode?.phoneNumber || '',
-                        ringNow: true,
-                      });
-                    }}
-                    className="space-y-2"
-                  >
-                    <input
-                      type="text"
-                      maxLength={140}
-                      value={lostMessageInput}
-                      onChange={(e) => setLostMessageInput(e.target.value)}
-                      placeholder="Message affiché sur l’écran verrouillé…"
-                      className="sc-input w-full"
-                    />
-                    <div className="flex gap-2">
+                  <div className="sc-card space-y-2.5 p-4">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
+                      <KeyRound className="h-4 w-4 text-gray-500" />
+                      <span>Code PIN administrateur</span>
+                    </div>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                      Requis sur l’appareil pour ouvrir les réglages AdminHub, l’onglet
+                      Administrateur ou retirer l’application.
+                    </p>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (newPinInput.trim().length < 4) return;
+                        setControlFeedback(null);
+                        void controllerRef.current?.setRemoteAdminPin(newPinInput.trim(), true);
+                        setNewPinInput('');
+                      }}
+                      className="flex gap-2"
+                    >
                       <input
-                        type="tel"
-                        maxLength={24}
-                        value={lostPhoneInput}
-                        onChange={(e) => setLostPhoneInput(e.target.value)}
-                        placeholder={
-                          screenTime?.lostMode?.phoneNumber || 'Numéro à appeler (optionnel)'
-                        }
-                        className="sc-input min-w-0 flex-1 font-mono"
+                        type="password"
+                        maxLength={12}
+                        value={newPinInput}
+                        onChange={(e) => setNewPinInput(e.target.value)}
+                        placeholder="Nouveau code PIN (4 à 12 car.)"
+                        className="sc-input min-w-0 flex-1"
                       />
                       <button
                         type="submit"
-                        className="shrink-0 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-rose-700"
+                        disabled={newPinInput.trim().length < 4}
+                        className="shrink-0 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white disabled:opacity-35 dark:bg-blue-600"
                       >
-                        Activer & sonner
+                        Enregistrer
                       </button>
-                    </div>
-                  </form>
+                    </form>
+                  </div>
                 </div>
               )}
 
-              {/* Admin PIN Card */}
-              <div className="sc-card space-y-2.5 p-4">
-                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900 dark:text-white">
-                  <KeyRound className="h-4 w-4 text-gray-500" />
-                  <span>Code PIN administrateur</span>
-                </div>
-                <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Requis sur l’appareil pour ouvrir les réglages AdminHub, l’onglet
-                  Administrateur ou retirer l’application.
-                </p>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (newPinInput.trim().length < 4) return;
-                    setControlFeedback(null);
-                    void controllerRef.current?.setRemoteAdminPin(newPinInput.trim(), true);
-                    setNewPinInput('');
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="password"
-                    maxLength={12}
-                    value={newPinInput}
-                    onChange={(e) => setNewPinInput(e.target.value)}
-                    placeholder="Nouveau code PIN (4 à 12 car.)"
-                    className="sc-input min-w-0 flex-1"
-                  />
-                  <button
-                    type="submit"
-                    disabled={newPinInput.trim().length < 4}
-                    className="shrink-0 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white disabled:opacity-35 dark:bg-blue-600"
-                  >
-                    Enregistrer
-                  </button>
-                </form>
-              </div>
+              {/* SUB-TAB 3: URGENCE, MODE PERDU & NOTIFICATIONS PUSH/PWA */}
+              {deviceSubTab === 'emergency' && (
+                <div className="space-y-3.5">
+                  {canUseDeviceControl && (
+                    <div className="sc-card space-y-3 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                              screenTime?.lostMode?.enabled || telemetry?.lostModeEnabled
+                                ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400'
+                                : 'bg-slate-100 text-slate-700 dark:bg-white/[0.06] dark:text-slate-300'
+                            }`}
+                          >
+                            <Smartphone className="h-4.5 w-4.5" />
+                          </div>
+                          <div>
+                            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+                              Mode Téléphone Perdu
+                            </h3>
+                            <p className="text-xs text-gray-500 dark:text-gray-400">
+                              Verrouille l’appareil avec un message et un numéro d’appel d’urgence
+                            </p>
+                          </div>
+                        </div>
 
-              {/* Recent Security Events */}
-              {securityEvents.length > 0 && (
+                        {(screenTime?.lostMode?.enabled || telemetry?.lostModeEnabled) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void controllerRef.current?.setRemoteLostMode({ enabled: false })
+                            }
+                            className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white sc-solid-white transition hover:bg-emerald-700"
+                          >
+                            Désactiver
+                          </button>
+                        )}
+                      </div>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          setControlFeedback(null);
+                          void controllerRef.current?.setRemoteLostMode({
+                            enabled: true,
+                            message:
+                              lostMessageInput.trim() ||
+                              screenTime?.lostMode?.message ||
+                              'Ce téléphone est égaré. Merci d’appeler le propriétaire.',
+                            phoneNumber:
+                              lostPhoneInput.trim() || screenTime?.lostMode?.phoneNumber || '',
+                            ringNow: true,
+                          });
+                        }}
+                        className="space-y-2"
+                      >
+                        <input
+                          type="text"
+                          maxLength={140}
+                          value={lostMessageInput}
+                          onChange={(e) => setLostMessageInput(e.target.value)}
+                          placeholder="Message affiché sur l’écran verrouillé…"
+                          className="sc-input w-full"
+                        />
+                        <div className="flex gap-2">
+                          <input
+                            type="tel"
+                            maxLength={24}
+                            value={lostPhoneInput}
+                            onChange={(e) => setLostPhoneInput(e.target.value)}
+                            placeholder={
+                              screenTime?.lostMode?.phoneNumber || 'Numéro à appeler (optionnel)'
+                            }
+                            className="sc-input min-w-0 flex-1 font-mono"
+                          />
+                          <button
+                            type="submit"
+                            className="shrink-0 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-rose-700"
+                          >
+                            Activer & sonner
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  )}
+
+                  <div className="sc-card flex items-center justify-between gap-3 p-4">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-gray-900 dark:text-white">
+                        Notifications système PWA & Badge icône
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                        Alerte système instantanée sur SOS enfant, demande +15 min ou intrusion
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleTogglePwaNotifs()}
+                      className="sc-switch shrink-0"
+                      data-checked={pwaNotifsEnabled ? 'true' : 'false'}
+                      aria-label="Activer les notifications PWA"
+                    >
+                      <span className="sc-switch-thumb" />
+                    </button>
+                  </div>
+
+                  <ParentPushAlertsCard familyKey={account?.familyKey} childCode={fullCode} />
+                </div>
+              )}
+
+              {/* SUB-TAB 4: JOURNAL DE SÉCURITÉ & INTRUSIONS */}
+              {deviceSubTab === 'logs' && (
                 <div className="sc-card overflow-hidden">
                   <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-white/[0.06]">
                     <span className="text-xs font-semibold text-gray-900 dark:text-white">
-                      Journal récent ({securityEvents.length})
+                      Journal de sécurité ({securityEvents.length})
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void controllerRef.current?.clearRemoteSecurityEvents()}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-gray-500 transition hover:bg-gray-100 hover:text-rose-600 dark:text-gray-400 dark:hover:bg-white/[0.06] dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>Effacer</span>
-                    </button>
+                    {securityEvents.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void controllerRef.current?.clearRemoteSecurityEvents()}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-gray-500 transition hover:bg-gray-100 hover:text-rose-600 dark:text-gray-400 dark:hover:bg-white/[0.06] dark:hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Effacer</span>
+                      </button>
+                    )}
                   </div>
-                  <div className="max-h-60 divide-y divide-gray-100 overflow-y-auto dark:divide-white/[0.05]">
-                    {securityEvents.slice(0, 15).map((ev) => (
-                      <div key={ev.id} className="px-4 py-2.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-gray-900 dark:text-white">
-                            {ev.title}
-                          </span>
-                          <span className="sc-tabular shrink-0 text-[10px] text-gray-400">
-                            {new Date(ev.timestamp).toLocaleTimeString('fr-FR', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
+                  {securityEvents.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-gray-500 dark:text-gray-400">
+                      Aucune tentative d’intrusion ou événement de sécurité signalé.
+                    </div>
+                  ) : (
+                    <div className="max-h-96 divide-y divide-gray-100 overflow-y-auto dark:divide-white/[0.05]">
+                      {securityEvents.slice(0, 25).map((ev) => (
+                        <div key={ev.id} className="px-4 py-3 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-gray-900 dark:text-white">
+                              {ev.title}
+                            </span>
+                            <span className="sc-tabular shrink-0 text-[10px] text-gray-400">
+                              {new Date(ev.timestamp).toLocaleTimeString('fr-FR', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                            {ev.detail}
+                          </p>
+                          {ev.photoBase64 && (
+                            <img
+                              src={`data:image/jpeg;base64,${ev.photoBase64}`}
+                              alt="Capture sécurité"
+                              className="mt-2 max-h-40 rounded-xl border border-gray-200 object-cover dark:border-white/10"
+                            />
+                          )}
                         </div>
-                        <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                          {ev.detail}
-                        </p>
-                        {ev.photoBase64 && (
-                          <img
-                            src={`data:image/jpeg;base64,${ev.photoBase64}`}
-                            alt="Capture sécurité"
-                            className="mt-2 max-h-36 rounded-xl border border-gray-200 object-cover dark:border-white/10"
-                          />
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

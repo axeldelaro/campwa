@@ -17,6 +17,7 @@ import type {
   ActiveAccessGrant,
   AuthErrMsg,
   CameraFacingMode,
+  CmdRemoteControlMsg,
   DataCallLogMsg,
   DataContactsMsg,
   DataControlResultMsg,
@@ -30,6 +31,7 @@ import type {
   DataQuarantineListMsg,
   DataRecordingFileMsg,
   DataRecordingsMsg,
+  DataRemoteScreenFrameMsg,
   DataScreenTimeMsg,
   DataSmsMessagesMsg,
   DataSmsResultMsg,
@@ -41,6 +43,7 @@ import type {
   DataTimelineMsg,
   DerivedBootstrapKeys,
   DeviceTelemetry,
+  FamilyChatMessageItem,
   GpsTrackingMode,
   GpsTrackPoint,
   HelloAckMsg,
@@ -95,7 +98,15 @@ export interface ControllerCallbacks {
   onControlResult?: (data: DataControlResultMsg) => void;
   onGalleryData?: (data: DataGalleryMsg) => void;
   onQuarantineListData?: (data: DataQuarantineListMsg) => void;
-  onGalleryPhotoData?: (info: { mediaId: string; base64?: string; error?: string }) => void;
+  onGalleryPhotoData?: (info: {
+    mediaId: string;
+    base64?: string;
+    mimeType?: string;
+    error?: string;
+  }) => void;
+  onRemoteScreenFrameData?: (data: DataRemoteScreenFrameMsg) => void;
+  onFamilyChatData?: (messages: FamilyChatMessageItem[]) => void;
+  onP2pStateChange?: (open: boolean) => void;
   onCallLogData?: (data: DataCallLogMsg) => void;
   onRecordingsData?: (data: DataRecordingsMsg) => void;
   onRecordingFileProgress?: (info: { recordingId: string; received: number; total: number }) => void;
@@ -168,8 +179,11 @@ export class SentinelWebRtcController {
 
   private photoReassembly = new Map<
     string,
-    { mediaId: string; totalChunks: number; chunks: Map<number, string> }
+    { mediaId: string; mimeType?: string; totalChunks: number; chunks: Map<number, string> }
   >();
+
+  private p2pChannel: RTCDataChannel | null = null;
+  private p2pReassembly = new Map<string, { total: number; parts: Array<string | undefined> }>();
 
   private recordingReassembly = new Map<
     string,
@@ -893,32 +907,77 @@ export class SentinelWebRtcController {
     );
   }
 
-  public async requestGallery(page = 0, album = '', pageSize = 18): Promise<void> {
+  public isP2pDataOpen(): boolean {
+    return Boolean(this.p2pChannel && this.p2pChannel.readyState === 'open');
+  }
+
+  private async sendViaP2pOrSignaling(payload: SignalMessage): Promise<void> {
+    if (this.p2pChannel && this.p2pChannel.readyState === 'open') {
+      try {
+        const raw = JSON.stringify(payload);
+        if (raw.length <= 44_000) {
+          this.p2pChannel.send(raw);
+          return;
+        }
+        const chunkLen = 40_000;
+        const total = Math.ceil(raw.length / chunkLen);
+        const msgId = `w_${randomHex(6)}`;
+        for (let idx = 0; idx < total; idx++) {
+          const slice = raw.slice(idx * chunkLen, (idx + 1) * chunkLen);
+          this.p2pChannel.send(
+            JSON.stringify({ _p2pId: msgId, _p2pIdx: idx, _p2pTot: total, d: slice })
+          );
+        }
+        return;
+      } catch {
+        // Fallback seamlessly to encrypted MQTT signaling
+      }
+    }
     if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_GET_GALLERY',
-        requestId: randomHex(8),
-        page,
-        pageSize,
-        album,
-        ts: Date.now(),
-      },
-      'sess'
-    );
+    await this.signaling.send(payload, 'sess');
+  }
+
+  public async sendRemoteControl(
+    opts: Omit<CmdRemoteControlMsg, 'type' | 'requestId' | 'ts'>
+  ): Promise<void> {
+    await this.sendViaP2pOrSignaling({
+      type: 'CMD_REMOTE_CONTROL',
+      requestId: randomHex(8),
+      ...opts,
+      ts: Date.now(),
+    });
+  }
+
+  public async performFamilyChatAction(opts: {
+    action: 'list' | 'send' | 'clear';
+    text?: string;
+  }): Promise<void> {
+    await this.sendViaP2pOrSignaling({
+      type: 'CMD_FAMILY_CHAT',
+      requestId: randomHex(8),
+      ...opts,
+      ts: Date.now(),
+    });
+  }
+
+  public async requestGallery(page = 0, album = '', pageSize = 18): Promise<void> {
+    await this.sendViaP2pOrSignaling({
+      type: 'CMD_GET_GALLERY',
+      requestId: randomHex(8),
+      page,
+      pageSize,
+      album,
+      ts: Date.now(),
+    });
   }
 
   public async requestGalleryPhoto(mediaId: string): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_GET_GALLERY_PHOTO',
-        requestId: randomHex(8),
-        mediaId,
-        ts: Date.now(),
-      },
-      'sess'
-    );
+    await this.sendViaP2pOrSignaling({
+      type: 'CMD_GET_GALLERY_PHOTO',
+      requestId: randomHex(8),
+      mediaId,
+      ts: Date.now(),
+    });
   }
 
   public async setRemoteAiShield(opts: {
@@ -1009,17 +1068,13 @@ export class SentinelWebRtcController {
       | 'delete_quarantine',
     mediaId?: string
   ): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_GALLERY_ACTION',
-        requestId: randomHex(8),
-        action,
-        mediaId,
-        ts: Date.now(),
-      },
-      'sess'
-    );
+    await this.sendViaP2pOrSignaling({
+      type: 'CMD_GALLERY_ACTION',
+      requestId: randomHex(8),
+      action,
+      mediaId,
+      ts: Date.now(),
+    });
   }
 
   public async flashRemoteText(text: string, durationSec = 3): Promise<void> {
@@ -1121,19 +1176,16 @@ export class SentinelWebRtcController {
     action: 'list' | 'start' | 'stop' | 'delete' | 'get_file';
     mode?: 'audio' | 'video';
     durationMinutes?: number;
+    durationSec?: number;
     facing?: CameraFacingMode;
     recordingId?: string;
   }): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_RECORDING_ACTION',
-        requestId: randomHex(8),
-        ...opts,
-        ts: Date.now(),
-      },
-      'sess'
-    );
+    await this.sendViaP2pOrSignaling({
+      type: 'CMD_RECORDING_ACTION',
+      requestId: randomHex(8),
+      ...opts,
+      ts: Date.now(),
+    });
   }
 
   public async sendSystemControl(opts: {
@@ -1517,6 +1569,14 @@ export class SentinelWebRtcController {
         this.callbacks.onDrivingReportData?.(msg);
         break;
 
+      case 'DATA_REMOTE_SCREEN_FRAME':
+        this.callbacks.onRemoteScreenFrameData?.(msg);
+        break;
+
+      case 'DATA_FAMILY_CHAT':
+        this.callbacks.onFamilyChatData?.(msg.messages || []);
+        break;
+
       default:
         break;
     }
@@ -1600,22 +1660,32 @@ export class SentinelWebRtcController {
 
   private handleGalleryPhotoChunk(msg: DataGalleryPhotoMsg): void {
     if (msg.error) {
-      this.callbacks.onGalleryPhotoData?.({ mediaId: msg.mediaId, error: msg.error });
+      this.callbacks.onGalleryPhotoData?.({
+        mediaId: msg.mediaId,
+        mimeType: msg.mimeType,
+        error: msg.error,
+      });
       return;
     }
     if (msg.totalChunks <= 1) {
-      this.callbacks.onGalleryPhotoData?.({ mediaId: msg.mediaId, base64: msg.data });
+      this.callbacks.onGalleryPhotoData?.({
+        mediaId: msg.mediaId,
+        base64: msg.data,
+        mimeType: msg.mimeType,
+      });
       return;
     }
     let bucket = this.photoReassembly.get(msg.requestId);
     if (!bucket) {
       bucket = {
         mediaId: msg.mediaId,
+        mimeType: msg.mimeType,
         totalChunks: msg.totalChunks,
         chunks: new Map<number, string>(),
       };
       this.photoReassembly.set(msg.requestId, bucket);
     }
+    if (msg.mimeType && !bucket.mimeType) bucket.mimeType = msg.mimeType;
     bucket.chunks.set(msg.chunkIndex, msg.data);
     if (bucket.chunks.size >= bucket.totalChunks) {
       this.photoReassembly.delete(msg.requestId);
@@ -1623,7 +1693,11 @@ export class SentinelWebRtcController {
       for (let i = 0; i < bucket.totalChunks; i++) {
         full += bucket.chunks.get(i) || '';
       }
-      this.callbacks.onGalleryPhotoData?.({ mediaId: bucket.mediaId, base64: full });
+      this.callbacks.onGalleryPhotoData?.({
+        mediaId: bucket.mediaId,
+        base64: full,
+        mimeType: bucket.mimeType,
+      });
     }
   }
 
@@ -2151,15 +2225,48 @@ export class SentinelWebRtcController {
 
     pc.ondatachannel = (event) => {
       const channel = event.channel;
-      if (channel.label === 'sentinel-telemetry') {
+      if (channel.label === 'sentinel-p2p' || channel.label === 'sentinel-telemetry') {
+        this.p2pChannel = channel;
+        channel.onopen = () => {
+          this.callbacks.onP2pStateChange?.(true);
+        };
+        channel.onclose = () => {
+          if (this.p2pChannel === channel) {
+            this.p2pChannel = null;
+            this.callbacks.onP2pStateChange?.(false);
+          }
+        };
         channel.onmessage = (ev) => {
           try {
-            const data = JSON.parse(String(ev.data)) as PortalStatusMsg;
-            if (data && data.type === 'PORTAL_STATUS') {
-              this.handlePortalStatus(data);
+            const rawStr =
+              typeof ev.data === 'string'
+                ? ev.data
+                : new TextDecoder().decode(ev.data as ArrayBuffer);
+            const parsed = JSON.parse(rawStr) as Record<string, unknown>;
+            if (typeof parsed._p2pId === 'string') {
+              const id = parsed._p2pId;
+              const idx = Number(parsed._p2pIdx ?? 0);
+              const tot = Math.max(1, Math.min(900, Number(parsed._p2pTot ?? 1)));
+              const slice = String(parsed.d ?? '');
+              let bucket = this.p2pReassembly.get(id);
+              if (!bucket) {
+                if (this.p2pReassembly.size > 8) this.p2pReassembly.clear();
+                bucket = { total: tot, parts: new Array<string | undefined>(tot) };
+                this.p2pReassembly.set(id, bucket);
+              }
+              if (idx >= 0 && idx < bucket.total) {
+                bucket.parts[idx] = slice;
+              }
+              if (bucket.parts.every((p) => p !== undefined)) {
+                this.p2pReassembly.delete(id);
+                const fullMsg = JSON.parse(bucket.parts.join('')) as SignalMessage;
+                void this.handleSignalMessage(fullMsg, 'sess');
+              }
+            } else if (parsed && typeof parsed.type === 'string') {
+              void this.handleSignalMessage(parsed as unknown as SignalMessage, 'sess');
             }
           } catch {
-            // Ignore
+            // Ignore malformed P2P frame
           }
         };
       }
@@ -2172,7 +2279,7 @@ export class SentinelWebRtcController {
           window.clearTimeout(this.streamRecoverTimer);
           this.streamRecoverTimer = null;
         }
-        if (this.desiredMediaMode !== 'intercom') {
+        if (this.desiredStreaming && this.desiredMediaMode !== 'intercom') {
           this.callbacks.onStateChange('streaming');
           this.startStatsMonitor();
         }
@@ -2537,6 +2644,19 @@ export class SentinelWebRtcController {
     this.stopStatsMonitor();
     this.activeSessionId = '';
     this.talkieAudioSender = null;
+    if (this.p2pChannel) {
+      try {
+        this.p2pChannel.onopen = null;
+        this.p2pChannel.onclose = null;
+        this.p2pChannel.onmessage = null;
+        this.p2pChannel.close();
+      } catch {
+        // Ignore
+      }
+      this.p2pChannel = null;
+      this.callbacks.onP2pStateChange?.(false);
+    }
+    this.p2pReassembly.clear();
     if (this.pc) {
       try {
         this.pc.ontrack = null;

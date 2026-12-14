@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Download,
+  Film,
   Image as ImageIcon,
   Lock,
+  Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -26,7 +28,13 @@ interface GalleryTabProps {
   actionBusy: boolean;
   canViewGallery: boolean;
   canManageFiles: boolean;
-  lightboxPhoto: { item: GalleryPhotoItem; base64?: string; loading: boolean; error?: string } | null;
+  lightboxPhoto: {
+    item: GalleryPhotoItem;
+    base64?: string;
+    mimeType?: string;
+    loading: boolean;
+    error?: string;
+  } | null;
   onRefresh: (album?: string) => Promise<void>;
   onLoadMore: () => Promise<void>;
   onRefreshQuarantine: () => Promise<void>;
@@ -37,6 +45,13 @@ interface GalleryTabProps {
   onDeleteQuarantine: (item: GalleryPhotoItem) => Promise<void>;
   onCloseLightbox: () => void;
   onDismissFeedback: () => void;
+}
+
+function formatVideoDuration(sec?: number): string {
+  if (!sec || sec <= 0) return 'Vidéo';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
 export const GalleryTab: React.FC<GalleryTabProps> = ({
@@ -67,6 +82,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
   onDismissFeedback,
 }) => {
   const [viewMode, setViewMode] = useState<'public' | 'quarantine'>('public');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'image' | 'video'>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const handleSwitchMode = (mode: 'public' | 'quarantine') => {
@@ -79,8 +95,26 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
     }
   };
 
-  const shownItems = viewMode === 'public' ? items : quarantineItems;
+  const baseItems = viewMode === 'public' ? items : quarantineItems;
+  const shownItems = useMemo(() => {
+    if (typeFilter === 'all') return baseItems;
+    return baseItems.filter((it) => (it.mediaType ?? 'image') === typeFilter);
+  }, [baseItems, typeFilter]);
+
+  const videoCount = useMemo(
+    () => baseItems.filter((it) => it.mediaType === 'video').length,
+    [baseItems]
+  );
+
   const isBusy = viewMode === 'public' ? loading : quarantineLoading;
+
+  const isLightboxVideo = Boolean(
+    lightboxPhoto &&
+      (lightboxPhoto.item.mediaType === 'video' ||
+        lightboxPhoto.mimeType?.startsWith('video/'))
+  );
+  const lightboxMime =
+    lightboxPhoto?.mimeType || (isLightboxVideo ? 'video/mp4' : 'image/jpeg');
 
   return (
     <div className="sc-card space-y-3.5 p-4">
@@ -110,27 +144,55 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
           >
             <Lock className="h-3.5 w-3.5" />
             <span>Quarantaine</span>
-            {quarantineCount > 0 && <span className="sc-tabular opacity-65">({quarantineCount})</span>}
+            {quarantineCount > 0 && (
+              <span className="sc-tabular opacity-65">({quarantineCount})</span>
+            )}
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={isBusy}
-          onClick={() =>
-            viewMode === 'public' ? void onRefresh(activeAlbum) : void onRefreshQuarantine()
-          }
-          className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-45 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.08]"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-          <span>Actualiser</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <div className="sc-segment grid-cols-3">
+            {[
+              { id: 'all' as const, label: 'Tout' },
+              { id: 'image' as const, label: 'Photos' },
+              {
+                id: 'video' as const,
+                label: videoCount > 0 ? `Vidéos (${videoCount})` : 'Vidéos',
+              },
+            ].map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setTypeFilter(f.id)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                  typeFilter === f.id
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+                    : 'text-gray-500 dark:text-gray-400'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() =>
+              viewMode === 'public' ? void onRefresh(activeAlbum) : void onRefreshQuarantine()
+            }
+            className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-45 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Actualiser</span>
+          </button>
+        </div>
       </div>
 
       {viewMode === 'quarantine' && (
         <div className="flex items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-[11px] text-gray-600 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-gray-300">
           <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-          <span>Dossier verrouillé inaccessible depuis la galerie de l’appareil.</span>
+          <span>Coffre verrouillé inaccessible depuis la galerie de l’appareil (photos & vidéos).</span>
         </div>
       )}
 
@@ -138,7 +200,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
         <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
           <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
-            Pour mettre en quarantaine ou supprimer des photos, autorisez « Gestion des fichiers
+            Pour mettre en quarantaine ou supprimer des médias, autorisez « Gestion des fichiers
             médias » dans AdminHub sur l’appareil géré.
           </span>
         </div>
@@ -160,24 +222,24 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
       )}
 
       {viewMode === 'public' && albums.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
           <button
             type="button"
             onClick={() => void onRefresh('')}
-            className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+            className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
               activeAlbum === ''
                 ? 'bg-slate-900 text-white sc-solid-white dark:bg-blue-600'
                 : 'border border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300'
             }`}
           >
-            Toutes
+            Tous
           </button>
           {albums.map((alb) => (
             <button
               key={alb.name}
               type="button"
               onClick={() => void onRefresh(alb.name)}
-              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+              className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
                 activeAlbum === alb.name
                   ? 'bg-slate-900 text-white sc-solid-white dark:bg-blue-600'
                   : 'border border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300'
@@ -208,34 +270,43 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
         </div>
       ) : shownItems.length === 0 && !error ? (
         <div className="py-10 text-center text-xs text-gray-500 dark:text-gray-400">
-          {viewMode === 'quarantine' ? 'Aucune photo en quarantaine.' : 'Aucune photo trouvée.'}
+          {viewMode === 'quarantine' ? 'Aucun média en quarantaine.' : 'Aucun média trouvé.'}
         </div>
       ) : (
         <>
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
-            {shownItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setConfirmDeleteId(null);
-                  void onSelectPhoto(item);
-                }}
-                className="group relative aspect-square overflow-hidden rounded-xl border border-gray-200 bg-gray-100 text-left transition hover:border-blue-400 dark:border-white/[0.08] dark:bg-white/[0.04]"
-              >
-                <img
-                  src={`data:image/jpeg;base64,${item.thumbBase64}`}
-                  alt={item.name}
-                  loading="lazy"
-                  className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
-                />
-                {item.quarantined && (
-                  <span className="absolute right-1.5 top-1.5 rounded-md bg-black/75 p-1 text-amber-300">
-                    <Lock className="h-3 w-3" />
-                  </span>
-                )}
-              </button>
-            ))}
+            {shownItems.map((item) => {
+              const isVid = item.mediaType === 'video';
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteId(null);
+                    void onSelectPhoto(item);
+                  }}
+                  className="group relative aspect-square overflow-hidden rounded-xl border border-gray-200 bg-gray-100 text-left transition hover:border-blue-400 dark:border-white/[0.08] dark:bg-white/[0.04]"
+                >
+                  <img
+                    src={`data:image/jpeg;base64,${item.thumbBase64}`}
+                    alt={item.name}
+                    loading="lazy"
+                    className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                  />
+                  {isVid && (
+                    <span className="sc-tabular absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white sc-solid-white backdrop-blur-xs">
+                      <Play className="h-2.5 w-2.5 fill-current" />
+                      {formatVideoDuration(item.durationSec)}
+                    </span>
+                  )}
+                  {item.quarantined && (
+                    <span className="absolute right-1.5 top-1.5 rounded-md bg-black/75 p-1 text-amber-300">
+                      <Lock className="h-3 w-3" />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           {viewMode === 'public' && hasMore && (
@@ -253,10 +324,10 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
         </>
       )}
 
-      {/* Fullscreen Photo Viewer */}
+      {/* Fullscreen Photo & Video Lightbox (#25) */}
       {lightboxPhoto && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-4"
           onClick={onCloseLightbox}
         >
           <div
@@ -264,11 +335,16 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 text-xs dark:border-white/[0.07]">
-              <div className="min-w-0 truncate">
-                <span className="font-semibold text-gray-900 dark:text-white">
+              <div className="flex min-w-0 items-center gap-2 truncate">
+                {isLightboxVideo ? (
+                  <Film className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                ) : (
+                  <ImageIcon className="h-4 w-4 shrink-0 text-gray-400" />
+                )}
+                <span className="truncate font-semibold text-gray-900 dark:text-white">
                   {lightboxPhoto.item.name}
                 </span>
-                <span className="ml-2 text-gray-500">
+                <span className="shrink-0 text-gray-500">
                   {new Date(lightboxPhoto.item.dateTaken).toLocaleDateString('fr-FR')}
                 </span>
               </div>
@@ -281,37 +357,34 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
               </button>
             </div>
 
-            <div className="flex min-h-[240px] items-center justify-center bg-black p-2">
+            <div className="flex min-h-[260px] items-center justify-center bg-black p-2">
               {lightboxPhoto.loading ? (
                 <div className="flex items-center gap-2 text-xs text-gray-300">
                   <RefreshCw className="h-4 w-4 animate-spin" />
-                  <span>Chargement…</span>
+                  <span>
+                    {isLightboxVideo ? 'Transfert vidéo P2P en cours…' : 'Chargement HD…'}
+                  </span>
                 </div>
               ) : lightboxPhoto.error ? (
-                <div className="text-xs text-rose-300">{lightboxPhoto.error}</div>
+                <div className="px-4 text-center text-xs text-rose-300">{lightboxPhoto.error}</div>
               ) : lightboxPhoto.base64 ? (
-                <img
-                  src={`data:image/jpeg;base64,${lightboxPhoto.base64}`}
-                  alt={lightboxPhoto.item.name}
-                  className="max-h-[62vh] w-auto object-contain"
-                />
+                isLightboxVideo ? (
+                  <video
+                    controls
+                    autoPlay
+                    playsInline
+                    src={`data:${lightboxMime};base64,${lightboxPhoto.base64}`}
+                    className="max-h-[62vh] w-full object-contain"
+                  />
+                ) : (
+                  <img
+                    src={`data:${lightboxMime};base64,${lightboxPhoto.base64}`}
+                    alt={lightboxPhoto.item.name}
+                    className="max-h-[62vh] w-auto object-contain"
+                  />
+                )
               ) : null}
             </div>
-
-            {actionFeedback && (
-              <div
-                className={`mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
-                  actionFeedback.ok
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-500/10 dark:text-emerald-200'
-                    : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200'
-                }`}
-              >
-                <span>{actionFeedback.text}</span>
-                <button type="button" onClick={onDismissFeedback} className="opacity-70 hover:opacity-100">
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 px-4 py-3 text-xs dark:border-white/[0.07]">
               <div className="flex flex-wrap items-center gap-2">
@@ -381,8 +454,11 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
 
               {lightboxPhoto.base64 && (
                 <a
-                  href={`data:image/jpeg;base64,${lightboxPhoto.base64}`}
-                  download={lightboxPhoto.item.name || `photo-${lightboxPhoto.item.id}.jpg`}
+                  href={`data:${lightboxMime};base64,${lightboxPhoto.base64}`}
+                  download={
+                    lightboxPhoto.item.name ||
+                    `media-${lightboxPhoto.item.id}.${isLightboxVideo ? 'mp4' : 'jpg'}`
+                  }
                   className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 font-semibold text-white sc-solid-white hover:bg-blue-700"
                 >
                   <Download className="h-3.5 w-3.5" />

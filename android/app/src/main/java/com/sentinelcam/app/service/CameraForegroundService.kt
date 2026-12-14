@@ -8,6 +8,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -28,15 +29,18 @@ import com.sentinelcam.app.control.AppLockMonitor
 import com.sentinelcam.app.control.DeviceSecurityMonitor
 import com.sentinelcam.app.control.FlashOverlayManager
 import com.sentinelcam.app.control.ParentAlertPushHelper
+import com.sentinelcam.app.control.ReadOnlyScreenOverlay
 import com.sentinelcam.app.control.ScreenTimeHelper
 import com.sentinelcam.app.control.SentinelAccessibilityService
 import com.sentinelcam.app.control.SentinelNotificationService
 import com.sentinelcam.app.control.SystemControlHelper
 import com.sentinelcam.app.crypto.BootstrapKeys
 import com.sentinelcam.app.crypto.CryptoProtocol
+import com.sentinelcam.app.data.BlackboxRecorderHelper
 import com.sentinelcam.app.data.CallLogHelper
 import com.sentinelcam.app.data.DeviceActionHelper
 import com.sentinelcam.app.data.DeviceDataHelper
+import com.sentinelcam.app.data.FamilyChatStore
 import com.sentinelcam.app.data.GalleryHelper
 import com.sentinelcam.app.data.SmsInboxHelper
 import com.sentinelcam.app.data.SmsRelayHelper
@@ -119,6 +123,36 @@ class CameraForegroundService : Service() {
     @Volatile
     private var lastOverspeedAlertMs: Long = 0L
 
+    @Volatile
+    private var deviceScreenInteractive: Boolean = true
+    private var screenStateReceiverRegistered: Boolean = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    deviceScreenInteractive = false
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    deviceScreenInteractive = true
+                    if ((System.currentTimeMillis() - lastViewerSeenMs) < 45_000L) {
+                        broadcastPresenceNow(activeStreamChannelId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendSessionPayload(channelId: String, payload: JSONObject) {
+        val rtc = webRtcEngine
+        if (rtc != null && rtc.isP2pDataOpen && channelId == activeStreamChannelId) {
+            if (rtc.sendDataChannelJson(payload)) {
+                return
+            }
+        }
+        signalingEngine?.send(channelId = channelId, payload = payload, mode = "sess")
+    }
+
     private val accessibilityConnectionListener: () -> Unit = {
         serviceScope.launch(Dispatchers.Main) {
             broadcastPresenceNow(OWNER_CHANNEL_ID)
@@ -176,8 +210,20 @@ class CameraForegroundService : Service() {
             com.sentinelcam.app.selfcontrol.SelfControlStore(applicationContext).selfControlEnabled = false
             prefs.blockSettingsAndStore = false
             prefs.schoolModeUntilMs = 0L
-            prefs.reelsSwipeLimit = 0
-            prefs.reelsCooldownUntilMs = 0L
+        } catch (_: Throwable) {
+        }
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            deviceScreenInteractive = pm?.isInteractive ?: true
+            if (!screenStateReceiverRegistered) {
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                }
+                registerReceiver(screenStateReceiver, filter)
+                screenStateReceiverRegistered = true
+            }
         } catch (_: Throwable) {
         }
         // v56.0: Clean off any legacy MDM policies once so previously managed phones never retain orphaned locks
@@ -313,6 +359,12 @@ class CameraForegroundService : Service() {
         aiShieldActive = false
         aiShieldAutonomous = false
         SentinelAccessibilityService.removeConnectionListener(accessibilityConnectionListener)
+        if (screenStateReceiverRegistered) {
+            try { unregisterReceiver(screenStateReceiver) } catch (_: Throwable) {}
+            screenStateReceiverRegistered = false
+        }
+        ReadOnlyScreenOverlay.setRemoteControlTouchMuted(applicationContext, false)
+        BlackboxRecorderHelper.stopRecording(applicationContext)
         ParentAlertPushHelper.stopSubscriber()
         try { DeviceActionHelper.releaseAll(applicationContext) } catch (_: Throwable) {}
 
@@ -463,6 +515,15 @@ class CameraForegroundService : Service() {
                         updateNotificationAndNotifyListeners()
                     }
                 }
+            },
+            onDataChannelMessage = { p2pMsg ->
+                lastViewerSeenMs = System.currentTimeMillis()
+                handleDecryptedSignal(activeStreamChannelId, p2pMsg)
+            },
+            onDataChannelStateChanged = { _ ->
+                if (isRunning) {
+                    broadcastPresenceNow(activeStreamChannelId)
+                }
             }
         )
         webRtcEngine = rtc
@@ -604,8 +665,13 @@ class CameraForegroundService : Service() {
             while (isActive) {
                 val viewerActive = isStreaming || (System.currentTimeMillis() - lastViewerSeenMs) < 40_000L
                 signalingEngine?.setHighAvailabilityMode(viewerActive)
-                // Ultra-Eco battery optimization: sleep 60s when completely idle, 3s when viewer active
-                delay(if (viewerActive) 3_000L else 60_000L)
+                // #16 Deep Idle when screen is OFF: 120s ultra-deep sleep (0% CPU, 0 UsageStats reads)
+                val sleepMs = when {
+                    viewerActive -> 3_000L
+                    !deviceScreenInteractive -> 120_000L
+                    else -> 60_000L
+                }
+                delay(sleepMs)
                 if (!isRunning) continue
                 val now = System.currentTimeMillis()
                 if (prefs.parentFreeModeUntilMs > 0L && prefs.getEffectiveFreeModeUntilMs(now) <= 0L) {
@@ -618,7 +684,7 @@ class CameraForegroundService : Service() {
                     enforceActiveViewerValidity()
                 }
                 tick++
-                if (viewerActive && tick % 2 == 0) {
+                if (viewerActive && (deviceScreenInteractive || isStreaming) && tick % 2 == 0) {
                     broadcastPresenceNow(activeStreamChannelId)
                 }
             }
@@ -924,8 +990,10 @@ class CameraForegroundService : Service() {
             put("gpsTrackingMode", prefs.gpsTrackingMode)
             put("gpsPointsCount", gpsPointsCount)
             put("gpsTodayPointsCount", gpsTodayPointsCount)
-            put("offlineRecordingActive", false)
-            put("offlineRecordingMode", "")
+            put("offlineRecordingActive", BlackboxRecorderHelper.isRecording)
+            put("offlineRecordingMode", if (BlackboxRecorderHelper.isRecording) BlackboxRecorderHelper.activeMode else "")
+            put("remoteTouchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
+            put("p2pDataOpen", webRtcEngine?.isP2pDataOpen == true)
             put("permissionsHealth", buildPermissionsHealthJson())
             put("ts", System.currentTimeMillis())
         }
@@ -2228,21 +2296,35 @@ class CameraForegroundService : Service() {
                         )
                     } else {
                         serviceScope.launch(Dispatchers.IO) {
-                            val (b64, err) = GalleryHelper.loadHighResPhotoBase64(applicationContext, mediaId)
+                            val (b64, mime, err) = GalleryHelper.loadHighResMediaBase64(applicationContext, mediaId)
                             if (b64 == null) {
-                                signalingEngine?.send(
+                                sendSessionPayload(
                                     channelId = channelId,
                                     payload = JSONObject().apply {
                                         put("type", "DATA_GALLERY_PHOTO")
                                         put("requestId", reqId)
                                         put("mediaId", mediaId)
+                                        put("mimeType", mime)
                                         put("chunkIndex", 0)
                                         put("totalChunks", 1)
                                         put("data", "")
-                                        put("error", err ?: "Photo indisponible.")
+                                        put("error", err ?: "Média indisponible.")
                                         put("ts", System.currentTimeMillis())
-                                    },
-                                    mode = "sess"
+                                    }
+                                )
+                            } else if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
+                                sendSessionPayload(
+                                    channelId = channelId,
+                                    payload = JSONObject().apply {
+                                        put("type", "DATA_GALLERY_PHOTO")
+                                        put("requestId", reqId)
+                                        put("mediaId", mediaId)
+                                        put("mimeType", mime)
+                                        put("chunkIndex", 0)
+                                        put("totalChunks", 1)
+                                        put("data", b64)
+                                        put("ts", System.currentTimeMillis())
+                                    }
                                 )
                             } else {
                                 val chunkSize = 48_000
@@ -2255,6 +2337,7 @@ class CameraForegroundService : Service() {
                                             put("type", "DATA_GALLERY_PHOTO")
                                             put("requestId", reqId)
                                             put("mediaId", mediaId)
+                                            put("mimeType", mime)
                                             put("chunkIndex", i)
                                             put("totalChunks", totalChunks)
                                             put("data", slice)
@@ -2262,7 +2345,7 @@ class CameraForegroundService : Service() {
                                         },
                                         mode = "sess"
                                     )
-                                    if (totalChunks > 1) delay(40L)
+                                    if (totalChunks > 1) delay(35L)
                                 }
                             }
                         }
@@ -2446,21 +2529,35 @@ class CameraForegroundService : Service() {
                                 }
 
                                 "get_quarantine_photo" -> {
-                                    val (b64, err) = GalleryHelper.loadQuarantinePhotoBase64(applicationContext, mediaId)
+                                    val (b64, mime, err) = GalleryHelper.loadQuarantineMediaBase64(applicationContext, mediaId)
                                     if (b64 == null) {
-                                        signalingEngine?.send(
+                                        sendSessionPayload(
                                             channelId = channelId,
                                             payload = JSONObject().apply {
                                                 put("type", "DATA_GALLERY_PHOTO")
                                                 put("requestId", reqId)
                                                 put("mediaId", mediaId)
+                                                put("mimeType", mime)
                                                 put("chunkIndex", 0)
                                                 put("totalChunks", 1)
                                                 put("data", "")
-                                                put("error", err ?: "Photo introuvable.")
+                                                put("error", err ?: "Média introuvable.")
                                                 put("ts", System.currentTimeMillis())
-                                            },
-                                            mode = "sess"
+                                            }
+                                        )
+                                    } else if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
+                                        sendSessionPayload(
+                                            channelId = channelId,
+                                            payload = JSONObject().apply {
+                                                put("type", "DATA_GALLERY_PHOTO")
+                                                put("requestId", reqId)
+                                                put("mediaId", mediaId)
+                                                put("mimeType", mime)
+                                                put("chunkIndex", 0)
+                                                put("totalChunks", 1)
+                                                put("data", b64)
+                                                put("ts", System.currentTimeMillis())
+                                            }
                                         )
                                     } else {
                                         val chunkSize = 48_000
@@ -2473,6 +2570,7 @@ class CameraForegroundService : Service() {
                                                     put("type", "DATA_GALLERY_PHOTO")
                                                     put("requestId", reqId)
                                                     put("mediaId", mediaId)
+                                                    put("mimeType", mime)
                                                     put("chunkIndex", i)
                                                     put("totalChunks", totalChunks)
                                                     put("data", slice)
@@ -2480,7 +2578,7 @@ class CameraForegroundService : Service() {
                                                 },
                                                 mode = "sess"
                                             )
-                                            if (totalChunks > 1) delay(40L)
+                                            if (totalChunks > 1) delay(35L)
                                         }
                                     }
                                 }
@@ -2652,7 +2750,217 @@ class CameraForegroundService : Service() {
 
                 "CMD_RECORDING_ACTION" -> {
                     val reqId = msg.optString("requestId", "")
-                    sendControlResult(channelId, reqId, msg.optString("type", "disabled").lowercase(), false, "Module retiré dans cette version légère.")
+                    val action = msg.optString("action", "list")
+                    if (!grant.allowDeviceControl) {
+                        sendSessionPayload(
+                            channelId,
+                            BlackboxRecorderHelper.buildStatusJson(applicationContext, reqId, "Contrôle non autorisé.")
+                        )
+                    } else {
+                        serviceScope.launch(Dispatchers.IO) {
+                            when (action) {
+                                "list" -> {
+                                    sendSessionPayload(
+                                        channelId,
+                                        BlackboxRecorderHelper.buildStatusJson(applicationContext, reqId)
+                                    )
+                                }
+                                "start" -> {
+                                    val recMode = msg.optString("mode", "audio")
+                                    val durSec = msg.optInt(
+                                        "durationSec",
+                                        (msg.optInt("durationMinutes", 0) * 60).takeIf { it > 0 } ?: 20
+                                    ).coerceIn(10, 90)
+                                    val facing = msg.optString("facing", "front")
+                                    if (recMode == "video" && isStreaming && currentMediaMode == "camera") {
+                                        sleepCameraInternal()
+                                        delay(200L)
+                                    }
+                                    val (ok, err) = BlackboxRecorderHelper.startRecording(
+                                        context = applicationContext,
+                                        mode = recMode,
+                                        durationSec = durSec,
+                                        facing = facing
+                                    ) {
+                                        sendSessionPayload(
+                                            channelId,
+                                            BlackboxRecorderHelper.buildStatusJson(applicationContext, reqId)
+                                        )
+                                        broadcastPresenceNow(channelId)
+                                    }
+                                    sendSessionPayload(
+                                        channelId,
+                                        BlackboxRecorderHelper.buildStatusJson(
+                                            applicationContext,
+                                            reqId,
+                                            if (!ok) err else null
+                                        )
+                                    )
+                                    broadcastPresenceNow(channelId)
+                                }
+                                "stop" -> {
+                                    BlackboxRecorderHelper.stopRecording(applicationContext)
+                                    sendSessionPayload(
+                                        channelId,
+                                        BlackboxRecorderHelper.buildStatusJson(applicationContext, reqId)
+                                    )
+                                    broadcastPresenceNow(channelId)
+                                }
+                                "delete" -> {
+                                    val clipId = msg.optString("recordingId", "")
+                                    BlackboxRecorderHelper.deleteClip(applicationContext, clipId)
+                                    sendSessionPayload(
+                                        channelId,
+                                        BlackboxRecorderHelper.buildStatusJson(applicationContext, reqId)
+                                    )
+                                }
+                                "get_file" -> {
+                                    val clipId = msg.optString("recordingId", "")
+                                    val (b64, mime, err) = BlackboxRecorderHelper.readClipBase64(applicationContext, clipId)
+                                    if (b64 == null) {
+                                        sendSessionPayload(
+                                            channelId,
+                                            JSONObject().apply {
+                                                put("type", "DATA_RECORDING_FILE")
+                                                put("requestId", reqId)
+                                                put("recordingId", clipId)
+                                                put("mimeType", mime)
+                                                put("chunkIndex", 0)
+                                                put("totalChunks", 1)
+                                                put("data", "")
+                                                put("error", err ?: "Clip introuvable.")
+                                                put("ts", System.currentTimeMillis())
+                                            }
+                                        )
+                                    } else if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
+                                        sendSessionPayload(
+                                            channelId,
+                                            JSONObject().apply {
+                                                put("type", "DATA_RECORDING_FILE")
+                                                put("requestId", reqId)
+                                                put("recordingId", clipId)
+                                                put("mimeType", mime)
+                                                put("chunkIndex", 0)
+                                                put("totalChunks", 1)
+                                                put("data", b64)
+                                                put("ts", System.currentTimeMillis())
+                                            }
+                                        )
+                                    } else {
+                                        val chunkSize = 48_000
+                                        val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
+                                        for (i in 0 until totalChunks) {
+                                            val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
+                                            signalingEngine?.send(
+                                                channelId = channelId,
+                                                payload = JSONObject().apply {
+                                                    put("type", "DATA_RECORDING_FILE")
+                                                    put("requestId", reqId)
+                                                    put("recordingId", clipId)
+                                                    put("mimeType", mime)
+                                                    put("chunkIndex", i)
+                                                    put("totalChunks", totalChunks)
+                                                    put("data", slice)
+                                                    put("ts", System.currentTimeMillis())
+                                                },
+                                                mode = "sess"
+                                            )
+                                            if (totalChunks > 1) delay(35L)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "CMD_REMOTE_CONTROL" -> {
+                    val reqId = msg.optString("requestId", "")
+                    val action = msg.optString("action", "")
+                    if (!grant.allowDeviceControl) {
+                        sendControlResult(channelId, reqId, "remote_control", false, "Contrôle non autorisé.")
+                    } else {
+                        when (action) {
+                            "set_touch_mute" -> {
+                                val muted = msg.optBoolean("muted", false)
+                                ReadOnlyScreenOverlay.setRemoteControlTouchMuted(applicationContext, muted)
+                                broadcastPresenceNow(channelId)
+                                sendControlResult(
+                                    channelId,
+                                    reqId,
+                                    "remote_control",
+                                    true,
+                                    if (muted) "Tactile du téléphone coupé." else "Tactile du téléphone rétabli."
+                                )
+                            }
+                            "get_frame" -> {
+                                val maxW = msg.optInt("maxWidth", 600).coerceIn(320, 900)
+                                SentinelAccessibilityService.captureRemotePreviewJpeg(maxWidth = maxW) { b64, w, h, err ->
+                                    sendSessionPayload(
+                                        channelId,
+                                        JSONObject().apply {
+                                            put("type", "DATA_REMOTE_SCREEN_FRAME")
+                                            put("requestId", reqId)
+                                            if (b64 != null) put("base64", b64)
+                                            put("width", w)
+                                            put("height", h)
+                                            if (err != null) put("error", err)
+                                            put("touchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
+                                            put("ts", System.currentTimeMillis())
+                                        }
+                                    )
+                                }
+                            }
+                            else -> {
+                                val (ok, err) = SentinelAccessibilityService.performRemoteControlAction(
+                                    action = action,
+                                    normX = msg.optDouble("x", 0.5).toFloat(),
+                                    normY = msg.optDouble("y", 0.5).toFloat(),
+                                    normX2 = msg.optDouble("x2", 0.5).toFloat(),
+                                    normY2 = msg.optDouble("y2", 0.5).toFloat(),
+                                    durationMs = msg.optLong("durationMs", 60L),
+                                    text = msg.optString("text", "")
+                                )
+                                if (!ok && err != null) {
+                                    sendControlResult(channelId, reqId, "remote_control", false, err)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "CMD_FAMILY_CHAT" -> {
+                    val reqId = msg.optString("requestId", "")
+                    val action = msg.optString("action", "list")
+                    when (action) {
+                        "send" -> {
+                            val text = msg.optString("text", "").trim()
+                            if (text.isNotEmpty()) {
+                                FamilyChatStore.appendMessage(
+                                    context = applicationContext,
+                                    sender = "parent",
+                                    text = text,
+                                    isSos = false
+                                )
+                                notifyStateListeners()
+                            }
+                        }
+                        "clear" -> {
+                            if (grant.allowDeviceControl) {
+                                FamilyChatStore.clearAll(applicationContext)
+                                notifyStateListeners()
+                            }
+                        }
+                    }
+                    sendSessionPayload(
+                        channelId,
+                        JSONObject().apply {
+                            put("type", "DATA_FAMILY_CHAT")
+                            put("requestId", reqId)
+                            put("messages", FamilyChatStore.listMessages(applicationContext))
+                            put("ts", System.currentTimeMillis())
+                        }
+                    )
                 }
 
                 "CMD_SYSTEM_CONTROL" -> {
@@ -3350,6 +3658,10 @@ class CameraForegroundService : Service() {
             val reqAudio = msg.optBoolean("enableAudio", false)
             val quality = msg.optString("quality", "hd")
             startRequestedMedia(channelId, grant, sessionId, mediaMode, reqFacing, reqAudio, quality)
+        } else if (sessionId.isNotEmpty() && !isStreaming) {
+            // #13: Auto-establish zero-camera P2P RTCDataChannel for <25ms commands & 10x faster gallery/videos!
+            activeStreamChannelId = channelId
+            ensureWebRtcInitialized().startDataOnlyStream(sessionId)
         }
 
         notifyStateListeners()
@@ -3970,6 +4282,24 @@ class CameraForegroundService : Service() {
                     ensureRunningSafely(context)
                 }
                 instance?.pushScreenTimeSnapshotToAllControlChannels()
+                notifyStateListeners()
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun broadcastFamilyChatExternal(context: Context) {
+            try {
+                val running = instance
+                if (running != null) {
+                    val payload = JSONObject().apply {
+                        put("type", "DATA_FAMILY_CHAT")
+                        put("requestId", "live_push")
+                        put("messages", FamilyChatStore.listMessages(context))
+                        put("ts", System.currentTimeMillis())
+                    }
+                    running.sendSessionPayload(OWNER_CHANNEL_ID, payload)
+                    running.pushScreenTimeSnapshotToAllControlChannels()
+                }
                 notifyStateListeners()
             } catch (_: Throwable) {
             }

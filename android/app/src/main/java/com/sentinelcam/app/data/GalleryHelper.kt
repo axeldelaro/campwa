@@ -7,7 +7,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
+import android.media.ThumbnailUtils
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -23,8 +26,9 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Public Photo Gallery Reader (MediaStore) strictly excluding hidden folders,
- * dot-prefixed directories, .nomedia directories, vault/private buckets, and trashed items.
+ * #25: Public Photo & Video Gallery Reader + Quarantine Vault (MediaStore)
+ * Strictly excludes hidden folders, dot-prefixed directories, .nomedia directories,
+ * vault/private buckets, and trashed items.
  */
 object GalleryHelper {
 
@@ -48,12 +52,37 @@ object GalleryHelper {
     )
 
     fun hasGalleryPermission(context: Context): Boolean {
-        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_IMAGES
+        if (hasStorageManagePermission(context)) return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_IMAGES
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_MEDIA_VIDEO
+                ) == PackageManager.PERMISSION_GRANTED
         } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
         }
-        return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasVideoReadPermission(context: Context): Boolean {
+        if (hasStorageManagePermission(context)) return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VIDEO
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
     }
 
     fun hasStorageManagePermission(context: Context): Boolean {
@@ -78,10 +107,8 @@ object GalleryHelper {
             if (bucketLower.contains(kw)) return true
         }
 
-        val combinedPath = (relativePath.orEmpty() + "/" + dataPath.orEmpty())
-            .replace('\\', '/')
-        val segments = combinedPath.split('/')
-        for (seg in segments) {
+        val combinedPath = (relativePath.orEmpty() + "/" + dataPath.orEmpty()).replace('\\', '/')
+        for (seg in combinedPath.split('/')) {
             val clean = seg.trim()
             if (clean.startsWith(".") && clean.length > 1) return true
             val low = clean.lowercase(Locale.FRENCH)
@@ -90,7 +117,6 @@ object GalleryHelper {
             }
         }
 
-        // Verify .nomedia marker in parent folder when filesystem path is available
         if (!dataPath.isNullOrBlank()) {
             try {
                 val parent = File(dataPath).parentFile
@@ -106,6 +132,20 @@ object GalleryHelper {
         return false
     }
 
+    private data class RawMedia(
+        val rawId: Long,
+        val isVideo: Boolean,
+        val name: String,
+        val album: String,
+        val dateMs: Long,
+        val width: Int,
+        val height: Int,
+        val durationSec: Int,
+        val sizeBytes: Long
+    ) {
+        val wireId: String get() = if (isVideo) "v_$rawId" else rawId.toString()
+    }
+
     fun listGalleryPage(
         context: Context,
         page: Int = 0,
@@ -114,7 +154,7 @@ object GalleryHelper {
     ): JSONObject {
         if (!hasGalleryPermission(context)) {
             return JSONObject().apply {
-                put("error", "Autorisation Galerie (Photos) manquante sur le smartphone.")
+                put("error", "Autorisation Galerie (Photos & Vidéos) manquante sur le smartphone.")
                 put("items", JSONArray())
                 put("albums", JSONArray())
                 put("totalCount", 0)
@@ -126,128 +166,56 @@ object GalleryHelper {
         val safePageSize = pageSize.coerceIn(6, 24)
         val cleanAlbum = albumFilter.trim()
 
-        val projection = ArrayList<String>().apply {
-            add(MediaStore.Images.Media._ID)
-            add(MediaStore.Images.Media.DISPLAY_NAME)
-            add(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            add(MediaStore.Images.Media.DATE_TAKEN)
-            add(MediaStore.Images.Media.DATE_ADDED)
-            add(MediaStore.Images.Media.WIDTH)
-            add(MediaStore.Images.Media.HEIGHT)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                add(MediaStore.Images.Media.RELATIVE_PATH)
-                add(MediaStore.Images.Media.IS_PENDING)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                add(MediaStore.Images.Media.IS_TRASHED)
-            }
-            @Suppress("DEPRECATION")
-            add(MediaStore.Images.Media.DATA)
-        }.toTypedArray()
+        val allVisible = ArrayList<RawMedia>()
+        val albumCounts = LinkedHashMap<String, Int>()
 
-        data class RawPhoto(
-            val id: Long,
-            val name: String,
-            val album: String,
-            val dateMs: Long,
-            val width: Int,
-            val height: Int
+        // 1. Collect public Images
+        queryMediaCollection(
+            context = context,
+            collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            isVideo = false,
+            cleanAlbum = cleanAlbum,
+            outList = allVisible,
+            albumCounts = albumCounts
         )
 
-        val visiblePhotos = ArrayList<RawPhoto>()
-        val albumCounts = LinkedHashMap<String, Int>()
-        val resolver = context.contentResolver
-
-        try {
-            resolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                "${MediaStore.Images.Media.DATE_ADDED} DESC"
-            )?.use { c ->
-                val idxId = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val idxName = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
-                val idxBucket = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                val idxDateTaken = c.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
-                val idxDateAdded = c.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
-                val idxWidth = c.getColumnIndex(MediaStore.Images.Media.WIDTH)
-                val idxHeight = c.getColumnIndex(MediaStore.Images.Media.HEIGHT)
-                val idxRel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
-                } else -1
-                val idxPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    c.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
-                } else -1
-                val idxTrashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    c.getColumnIndex(MediaStore.Images.Media.IS_TRASHED)
-                } else -1
-                @Suppress("DEPRECATION")
-                val idxData = c.getColumnIndex(MediaStore.Images.Media.DATA)
-
-                while (c.moveToNext() && visiblePhotos.size < 1500) {
-                    if (idxPending >= 0 && c.getInt(idxPending) != 0) continue
-                    if (idxTrashed >= 0 && c.getInt(idxTrashed) != 0) continue
-
-                    val relPath = if (idxRel >= 0) c.getString(idxRel) else null
-                    val dataPath = if (idxData >= 0) c.getString(idxData) else null
-                    val bucket = (if (idxBucket >= 0) c.getString(idxBucket) else null)
-                        ?.trim()?.ifEmpty { "Photos" } ?: "Photos"
-
-                    if (isHiddenPath(relPath, dataPath, bucket)) continue
-
-                    albumCounts[bucket] = (albumCounts[bucket] ?: 0) + 1
-                    if (cleanAlbum.isNotEmpty() && !bucket.equals(cleanAlbum, ignoreCase = true)) {
-                        continue
-                    }
-
-                    val id = c.getLong(idxId)
-                    val name = (if (idxName >= 0) c.getString(idxName) else null) ?: "Photo_$id.jpg"
-                    val taken = if (idxDateTaken >= 0) c.getLong(idxDateTaken) else 0L
-                    val added = if (idxDateAdded >= 0) c.getLong(idxDateAdded) * 1000L else 0L
-                    val width = if (idxWidth >= 0) c.getInt(idxWidth) else 0
-                    val height = if (idxHeight >= 0) c.getInt(idxHeight) else 0
-
-                    visiblePhotos.add(
-                        RawPhoto(
-                            id = id,
-                            name = name,
-                            album = bucket,
-                            dateMs = if (taken > 0L) taken else added,
-                            width = width,
-                            height = height
-                        )
-                    )
-                }
-            }
-        } catch (t: Throwable) {
-            return JSONObject().apply {
-                put("error", "Lecture galerie impossible : ${t.message}")
-                put("items", JSONArray())
-                put("albums", JSONArray())
-                put("totalCount", 0)
-                put("hasMore", false)
-            }
+        // 2. Collect public Videos (#25)
+        if (hasVideoReadPermission(context)) {
+            queryMediaCollection(
+                context = context,
+                collectionUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                isVideo = true,
+                cleanAlbum = cleanAlbum,
+                outList = allVisible,
+                albumCounts = albumCounts
+            )
         }
 
+        allVisible.sortByDescending { it.dateMs }
+
         val start = safePage * safePageSize
-        val slice = if (start < visiblePhotos.size) {
-            visiblePhotos.subList(start, minOf(visiblePhotos.size, start + safePageSize))
+        val slice = if (start < allVisible.size) {
+            allVisible.subList(start, minOf(allVisible.size, start + safePageSize))
         } else {
             emptyList()
         }
 
         val itemsArr = JSONArray()
-        for (p in slice) {
-            val thumb = loadThumbnailBase64(context, p.id) ?: continue
+        for (m in slice) {
+            val thumb = loadMediaThumbnailBase64(context, m.rawId, m.isVideo) ?: continue
             itemsArr.put(
                 JSONObject().apply {
-                    put("id", p.id.toString())
-                    put("name", p.name)
-                    put("album", p.album)
-                    put("dateTaken", p.dateMs)
-                    put("width", p.width)
-                    put("height", p.height)
+                    put("id", m.wireId)
+                    put("name", m.name)
+                    put("album", m.album)
+                    put("dateTaken", m.dateMs)
+                    put("width", m.width)
+                    put("height", m.height)
+                    put("mediaType", if (m.isVideo) "video" else "image")
+                    if (m.isVideo) {
+                        put("durationSec", m.durationSec)
+                        put("sizeBytes", m.sizeBytes)
+                    }
                     put("thumbBase64", thumb)
                 }
             )
@@ -267,11 +235,140 @@ object GalleryHelper {
             put("items", itemsArr)
             put("albums", albumsArr)
             put("page", safePage)
-            put("totalCount", visiblePhotos.size)
-            put("hasMore", start + slice.size < visiblePhotos.size)
+            put("totalCount", allVisible.size)
+            put("hasMore", start + slice.size < allVisible.size)
             put("quarantineCount", readQuarantineIndex(context).length())
             put("canManageFiles", hasStorageManagePermission(context))
         }
+    }
+
+    private fun queryMediaCollection(
+        context: Context,
+        collectionUri: Uri,
+        isVideo: Boolean,
+        cleanAlbum: String,
+        outList: MutableList<RawMedia>,
+        albumCounts: MutableMap<String, Int>
+    ) {
+        val projection = ArrayList<String>().apply {
+            add(MediaStore.MediaColumns._ID)
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            add(MediaStore.MediaColumns.DATE_TAKEN)
+            add(MediaStore.MediaColumns.DATE_ADDED)
+            add(MediaStore.MediaColumns.WIDTH)
+            add(MediaStore.MediaColumns.HEIGHT)
+            add(MediaStore.MediaColumns.SIZE)
+            if (isVideo) {
+                add(MediaStore.Video.VideoColumns.DURATION)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.MediaColumns.RELATIVE_PATH)
+                add(MediaStore.MediaColumns.IS_PENDING)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.MediaColumns.IS_TRASHED)
+            }
+            @Suppress("DEPRECATION")
+            add(MediaStore.MediaColumns.DATA)
+        }.toTypedArray()
+
+        try {
+            context.contentResolver.query(
+                collectionUri,
+                projection,
+                null,
+                null,
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+            )?.use { c ->
+                val idxId = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val idxName = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val idxBucket = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val idxDateTaken = c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+                val idxDateAdded = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                val idxWidth = c.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                val idxHeight = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                val idxSize = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val idxDur = if (isVideo) c.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
+                val idxRel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                } else -1
+                val idxPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    c.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                } else -1
+                val idxTrashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                } else -1
+                @Suppress("DEPRECATION")
+                val idxData = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+
+                var countInType = 0
+                while (c.moveToNext() && countInType < 1000) {
+                    if (idxPending >= 0 && c.getInt(idxPending) != 0) continue
+                    if (idxTrashed >= 0 && c.getInt(idxTrashed) != 0) continue
+
+                    val relPath = if (idxRel >= 0) c.getString(idxRel) else null
+                    val dataPath = if (idxData >= 0) c.getString(idxData) else null
+                    val defaultBucket = if (isVideo) "Vidéos" else "Photos"
+                    val bucket = (if (idxBucket >= 0) c.getString(idxBucket) else null)
+                        ?.trim()?.ifEmpty { defaultBucket } ?: defaultBucket
+
+                    if (isHiddenPath(relPath, dataPath, bucket)) continue
+
+                    albumCounts[bucket] = (albumCounts[bucket] ?: 0) + 1
+                    countInType++
+                    if (cleanAlbum.isNotEmpty() && !bucket.equals(cleanAlbum, ignoreCase = true)) {
+                        continue
+                    }
+
+                    val id = c.getLong(idxId)
+                    val fallbackExt = if (isVideo) "mp4" else "jpg"
+                    val name = (if (idxName >= 0) c.getString(idxName) else null)
+                        ?: "Media_$id.$fallbackExt"
+                    val taken = if (idxDateTaken >= 0) c.getLong(idxDateTaken) else 0L
+                    val added = if (idxDateAdded >= 0) c.getLong(idxDateAdded) * 1000L else 0L
+                    val width = if (idxWidth >= 0) c.getInt(idxWidth) else 0
+                    val height = if (idxHeight >= 0) c.getInt(idxHeight) else 0
+                    val sizeBytes = if (idxSize >= 0) c.getLong(idxSize) else 0L
+                    val durMs = if (idxDur >= 0) c.getLong(idxDur) else 0L
+
+                    outList.add(
+                        RawMedia(
+                            rawId = id,
+                            isVideo = isVideo,
+                            name = name,
+                            album = bucket,
+                            dateMs = if (taken > 0L) taken else added,
+                            width = width,
+                            height = height,
+                            durationSec = ((durMs + 500L) / 1000L).toInt().coerceAtLeast(0),
+                            sizeBytes = sizeBytes
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun parseWireMediaId(mediaIdStr: String): Pair<Boolean, Long>? {
+        val clean = mediaIdStr.trim()
+        return if (clean.startsWith("v_")) {
+            val id = clean.removePrefix("v_").toLongOrNull() ?: return null
+            Pair(true, id)
+        } else {
+            val id = clean.toLongOrNull() ?: return null
+            Pair(false, id)
+        }
+    }
+
+    private fun uriForMedia(isVideo: Boolean, mediaId: Long): Uri {
+        val base = if (isVideo) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        return ContentUris.withAppendedId(base, mediaId)
     }
 
     /* ==================== REMOTE DELETE & LOCKED QUARANTINE VAULT ==================== */
@@ -302,59 +399,82 @@ object GalleryHelper {
         }
     }
 
-    private fun lookupMediaFileInfo(context: Context, mediaId: Long): Triple<String?, String, String> {
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
+    private data class LookedUpMediaInfo(
+        val path: String?,
+        val name: String,
+        val album: String,
+        val mimeType: String,
+        val durationSec: Int
+    )
+
+    private fun lookupMediaFileInfo(context: Context, isVideo: Boolean, mediaId: Long): LookedUpMediaInfo {
+        val uri = uriForMedia(isVideo, mediaId)
+        val defaultMime = if (isVideo) "video/mp4" else "image/jpeg"
+        val defaultName = if (isVideo) "Video_$mediaId.mp4" else "Photo_$mediaId.jpg"
         val cols = ArrayList<String>().apply {
-            add(MediaStore.Images.Media.DISPLAY_NAME)
-            add(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            add(MediaStore.MediaColumns.MIME_TYPE)
             @Suppress("DEPRECATION")
-            add(MediaStore.Images.Media.DATA)
+            add(MediaStore.MediaColumns.DATA)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                add(MediaStore.Images.Media.RELATIVE_PATH)
+                add(MediaStore.MediaColumns.RELATIVE_PATH)
+            }
+            if (isVideo) {
+                add(MediaStore.Video.VideoColumns.DURATION)
             }
         }.toTypedArray()
 
         return try {
             context.contentResolver.query(uri, cols, null, null, null)?.use { c ->
-                if (!c.moveToFirst()) return Triple(null, "Photo_$mediaId.jpg", "Photos")
-                val name = c.getString(0)?.takeIf { it.isNotBlank() } ?: "Photo_$mediaId.jpg"
-                val album = c.getString(1)?.takeIf { it.isNotBlank() } ?: "Photos"
-                var path = c.getString(2)?.takeIf { it.isNotBlank() }
-                if (path == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && c.columnCount > 3) {
-                    val rel = c.getString(3)?.trim().orEmpty()
-                    if (rel.isNotEmpty()) {
-                        @Suppress("DEPRECATION")
-                        val root = Environment.getExternalStorageDirectory()
-                        val candidate = File(File(root, rel), name)
-                        path = candidate.absolutePath
-                    }
+                if (!c.moveToFirst()) {
+                    return LookedUpMediaInfo(null, defaultName, "Galerie", defaultMime, 0)
                 }
-                Triple(path, name, album)
-            } ?: Triple(null, "Photo_$mediaId.jpg", "Photos")
+                val name = c.getString(0)?.takeIf { it.isNotBlank() } ?: defaultName
+                val album = c.getString(1)?.takeIf { it.isNotBlank() } ?: "Galerie"
+                val mime = c.getString(2)?.takeIf { it.isNotBlank() } ?: defaultMime
+                var path = c.getString(3)?.takeIf { it.isNotBlank() }
+                var nextIdx = 4
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (path == null && c.columnCount > nextIdx) {
+                        val rel = c.getString(nextIdx)?.trim().orEmpty()
+                        if (rel.isNotEmpty()) {
+                            @Suppress("DEPRECATION")
+                            val root = Environment.getExternalStorageDirectory()
+                            path = File(File(root, rel), name).absolutePath
+                        }
+                    }
+                    nextIdx++
+                }
+                val durSec = if (isVideo && c.columnCount > nextIdx) {
+                    ((c.getLong(nextIdx) + 500L) / 1000L).toInt().coerceAtLeast(0)
+                } else 0
+                LookedUpMediaInfo(path, name, album, mime, durSec)
+            } ?: LookedUpMediaInfo(null, defaultName, "Galerie", defaultMime, 0)
         } catch (_: Throwable) {
-            Triple(null, "Photo_$mediaId.jpg", "Photos")
+            LookedUpMediaInfo(null, defaultName, "Galerie", defaultMime, 0)
         }
     }
 
     fun deletePublicPhoto(context: Context, mediaIdStr: String): Pair<Boolean, String?> {
-        val mediaId = mediaIdStr.toLongOrNull() ?: return Pair(false, "Identifiant photo invalide.")
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
-        val (dataPath, _, _) = lookupMediaFileInfo(context, mediaId)
+        val (isVideo, mediaId) = parseWireMediaId(mediaIdStr)
+            ?: return Pair(false, "Identifiant média invalide.")
+        val uri = uriForMedia(isVideo, mediaId)
+        val info = lookupMediaFileInfo(context, isVideo, mediaId)
 
         var fileDeleted = false
         var storeDeleted = false
         var fileExisted = false
 
-        // 1. Direct filesystem removal when Manage Files permission is granted (works silently on Android 11-15!)
-        if (!dataPath.isNullOrBlank()) {
+        if (!info.path.isNullOrBlank()) {
             try {
-                val f = File(dataPath)
+                val f = File(info.path)
                 fileExisted = f.exists()
                 if (fileExisted && f.delete()) {
                     fileDeleted = true
                     try {
                         val parentPath = f.parentFile?.absolutePath
-                        val toScan = if (parentPath != null) arrayOf(dataPath, parentPath) else arrayOf(dataPath)
+                        val toScan = if (parentPath != null) arrayOf(info.path, parentPath) else arrayOf(info.path)
                         MediaScannerConnection.scanFile(context, toScan, null, null)
                     } catch (_: Throwable) {
                     }
@@ -363,20 +483,14 @@ object GalleryHelper {
             }
         }
 
-        // 2. Also remove MediaStore row (works on own files & Android <=10 or with All Files Access)
         try {
             val rows = context.contentResolver.delete(uri, null, null)
             if (rows > 0) storeDeleted = true
         } catch (_: Throwable) {
         }
 
-        // 3. Re-verify if file disappeared
-        val goneFromDisk = if (!dataPath.isNullOrBlank()) {
-            try {
-                !File(dataPath).exists()
-            } catch (_: Throwable) {
-                false
-            }
+        val goneFromDisk = if (!info.path.isNullOrBlank()) {
+            try { !File(info.path).exists() } catch (_: Throwable) { false }
         } else {
             storeDeleted
         }
@@ -388,28 +502,33 @@ object GalleryHelper {
         } else if (!hasStorageManagePermission(context)) {
             Pair(
                 false,
-                "Activez « Gestion photos » une fois dans l’appli SentinelCam sur le téléphone pour autoriser la suppression et la quarantaine."
+                "Activez « Gestion des fichiers médias » dans AdminHub sur l’appareil pour autoriser la suppression et la quarantaine."
             )
         } else {
-            Pair(false, "Suppression impossible pour cette image.")
+            Pair(false, "Suppression impossible pour ce média.")
         }
     }
 
     fun quarantinePhoto(context: Context, mediaIdStr: String): Pair<Boolean, String?> {
         if (!hasGalleryPermission(context)) {
-            return Pair(false, "Autorisation Photos manquante.")
+            return Pair(false, "Autorisation Galerie manquante.")
         }
-        val mediaId = mediaIdStr.toLongOrNull() ?: return Pair(false, "Identifiant photo invalide.")
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
-        val (_, name, album) = lookupMediaFileInfo(context, mediaId)
+        val (isVideo, mediaId) = parseWireMediaId(mediaIdStr)
+            ?: return Pair(false, "Identifiant média invalide.")
+        val uri = uriForMedia(isVideo, mediaId)
+        val info = lookupMediaFileInfo(context, isVideo, mediaId)
+
+        // Pre-capture thumbnail before moving public file
+        val preThumb = loadMediaThumbnailBase64(context, mediaId, isVideo)
 
         val qId = "q_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
-        val targetFile = File(getQuarantineDir(context), "$qId.jpg")
+        val ext = if (isVideo) "mp4" else "jpg"
+        val dir = getQuarantineDir(context)
+        val targetFile = File(dir, "$qId.$ext")
 
-        // 1. Copy full original bytes into app-private locked quarantine directory
         try {
             val input = context.contentResolver.openInputStream(uri)
-                ?: return Pair(false, "Lecture de la photo impossible.")
+                ?: return Pair(false, "Lecture du média impossible.")
             input.use { src ->
                 FileOutputStream(targetFile).use { dst ->
                     src.copyTo(dst)
@@ -420,20 +539,29 @@ object GalleryHelper {
             return Pair(false, "Copie en quarantaine impossible : ${t.message}")
         }
 
-        // 2. Remove public copy from Gallery so child can no longer see or open it anywhere
         val (removed, err) = deletePublicPhoto(context, mediaIdStr)
         if (!removed) {
             targetFile.delete()
-            return Pair(false, err ?: "Impossible de retirer la photo de la galerie.")
+            return Pair(false, err ?: "Impossible de retirer le média de la galerie.")
         }
 
-        // 3. Record metadata in locked vault index
+        if (!preThumb.isNullOrEmpty()) {
+            try {
+                File(dir, "$qId.thumb").writeText(preThumb)
+            } catch (_: Throwable) {
+            }
+        }
+
         val idx = readQuarantineIndex(context)
         val entry = JSONObject().apply {
             put("id", qId)
-            put("name", name)
-            put("album", album)
+            put("name", info.name)
+            put("album", info.album)
             put("file", targetFile.name)
+            put("mediaType", if (isVideo) "video" else "image")
+            put("mimeType", info.mimeType)
+            put("durationSec", info.durationSec)
+            put("sizeBytes", targetFile.length())
             put("quarantinedAt", System.currentTimeMillis())
         }
         val next = JSONArray().apply {
@@ -452,20 +580,31 @@ object GalleryHelper {
 
         for (i in 0 until idx.length()) {
             val obj = idx.optJSONObject(i) ?: continue
+            val qId = obj.optString("id")
             val fileName = obj.optString("file", "")
             val f = File(dir, fileName)
             if (!f.exists()) continue
             kept.put(obj)
-            val thumb = loadFileThumbnailBase64(f) ?: continue
+            val isVideo = obj.optString("mediaType") == "video" || fileName.endsWith(".mp4", true)
+            val cachedThumbFile = File(dir, "$qId.thumb")
+            val thumb = if (cachedThumbFile.exists()) {
+                try { cachedThumbFile.readText().takeIf { it.isNotBlank() } } catch (_: Throwable) { null }
+            } else null
+            val finalThumb = thumb ?: loadFileThumbnailBase64(f, isVideo) ?: continue
             items.put(
                 JSONObject().apply {
-                    put("id", obj.optString("id"))
-                    put("name", obj.optString("name", "Photo.jpg"))
+                    put("id", qId)
+                    put("name", obj.optString("name", if (isVideo) "Video.mp4" else "Photo.jpg"))
                     put("album", obj.optString("album", "Quarantaine"))
                     put("dateTaken", obj.optLong("quarantinedAt", f.lastModified()))
                     put("width", 0)
                     put("height", 0)
-                    put("thumbBase64", thumb)
+                    put("mediaType", if (isVideo) "video" else "image")
+                    if (isVideo) {
+                        put("durationSec", obj.optInt("durationSec", 0))
+                        put("sizeBytes", f.length())
+                    }
+                    put("thumbBase64", finalThumb)
                     put("quarantined", true)
                 }
             )
@@ -479,19 +618,33 @@ object GalleryHelper {
         }
     }
 
-    fun loadQuarantinePhotoBase64(context: Context, qId: String): Pair<String?, String?> {
+    fun loadQuarantineMediaBase64(context: Context, qId: String): Triple<String?, String, String?> {
         val dir = getQuarantineDir(context)
         val idx = readQuarantineIndex(context)
-        var target: File? = null
+        var targetObj: JSONObject? = null
         for (i in 0 until idx.length()) {
             val obj = idx.optJSONObject(i) ?: continue
             if (obj.optString("id") == qId) {
-                target = File(dir, obj.optString("file", ""))
+                targetObj = obj
                 break
             }
         }
-        val f = target ?: return Pair(null, "Média introuvable en quarantaine.")
-        if (!f.exists()) return Pair(null, "Fichier introuvable.")
+        val obj = targetObj ?: return Triple(null, "image/jpeg", "Média introuvable en quarantaine.")
+        val f = File(dir, obj.optString("file", ""))
+        if (!f.exists()) return Triple(null, "image/jpeg", "Fichier introuvable.")
+        val isVideo = obj.optString("mediaType") == "video" || f.name.endsWith(".mp4", true)
+        if (isVideo) {
+            if (f.length() > 24L * 1024L * 1024L) {
+                return Triple(null, "video/mp4", "Vidéo trop volumineuse (> 24 Mo) pour le transfert direct.")
+            }
+            return try {
+                val mime = obj.optString("mimeType", "video/mp4").ifBlank { "video/mp4" }
+                Triple(Base64.encodeToString(f.readBytes(), Base64.NO_WRAP), mime, null)
+            } catch (t: Throwable) {
+                Triple(null, "video/mp4", "Erreur lecture vidéo : ${t.message}")
+            }
+        }
+
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.absolutePath, bounds)
@@ -501,14 +654,19 @@ object GalleryHelper {
             val raw = BitmapFactory.decodeFile(
                 f.absolutePath,
                 BitmapFactory.Options().apply { inSampleSize = sample }
-            ) ?: return Pair(null, "Image illisible.")
+            ) ?: return Triple(null, "image/jpeg", "Image illisible.")
             val out = ByteArrayOutputStream()
             raw.compress(Bitmap.CompressFormat.JPEG, 76, out)
             raw.recycle()
-            Pair(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), null)
+            Triple(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), "image/jpeg", null)
         } catch (t: Throwable) {
-            Pair(null, "Erreur lecture quarantaine : ${t.message}")
+            Triple(null, "image/jpeg", "Erreur lecture quarantaine : ${t.message}")
         }
+    }
+
+    fun loadQuarantinePhotoBase64(context: Context, qId: String): Pair<String?, String?> {
+        val (b64, _, err) = loadQuarantineMediaBase64(context, qId)
+        return Pair(b64, err)
     }
 
     fun restoreQuarantinedPhoto(context: Context, qId: String): Pair<Boolean, String?> {
@@ -531,27 +689,45 @@ object GalleryHelper {
             return Pair(false, "Fichier introuvable.")
         }
 
+        val isVideo = entry.optString("mediaType") == "video" || f.name.endsWith(".mp4", true)
         return try {
-            val name = entry.optString("name", "Restored_${System.currentTimeMillis()}.jpg")
+            val defaultName = if (isVideo) {
+                "Restored_${System.currentTimeMillis()}.mp4"
+            } else {
+                "Restored_${System.currentTimeMillis()}.jpg"
+            }
+            val name = entry.optString("name", defaultName)
+            val mime = entry.optString("mimeType", if (isVideo) "video/mp4" else "image/jpeg")
+            val collection = if (isVideo) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val relDir = if (isVideo) {
+                "${Environment.DIRECTORY_MOVIES}/AdminHub"
+            } else {
+                "${Environment.DIRECTORY_PICTURES}/AdminHub"
+            }
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SentinelCam")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
             }
             val resolver = context.contentResolver
-            val inserted = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            val inserted = resolver.insert(collection, values)
                 ?: return Pair(false, "Restauration impossible.")
             resolver.openOutputStream(inserted)?.use { out ->
                 f.inputStream().use { inp -> inp.copyTo(out) }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 resolver.update(inserted, done, null, null)
             }
             f.delete()
+            File(dir, "$qId.thumb").delete()
             writeQuarantineIndex(context, remaining)
             Pair(true, null)
         } catch (t: Throwable) {
@@ -568,6 +744,7 @@ object GalleryHelper {
             val obj = idx.optJSONObject(i) ?: continue
             if (obj.optString("id") == qId) {
                 File(dir, obj.optString("file", "")).delete()
+                File(dir, "$qId.thumb").delete()
                 removed = true
             } else {
                 remaining.put(obj)
@@ -577,76 +754,105 @@ object GalleryHelper {
         return if (removed) Pair(true, null) else Pair(false, "Média introuvable.")
     }
 
-    private fun loadFileThumbnailBase64(file: File): String? {
-        return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-            var sample = 1
-            while (maxDim / sample > 240) sample *= 2
-            val bmp = BitmapFactory.decodeFile(
-                file.absolutePath,
-                BitmapFactory.Options().apply { inSampleSize = sample }
-            ) ?: return null
-            val scale = 150f / maxOf(bmp.width, bmp.height).coerceAtLeast(1)
-            val scaled = if (scale < 1f) {
-                Bitmap.createScaledBitmap(
-                    bmp,
-                    (bmp.width * scale).toInt().coerceAtLeast(1),
-                    (bmp.height * scale).toInt().coerceAtLeast(1),
-                    true
-                )
+    private fun loadFileThumbnailBase64(file: File, isVideo: Boolean = false): String? {
+        val bmp: Bitmap? = try {
+            if (isVideo) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(file.absolutePath)
+                    mmr.getFrameAtTime(0L)
+                } finally {
+                    try { mmr.release() } catch (_: Throwable) {}
+                }
             } else {
-                bmp
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                var sample = 1
+                while (maxDim / sample > 240) sample *= 2
+                BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )
             }
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 52, out)
-            if (scaled !== bmp) scaled.recycle()
-            bmp.recycle()
-            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         } catch (_: Throwable) {
             null
         }
+        if (bmp == null) return null
+        return compressThumbBitmap(bmp)
     }
 
-    fun loadHighResPhotoBase64(context: Context, mediaIdStr: String): Pair<String?, String?> {
+    fun loadHighResMediaBase64(context: Context, mediaIdStr: String): Triple<String?, String, String?> {
         if (!hasGalleryPermission(context)) {
-            return Pair(null, "Autorisation Galerie manquante.")
+            return Triple(null, "image/jpeg", "Autorisation Galerie manquante.")
         }
-        val mediaId = mediaIdStr.toLongOrNull() ?: return Pair(null, "Identifiant photo invalide.")
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
+        val (isVideo, mediaId) = parseWireMediaId(mediaIdStr)
+            ?: return Triple(null, "image/jpeg", "Identifiant média invalide.")
+        val uri = uriForMedia(isVideo, mediaId)
 
-        // Re-verify it is not hidden / trashed
+        // Verify not hidden / trashed
+        var mimeType = if (isVideo) "video/mp4" else "image/jpeg"
+        var sizeBytes = 0L
         try {
             val cols = ArrayList<String>().apply {
-                add(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add(MediaStore.Images.Media.RELATIVE_PATH)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) add(MediaStore.Images.Media.IS_TRASHED)
+                add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                add(MediaStore.MediaColumns.MIME_TYPE)
+                add(MediaStore.MediaColumns.SIZE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add(MediaStore.MediaColumns.RELATIVE_PATH)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) add(MediaStore.MediaColumns.IS_TRASHED)
                 @Suppress("DEPRECATION")
-                add(MediaStore.Images.Media.DATA)
+                add(MediaStore.MediaColumns.DATA)
             }.toTypedArray()
 
             context.contentResolver.query(uri, cols, null, null, null)?.use { c ->
-                if (!c.moveToFirst()) return Pair(null, "Photo introuvable.")
-                val idxBucket = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                if (!c.moveToFirst()) return Triple(null, mimeType, "Média introuvable.")
+                val idxBucket = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val idxMime = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val idxSize = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
                 val idxRel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                    c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                 } else -1
                 val idxTrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    c.getColumnIndex(MediaStore.Images.Media.IS_TRASHED)
+                    c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
                 } else -1
                 @Suppress("DEPRECATION")
-                val idxData = c.getColumnIndex(MediaStore.Images.Media.DATA)
+                val idxData = c.getColumnIndex(MediaStore.MediaColumns.DATA)
 
-                if (idxTrash >= 0 && c.getInt(idxTrash) != 0) return Pair(null, "Photo masquée ou supprimée.")
+                if (idxTrash >= 0 && c.getInt(idxTrash) != 0) {
+                    return Triple(null, mimeType, "Média masqué ou supprimé.")
+                }
+                if (idxMime >= 0) {
+                    c.getString(idxMime)?.takeIf { it.isNotBlank() }?.let { mimeType = it }
+                }
+                if (idxSize >= 0) sizeBytes = c.getLong(idxSize)
                 val bucket = if (idxBucket >= 0) c.getString(idxBucket) else null
                 val rel = if (idxRel >= 0) c.getString(idxRel) else null
                 val data = if (idxData >= 0) c.getString(idxData) else null
                 if (isHiddenPath(rel, data, bucket)) {
-                    return Pair(null, "Dossier masqué exclu.")
+                    return Triple(null, mimeType, "Dossier masqué exclu.")
                 }
             }
         } catch (_: Throwable) {
+        }
+
+        if (isVideo) {
+            if (sizeBytes > 24L * 1024L * 1024L) {
+                return Triple(
+                    null,
+                    mimeType,
+                    "Vidéo de ${sizeBytes / (1024 * 1024)} Mo (> 24 Mo max en lecture directe)."
+                )
+            }
+            return try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return Triple(null, mimeType, "Lecture vidéo impossible.")
+                if (bytes.size > 24 * 1024 * 1024) {
+                    return Triple(null, mimeType, "Vidéo trop volumineuse (> 24 Mo).")
+                }
+                Triple(Base64.encodeToString(bytes, Base64.NO_WRAP), mimeType, null)
+            } catch (t: Throwable) {
+                Triple(null, mimeType, "Erreur chargement vidéo : ${t.message}")
+            }
         }
 
         return try {
@@ -661,7 +867,7 @@ object GalleryHelper {
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             val raw = context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, opts)
-            } ?: return Pair(null, "Lecture de l’image impossible.")
+            } ?: return Triple(null, "image/jpeg", "Lecture de l’image impossible.")
 
             val targetMax = 1080
             val scale = targetMax.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1)
@@ -679,17 +885,39 @@ object GalleryHelper {
             bmp.compress(Bitmap.CompressFormat.JPEG, 74, out)
             if (bmp !== raw) bmp.recycle()
             raw.recycle()
-            Pair(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), null)
+            Triple(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), "image/jpeg", null)
         } catch (t: Throwable) {
-            Pair(null, "Erreur chargement photo : ${t.message}")
+            Triple(null, "image/jpeg", "Erreur chargement photo : ${t.message}")
         }
     }
 
-    private fun loadThumbnailBase64(context: Context, mediaId: Long): String? {
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
+    fun loadHighResPhotoBase64(context: Context, mediaIdStr: String): Pair<String?, String?> {
+        val (b64, _, err) = loadHighResMediaBase64(context, mediaIdStr)
+        return Pair(b64, err)
+    }
+
+    private fun loadMediaThumbnailBase64(context: Context, mediaId: Long, isVideo: Boolean): String? {
+        val uri = uriForMedia(isVideo, mediaId)
         val bmp: Bitmap? = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                context.contentResolver.loadThumbnail(uri, Size(160, 160), null)
+                context.contentResolver.loadThumbnail(uri, Size(168, 168), null)
+            } else if (isVideo) {
+                @Suppress("DEPRECATION")
+                MediaStore.Video.Thumbnails.getThumbnail(
+                    context.contentResolver,
+                    mediaId,
+                    MediaStore.Video.Thumbnails.MINI_KIND,
+                    null
+                ) ?: run {
+                    val info = lookupMediaFileInfo(context, true, mediaId)
+                    if (!info.path.isNullOrBlank()) {
+                        @Suppress("DEPRECATION")
+                        ThumbnailUtils.createVideoThumbnail(
+                            info.path,
+                            MediaStore.Images.Thumbnails.MINI_KIND
+                        )
+                    } else null
+                }
             } else {
                 @Suppress("DEPRECATION")
                 MediaStore.Images.Thumbnails.getThumbnail(
@@ -700,18 +928,24 @@ object GalleryHelper {
                 )
             }
         } catch (_: Throwable) {
-            try {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, opts)
+            if (!isVideo) {
+                try {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }
+                } catch (_: Throwable) {
+                    null
                 }
-            } catch (_: Throwable) {
-                null
-            }
+            } else null
         }
         if (bmp == null) return null
+        return compressThumbBitmap(bmp)
+    }
+
+    private fun compressThumbBitmap(bmp: Bitmap): String? {
         return try {
-            val maxDim = 150
+            val maxDim = 156
             val scale = maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1)
             val scaled = if (scale < 1f) {
                 Bitmap.createScaledBitmap(
@@ -724,12 +958,12 @@ object GalleryHelper {
                 bmp
             }
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 52, out)
+            scaled.compress(Bitmap.CompressFormat.JPEG, 54, out)
             if (scaled !== bmp) scaled.recycle()
             bmp.recycle()
             Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         } catch (_: Throwable) {
-            bmp.recycle()
+            try { bmp.recycle() } catch (_: Throwable) {}
             null
         }
     }

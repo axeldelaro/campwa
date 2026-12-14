@@ -36,7 +36,9 @@ import com.sentinelcam.app.control.SystemControlHelper
 import com.sentinelcam.app.crypto.CryptoProtocol
 import com.sentinelcam.app.crypto.KeystoreVault
 import com.sentinelcam.app.data.CallLogHelper
+import com.sentinelcam.app.data.FamilyChatStore
 import com.sentinelcam.app.data.GalleryHelper
+import com.sentinelcam.app.location.LocationHistoryStore
 import com.sentinelcam.app.receiver.SentinelDeviceAdminReceiver
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.service.CameraForegroundService
@@ -97,7 +99,8 @@ import org.json.JSONObject
         Permission(
             alias = "galleryModern",
             strings = [
-                "android.permission.READ_MEDIA_IMAGES"
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VIDEO"
             ]
         ),
         Permission(
@@ -803,6 +806,71 @@ class SentinelNativePlugin : Plugin() {
         }
         CameraForegroundService.performEmergencyLocalExit(context)
         call.resolve(buildPortalStateObject())
+    }
+
+    @PluginMethod
+    fun getFamilyChatMessages(call: PluginCall) {
+        try {
+            val arr = FamilyChatStore.listMessages(context)
+            val res = JSONObject().apply {
+                put("messages", arr)
+            }
+            call.resolve(JSObject(res.toString()))
+        } catch (t: Throwable) {
+            call.reject(t.message ?: "Lecture messagerie impossible.")
+        }
+    }
+
+    @PluginMethod
+    fun sendChildChatOrSos(call: PluginCall) {
+        val text = call.getString("text")?.trim().orEmpty()
+        val isSos = call.getBoolean("isSos", false) ?: false
+        if (!isSos && text.isEmpty()) {
+            call.reject("Message vide.")
+            return
+        }
+        Thread {
+            try {
+                val batPct = try {
+                    val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                    bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 100
+                } catch (_: Throwable) {
+                    100
+                }
+                val latestLoc = try {
+                    LocationHistoryStore(context).use { it.getLatestPoint() }
+                } catch (_: Throwable) {
+                    null
+                }
+                val saved = FamilyChatStore.appendMessage(
+                    context = context,
+                    sender = "child",
+                    text = text,
+                    isSos = isSos,
+                    latitude = latestLoc?.latitude,
+                    longitude = latestLoc?.longitude,
+                    batteryLevel = batPct
+                )
+                if (isSos) {
+                    val locPart = if (latestLoc != null) {
+                        " · GPS ${String.format(java.util.Locale.US, "%.5f, %.5f", latestLoc.latitude, latestLoc.longitude)}"
+                    } else ""
+                    prefs.appendSecurityEvent(
+                        kind = "request",
+                        title = "URGENCE SOS envoyée depuis l’appareil",
+                        detail = "${saved.optString("text")} · Batterie ${batPct}%$locPart"
+                    )
+                }
+                CameraForegroundService.broadcastFamilyChatExternal(context)
+                val res = JSONObject().apply {
+                    put("messages", FamilyChatStore.listMessages(context))
+                    put("sent", saved)
+                }
+                call.resolve(JSObject(res.toString()))
+            } catch (t: Throwable) {
+                call.reject(t.message ?: "Envoi impossible.")
+            }
+        }.start()
     }
 
     @PluginMethod

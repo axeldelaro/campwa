@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -13,8 +13,12 @@ import {
 } from 'lucide-react';
 import type { DataScreenTimeMsg, KidsloxScheduleItem } from '../types/sentinel';
 
+export type TimeInnerSection = 'limit' | 'schedules' | 'rhythm';
+
 interface KidsloxTimeTabProps {
   screenTime: DataScreenTimeMsg | null;
+  activeSection?: TimeInnerSection;
+  onChangeSection?: (section: TimeInnerSection) => void;
   onUpdateAdvanced: (opts: {
     globalDailyLimitMinutes?: number;
     globalDailyBonusDelta?: number;
@@ -80,14 +84,26 @@ const SCHEDULE_PRESETS: Array<{
 
 export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
   screenTime,
+  activeSection = 'limit',
+  onChangeSection,
   onUpdateAdvanced,
 }) => {
+  const [section, setSection] = useState<TimeInnerSection>(activeSection);
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const [newStart, setNewStart] = useState('21:30');
   const [newEnd, setNewEnd] = useState('07:00');
   const [newDaysMask, setNewDaysMask] = useState(127);
   const [selectedHour, setSelectedHour] = useState<number | null>(null);
+
+  useEffect(() => {
+    setSection(activeSection);
+  }, [activeSection]);
+
+  const switchSection = (next: TimeInnerSection) => {
+    setSection(next);
+    onChangeSection?.(next);
+  };
 
   const schedules = screenTime?.schedules ?? [];
   const activeScheduleName = screenTime?.activeScheduleName ?? null;
@@ -160,8 +176,36 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
+      {/* Focused Sub-Menu: Limite & 7j | Plannings | Rythme 24h */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {[
+          { id: 'limit' as const, label: 'Limite & 7j', Icon: Clock },
+          {
+            id: 'schedules' as const,
+            label: `Plannings${schedules.length > 0 ? ` (${schedules.length})` : ''}`,
+            Icon: CalendarClock,
+          },
+          { id: 'rhythm' as const, label: 'Rythme 24h', Icon: Activity },
+        ].map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => switchSection(id)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              section === id
+                ? 'border-blue-600 bg-blue-600 text-white sc-solid-white shadow-xs'
+                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-white/[0.08] dark:bg-[#131720] dark:text-gray-300'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5 shrink-0" />
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+
       {/* ==================== CARD 1: DAILY LIMIT & REWARDS ==================== */}
+      {section === 'limit' && (
       <div className="sc-card space-y-4 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -295,9 +339,10 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* ==================== CARD 2: PICKUPS & HOURLY RHYTHM (0H-23H) ==================== */}
-      {(unlockMetrics || hourlyTimeline.length > 0) && (
+      {section === 'rhythm' && (unlockMetrics || hourlyTimeline.length > 0 ? (
         <div className="sc-card space-y-3.5 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -428,9 +473,14 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
             </div>
           )}
         </div>
-      )}
+      ) : (
+        <div className="sc-card p-6 text-center text-xs text-gray-500 dark:text-gray-400">
+          Les statistiques horaires et déverrouillages s’afficheront dès réception des données de l’appareil.
+        </div>
+      ))}
 
       {/* ==================== CARD 3: SCHEDULES (PLANNINGS HORAIRES) ==================== */}
+      {section === 'schedules' && (
       <div className="sc-card space-y-3.5 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -613,6 +663,7 @@ export const KidsloxTimeTab: React.FC<KidsloxTimeTabProps> = ({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

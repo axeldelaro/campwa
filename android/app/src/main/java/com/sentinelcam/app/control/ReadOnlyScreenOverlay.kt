@@ -10,35 +10,46 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 
 /**
- * #31: Mode « Écran Congelé / Lecture Seule » (100% Hors-MDM!):
+ * #31 & #1: Mode « Écran Congelé / Tactile Coupé Télécommande » (100% Hors-MDM):
  * - Transparent full-screen touch shield (`TYPE_ACCESSIBILITY_OVERLAY` or `TYPE_APPLICATION_OVERLAY`)
- *   that absorbs 100% of finger touches so the child can watch a video/lesson without leaving it or tapping anything.
- * - Displays a clean, minimal amber Kidslox-inspired status pill at top with live countdown timer.
+ *   that absorbs 100% of physical finger touches on the phone.
+ * - Supports sub-millisecond `FLAG_NOT_TOUCHABLE` passthrough windows during remote `dispatchGesture`
+ *   injection so the administrator controls the entire phone while physical touches remain blocked.
  */
 object ReadOnlyScreenOverlay {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var attachedWm: WindowManager? = null
     private var overlayRoot: FrameLayout? = null
+    private var overlayLp: WindowManager.LayoutParams? = null
     private var pillTv: TextView? = null
     private var activeUntilMs: Long = 0L
+
+    @Volatile
+    var remoteControlTouchMuted: Boolean = false
+        private set
 
     @Volatile
     var isShowing: Boolean = false
         private set
 
+    private val restoreTouchShieldRunnable = Runnable {
+        setPassthroughInternal(false)
+    }
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             if (!isShowing) return
             val now = System.currentTimeMillis()
-            if (activeUntilMs in 1L..now) {
-                hide()
+            val timedActive = activeUntilMs > now
+            if (!timedActive && !remoteControlTouchMuted) {
+                activeUntilMs = 0L
+                hideInternal()
                 return
             }
             updatePillText(now)
@@ -47,11 +58,64 @@ object ReadOnlyScreenOverlay {
     }
 
     fun syncWithUntilMs(context: Context, untilMs: Long) {
+        activeUntilMs = untilMs
         val now = System.currentTimeMillis()
-        if (untilMs > now) {
+        if (untilMs > now || remoteControlTouchMuted) {
             show(context, untilMs)
         } else {
-            hide()
+            hideInternal()
+        }
+    }
+
+    fun setRemoteControlTouchMuted(context: Context, muted: Boolean) {
+        remoteControlTouchMuted = muted
+        val now = System.currentTimeMillis()
+        if (muted || activeUntilMs > now) {
+            show(context, activeUntilMs)
+        } else {
+            hideInternal()
+        }
+    }
+
+    fun beginGesturePassthrough(maxWindowMs: Long = 380L) {
+        if (!isShowing) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            setPassthroughInternal(true)
+            mainHandler.removeCallbacks(restoreTouchShieldRunnable)
+            mainHandler.postDelayed(restoreTouchShieldRunnable, maxWindowMs)
+        } else {
+            mainHandler.post {
+                setPassthroughInternal(true)
+                mainHandler.removeCallbacks(restoreTouchShieldRunnable)
+                mainHandler.postDelayed(restoreTouchShieldRunnable, maxWindowMs)
+            }
+        }
+    }
+
+    fun endGesturePassthrough() {
+        mainHandler.removeCallbacks(restoreTouchShieldRunnable)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            setPassthroughInternal(false)
+        } else {
+            mainHandler.post { setPassthroughInternal(false) }
+        }
+    }
+
+    private fun setPassthroughInternal(passthrough: Boolean) {
+        val root = overlayRoot ?: return
+        val wm = attachedWm ?: return
+        val lp = overlayLp ?: return
+        val newFlags = if (passthrough) {
+            lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        if (newFlags != lp.flags) {
+            lp.flags = newFlags
+            try {
+                wm.updateViewLayout(root, lp)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -76,24 +140,24 @@ object ReadOnlyScreenOverlay {
             val dp = uiCtx.resources.displayMetrics.density
 
             val root = FrameLayout(uiCtx).apply {
-                setBackgroundColor(Color.argb(12, 245, 158, 11)) // ultra-subtle warm tint so child knows touch is paused
+                setBackgroundColor(Color.argb(8, 37, 99, 235))
                 isClickable = true
                 isFocusable = false
-                setOnTouchListener { _, _ -> true } // Swallow 100% of touches!
+                setOnTouchListener { _, _ -> true }
             }
 
             val pill = TextView(uiCtx).apply {
                 setTextColor(Color.WHITE)
-                textSize = 12f
+                textSize = 11.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 gravity = Gravity.CENTER
-                val px = (14 * dp).toInt()
-                val py = (7 * dp).toInt()
+                val px = (13 * dp).toInt()
+                val py = (6 * dp).toInt()
                 setPadding(px, py, px, py)
                 background = GradientDrawable().apply {
                     cornerRadius = 999f
-                    setColor(Color.argb(230, 217, 119, 6))
-                    setStroke((1 * dp).toInt().coerceAtLeast(1), Color.argb(140, 255, 255, 255))
+                    setColor(Color.argb(225, 15, 23, 42))
+                    setStroke((1 * dp).toInt().coerceAtLeast(1), Color.argb(120, 255, 255, 255))
                 }
                 elevation = 6 * dp
             }
@@ -102,7 +166,7 @@ object ReadOnlyScreenOverlay {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
-                topMargin = (38 * dp).toInt()
+                topMargin = (36 * dp).toInt()
             }
             root.addView(pill, lpPill)
 
@@ -129,6 +193,7 @@ object ReadOnlyScreenOverlay {
                 wm.addView(root, lp)
                 attachedWm = wm
                 overlayRoot = root
+                overlayLp = lp
                 pillTv = pill
                 isShowing = true
                 updatePillText(System.currentTimeMillis())
@@ -142,11 +207,18 @@ object ReadOnlyScreenOverlay {
 
     fun hide() {
         activeUntilMs = 0L
+        remoteControlTouchMuted = false
+        hideInternal()
+    }
+
+    private fun hideInternal() {
         mainHandler.post {
             mainHandler.removeCallbacks(tickRunnable)
+            mainHandler.removeCallbacks(restoreTouchShieldRunnable)
             val root = overlayRoot
             val wm = attachedWm
             overlayRoot = null
+            overlayLp = null
             pillTv = null
             attachedWm = null
             isShowing = false
@@ -162,6 +234,10 @@ object ReadOnlyScreenOverlay {
 
     private fun updatePillText(nowMs: Long) {
         val tv = pillTv ?: return
+        if (remoteControlTouchMuted) {
+            tv.text = "Assistance administrateur — tactile coupé"
+            return
+        }
         val remSec = ((activeUntilMs - nowMs) / 1000L).coerceAtLeast(0L)
         val suffix = if (activeUntilMs > nowMs && remSec < 86_400L) {
             val m = remSec / 60L
@@ -170,6 +246,6 @@ object ReadOnlyScreenOverlay {
         } else {
             ""
         }
-        tv.text = "Écran en lecture seule (tactile gelé)$suffix"
+        tv.text = "Écran gelé (tactile bloqué)$suffix"
     }
 }

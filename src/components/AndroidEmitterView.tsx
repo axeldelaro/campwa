@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BatteryCharging,
   BookUser,
   Camera,
@@ -10,9 +11,11 @@ import {
   LayoutDashboard,
   Lock,
   MapPin,
+  MessageCircleHeart,
   MessageSquare,
   Phone,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -27,6 +30,7 @@ import { AdminHubLogoMark } from './HeaderBar';
 import type {
   AppUsageEntry,
   DataScreenTimeMsg,
+  FamilyChatMessageItem,
   NativePortalState,
 } from '../types/sentinel';
 
@@ -84,12 +88,18 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   const [pairMessage, setPairMessage] = useState<string | null>(null);
   const [confirmUnpairAsk, setConfirmUnpairAsk] = useState(false);
 
-  // Managed Device Clean 2-Tab State
-  const [activeTab, setActiveTab] = useState<'status' | 'device'>('status');
+  // Managed Device Clean 3-Tab State
+  const [activeTab, setActiveTab] = useState<'status' | 'chat' | 'device'>('status');
   const [localScreenTime, setLocalScreenTime] = useState<DataScreenTimeMsg | null>(null);
   const [localLoading, setLocalLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const lastLocalFetchMsRef = useRef<number>(0);
+
+  // Encrypted Direct Chat & SOS Urgence (#28)
+  const [chatMessages, setChatMessages] = useState<FamilyChatMessageItem[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatSending, setChatSending] = useState(false);
+  const [sosConfirming, setSosConfirming] = useState(false);
 
   // Logo 7-tap modal: Tab 1 = Timed Free Access (code 314), Tab 2 = Offline Admin Exit (Admin PIN)
   const [cheatModalOpen, setCheatModalOpen] = useState(false);
@@ -188,12 +198,53 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     lastLocalFetchMsRef.current = now;
     setLocalLoading(true);
     try {
-      const data = await SentinelNative.getLocalDashboardData();
+      const [data, chatRes] = await Promise.all([
+        SentinelNative.getLocalDashboardData(),
+        SentinelNative.getFamilyChatMessages().catch(() => ({ messages: [] })),
+      ]);
       setLocalScreenTime(sanitizeScreenTime(data));
+      setChatMessages(toArray<FamilyChatMessageItem>(chatRes?.messages));
     } catch {
       // Ignore transient read errors
     } finally {
       setLocalLoading(false);
+    }
+  };
+
+  const handleSendChildChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = chatInput.trim();
+    if (!clean || chatSending) return;
+    setChatSending(true);
+    setChatInput('');
+    try {
+      const res = await SentinelNative.sendChildChatOrSos({ text: clean, isSos: false });
+      setChatMessages(toArray<FamilyChatMessageItem>(res?.messages));
+    } catch {
+      setFeedback({ ok: false, text: 'Envoi du message impossible pour le moment.' });
+    } finally {
+      setChatSending(false);
+    }
+  };
+
+  const handleTriggerSosUrgence = async () => {
+    if (chatSending) return;
+    setChatSending(true);
+    setSosConfirming(false);
+    try {
+      const res = await SentinelNative.sendChildChatOrSos({
+        text: 'SOS URGENCE — Besoin d’aide immédiate.',
+        isSos: true,
+      });
+      setChatMessages(toArray<FamilyChatMessageItem>(res?.messages));
+      setFeedback({
+        ok: true,
+        text: 'Alerte SOS prioritaire + position GPS envoyées à l’administrateur.',
+      });
+    } catch {
+      setFeedback({ ok: false, text: 'Échec de l’envoi de l’alerte SOS.' });
+    } finally {
+      setChatSending(false);
     }
   };
 
@@ -1136,8 +1187,8 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         </div>
       )}
 
-      {/* Clean 2-Tab Navigation */}
-      <div className="sc-segment grid-cols-2">
+      {/* Clean 3-Tab Navigation: Statut | Messages & SOS | Appareil */}
+      <div className="sc-segment grid-cols-3">
         <button
           type="button"
           onClick={() => setActiveTab('status')}
@@ -1149,6 +1200,18 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         >
           <LayoutDashboard className="h-3.5 w-3.5" />
           <span>Statut</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('chat')}
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
+            activeTab === 'chat'
+              ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
+              : 'text-gray-600 dark:text-gray-300'
+          }`}
+        >
+          <MessageCircleHeart className="h-3.5 w-3.5 text-rose-500" />
+          <span>SOS & Chat</span>
         </button>
         <button
           type="button"
@@ -1324,7 +1387,146 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         </div>
       )}
 
-      {/* TAB 2: APPAREIL (PERMISSIONS, BATTERY & ADMIN UNPAIR REQUEST) */}
+      {/* TAB 2: MESSAGES CHIFFRÉS & BOUTON SOS URGENCE (#28) */}
+      {activeTab === 'chat' && (
+        <div className="space-y-3.5">
+          {/* SOS Urgence Card */}
+          <div className="sc-card space-y-3 border-rose-200/80 p-4 dark:border-rose-500/25">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
+                  <AlertTriangle className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
+                    Bouton SOS Urgence
+                  </h2>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                    Envoie une alerte prioritaire + position GPS + batterie à l’administrateur
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {!sosConfirming ? (
+              <button
+                type="button"
+                disabled={chatSending}
+                onClick={() => setSosConfirming(true)}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 text-xs font-bold uppercase tracking-wider text-white sc-solid-white shadow-sm transition hover:bg-rose-700 active:scale-[0.99] disabled:opacity-40"
+              >
+                <AlertTriangle className="h-4 w-4" />
+                <span>Envoyer un SOS d’urgence</span>
+              </button>
+            ) : (
+              <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/80 p-3 dark:border-rose-500/30 dark:bg-rose-500/10">
+                <p className="text-xs font-medium text-rose-900 dark:text-rose-200">
+                  Confirmer l’envoi immédiat de l’alerte SOS avec votre position GPS ?
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={chatSending}
+                    onClick={() => void handleTriggerSosUrgence()}
+                    className="rounded-xl bg-rose-600 py-2 text-xs font-bold text-white sc-solid-white"
+                  >
+                    Confirmer SOS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSosConfirming(false)}
+                    className="rounded-xl border border-gray-200 bg-white py-2 text-xs font-medium text-gray-700 dark:border-white/10 dark:bg-slate-800 dark:text-gray-200"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Direct Encrypted Chat with Administrator (Works without SIM) */}
+          <div className="sc-card overflow-hidden">
+            <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-white/[0.06]">
+              <span className="text-xs font-semibold text-gray-900 dark:text-white">
+                Canal chiffré avec l’administrateur
+              </span>
+              <button
+                type="button"
+                disabled={localLoading}
+                onClick={() => void refreshLocalDashboard(true)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 dark:border-white/10 dark:bg-white/[0.04]"
+                aria-label="Actualiser"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${localLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            <div className="max-h-72 space-y-2.5 overflow-y-auto p-3.5">
+              {chatMessages.length === 0 ? (
+                <p className="py-8 text-center text-xs text-gray-400">
+                  Aucun message échangé pour le moment. Fonctionne en Wi-Fi ou données sans carte SIM.
+                </p>
+              ) : (
+                chatMessages.map((m) => {
+                  const isChild = m.sender === 'child';
+                  return (
+                    <div
+                      key={m.id}
+                      className={`flex flex-col ${isChild ? 'items-end' : 'items-start'}`}
+                    >
+                      <div
+                        className={`max-w-[84%] rounded-2xl px-3.5 py-2 text-xs ${
+                          m.isSos
+                            ? 'border border-rose-300 bg-rose-600 font-semibold text-white sc-solid-white'
+                            : isChild
+                              ? 'bg-blue-600 text-white sc-solid-white'
+                              : 'border border-gray-200 bg-gray-50 text-gray-900 dark:border-white/10 dark:bg-white/[0.05] dark:text-white'
+                        }`}
+                      >
+                        <div>{m.text}</div>
+                        <div
+                          className={`sc-tabular mt-1 text-[10px] ${
+                            isChild || m.isSos ? 'text-white/75' : 'text-gray-400'
+                          }`}
+                        >
+                          {isChild ? 'Appareil' : 'Administrateur'} ·{' '}
+                          {new Date(m.timestamp).toLocaleTimeString('fr-FR', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSendChildChat(e)}
+              className="flex items-center gap-2 border-t border-gray-100 p-3 dark:border-white/[0.06]"
+            >
+              <input
+                type="text"
+                maxLength={400}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Écrire à l’administrateur…"
+                className="sc-input min-w-0 flex-1"
+              />
+              <button
+                type="submit"
+                disabled={chatSending || !chatInput.trim()}
+                className="inline-flex shrink-0 items-center justify-center rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-40"
+              >
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: APPAREIL (PERMISSIONS, BATTERY & ADMIN UNPAIR REQUEST) */}
       {activeTab === 'device' && (
         <div className="space-y-4">
           {missingOsSteps.length > 0 || needsDeviceAdmin ? (

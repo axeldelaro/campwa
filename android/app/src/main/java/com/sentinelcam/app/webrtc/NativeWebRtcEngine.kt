@@ -101,7 +101,9 @@ class NativeWebRtcEngine(
     private val onLocalOfferReady: (sessionId: String, sdp: String, fingerprint: String) -> Unit,
     private val onLocalIceCandidate: (sessionId: String, candidate: IceCandidate) -> Unit,
     private val onStreamStateChanged: (isStreaming: Boolean, error: String?) -> Unit,
-    private val onScreenProjectionEnded: () -> Unit = {}
+    private val onScreenProjectionEnded: () -> Unit = {},
+    private val onDataChannelMessage: (JSONObject) -> Unit = {},
+    private val onDataChannelStateChanged: (Boolean) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -121,6 +123,10 @@ class NativeWebRtcEngine(
 
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
+    private val p2pReassembly = HashMap<String, Pair<Int, Array<String?>>>()
+    @Volatile
+    var isP2pDataOpen: Boolean = false
+        private set
     private var videoCapturer: VideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
@@ -188,6 +194,102 @@ class NativeWebRtcEngine(
         rtcExecutor.execute {
             startIntercomOnlyOnWorker(sessionId)
         }
+    }
+
+    fun startDataOnlyStream(sessionId: String) {
+        rtcExecutor.execute {
+            if (isStreamingActive && currentMediaMode != "data") return@execute
+            stopStreamOnWorker()
+            currentMediaMode = "data"
+            launchSession(
+                sessionId = sessionId,
+                capturer = null,
+                width = 0,
+                height = 0,
+                fps = 0,
+                enableAudio = false,
+                allowIntercom = false
+            )
+        }
+    }
+
+    fun sendDataChannelJson(payload: JSONObject): Boolean {
+        val dc = dataChannel ?: return false
+        if (!isP2pDataOpen || dc.state() != DataChannel.State.OPEN) return false
+        return try {
+            val raw = payload.toString()
+            if (raw.length <= 45_000) {
+                val bytes = raw.toByteArray(Charsets.UTF_8)
+                dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+            } else {
+                val chunkLen = 42_000
+                val total = (raw.length + chunkLen - 1) / chunkLen
+                val msgId = "p2p_${System.nanoTime()}"
+                for (idx in 0 until total) {
+                    val start = idx * chunkLen
+                    val end = minOf(start + chunkLen, raw.length)
+                    val frame = JSONObject().apply {
+                        put("_p2pId", msgId)
+                        put("_p2pIdx", idx)
+                        put("_p2pTot", total)
+                        put("d", raw.substring(start, end))
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    if (!dc.send(DataChannel.Buffer(ByteBuffer.wrap(frame), false))) {
+                        return false
+                    }
+                }
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun attachDataChannelObserver(dc: DataChannel) {
+        dc.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {}
+            override fun onStateChange() {
+                val open = dc.state() == DataChannel.State.OPEN
+                isP2pDataOpen = open
+                onDataChannelStateChanged(open)
+            }
+
+            override fun onMessage(buffer: DataChannel.Buffer?) {
+                if (buffer == null) return
+                try {
+                    val data = buffer.data
+                    val bytes = ByteArray(data.remaining())
+                    data.get(bytes)
+                    val text = String(bytes, Charsets.UTF_8)
+                    val obj = JSONObject(text)
+                    if (obj.has("_p2pId")) {
+                        val id = obj.optString("_p2pId", "")
+                        val idx = obj.optInt("_p2pIdx", 0)
+                        val tot = obj.optInt("_p2pTot", 1).coerceIn(1, 800)
+                        val slice = obj.optString("d", "")
+                        if (id.isEmpty()) return
+                        var entry = p2pReassembly[id]
+                        if (entry == null) {
+                            if (p2pReassembly.size > 8) p2pReassembly.clear()
+                            entry = Pair(tot, arrayOfNulls(tot))
+                            p2pReassembly[id] = entry
+                        }
+                        if (idx in 0 until entry.first) {
+                            entry.second[idx] = slice
+                        }
+                        if (entry.second.all { it != null }) {
+                            p2pReassembly.remove(id)
+                            val sb = StringBuilder(tot * 42_000)
+                            for (part in entry.second) sb.append(part)
+                            onDataChannelMessage(JSONObject(sb.toString()))
+                        }
+                    } else {
+                        onDataChannelMessage(obj)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        })
     }
 
     fun setIntercomActive(active: Boolean) {
@@ -511,7 +613,12 @@ class NativeWebRtcEngine(
                     }
                 }
                 override fun onRemoveStream(stream: MediaStream?) {}
-                override fun onDataChannel(dc: DataChannel?) {}
+                override fun onDataChannel(dc: DataChannel?) {
+                    if (dc != null) {
+                        dataChannel = dc
+                        attachDataChannelObserver(dc)
+                    }
+                }
                 override fun onRenegotiationNeeded() {}
             })
 
@@ -563,10 +670,16 @@ class NativeWebRtcEngine(
             }
 
             val dcInit = DataChannel.Init().apply { ordered = true }
-            dataChannel = pc.createDataChannel("sentinel-telemetry", dcInit)
+            val createdDc = pc.createDataChannel("sentinel-p2p", dcInit)
+            dataChannel = createdDc
+            if (createdDc != null) {
+                attachDataChannelObserver(createdDc)
+            }
 
-            isStreamingActive = true
-            onStreamStateChanged(true, null)
+            if (currentMediaMode != "data") {
+                isStreamingActive = true
+                onStreamStateChanged(true, null)
+            }
 
             if (currentMediaMode == "camera") {
                 startCameraFrameWatchdog(sessionId)
@@ -752,6 +865,9 @@ class NativeWebRtcEngine(
         try { videoCapturer?.dispose() } catch (_: Throwable) {}
         videoCapturer = null
 
+        isP2pDataOpen = false
+        p2pReassembly.clear()
+        try { dataChannel?.unregisterObserver() } catch (_: Throwable) {}
         try { dataChannel?.close() } catch (_: Throwable) {}
         dataChannel = null
 

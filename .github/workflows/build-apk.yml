@@ -122,16 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v58.0.${{ github.run_number }}
-          name: "AdminHub v58.0.${{ github.run_number }} — Trajets GPS & Zones, TTS Vocal, Anti-Scroll, Quotas Groupés & Optimisations"
+          tag_name: v59.0.${{ github.run_number }}
+          name: "AdminHub v59.0.${{ github.run_number }} — Télécommande Écran + Tactile Coupé, Canal P2P, Vidéos, Boîte Noire, Chat SOS & Menu Burger"
           body: |
-            ### AdminHub v58.0 (`v58.0.${{ github.run_number }}`)
+            ### AdminHub v59.0 (`v59.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Position, Trajets hors-ligne & Zones GPS (Géorepérage)** : historique des trajets (`Aujourd’hui` / `24 h` / `7 jours`, distance, arrêts, vitesse max), création de zones de sécurité (`Maison`, `École`, `Sport`) en 1 clic sur la carte et vue Satellite corrigée (CSP).
-            - **Nouvelles fonctions de contrôle parental** : annonce vocale sur haut-parleur (TTS en français), limite anti-scroll vidéos courtes (TikTok, Reels, Shorts), quotas journaliers cumulés par groupe d’applis, tri d’applis (`Temps` / `Bloquées` / `A–Z`), alerte recherches sensibles Web, Mode Téléphone Perdu et photos d’intrusion dans le journal.
-            - **Refonte SMS clair/sombre & optimisations profondes** : onglet `SMS` harmonisé en thème clair/sombre (filtre non lus, appel/copie en 1 clic), mise en cache mémoire zéro-allocation dans `SentinelAccessibilityService.kt` (`versionCode 64`), réduction de 93% des rafraîchissements CPU de la console et découpage des bundles (`map` / `qr`).
+            - **Télécommande tactile à distance & coupure du tactile physique (#1)** : contrôle complet de l’écran (clic, appui long, glisser, saisie clavier, touches Retour / Accueil / Récents / Notifs / Verrou) avec aperçu silencieux sans popup (Android 11+) ou flux HD WebRTC, et coupure du tactile physique sur le téléphone pendant la prise en main.
+            - **Canal direct P2P WebRTC (`RTCDataChannel`) & ouverture Zero-Wait < 150 ms (#13, #14)** : transfert P2P ultra-rapide des photos/vidéos/clips et gestes `< 25 ms`, plus hydratation instantanée depuis le cache local et l’instantané MQTT retenu chiffré AES-256-GCM.
+            - **Vidéos Galerie, Boîte noire hors-ligne & Chat chiffré + SOS Urgence (#25, #26, #28)** : lecture/quarantaine des vidéos de la galerie, enregistreur hors-ligne de clips audio (`.m4a`) et caméra (`.mp4`), messagerie directe chiffrée sans carte SIM avec bouton **SOS Urgence** + position GPS.
+            - **Console sublime avec Menu Burger (`☰`), sous-menus aérés & optimisations profondes (#15, #16, #18)** : tiroir Burger latéral, sous-menus ciblés sans aucune page surchargée, notifications système PWA + badge d’icône, veille profonde `SCREEN_OFF` (120 s) et purge du code mort Android (`versionCode 65`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

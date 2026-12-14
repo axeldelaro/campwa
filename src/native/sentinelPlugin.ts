@@ -2,6 +2,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import type {
   AccessProfileInput,
   DataScreenTimeMsg,
+  FamilyChatMessageItem,
   GpsTrackingMode,
   NativePermissionStatus,
   NativePortalState,
@@ -34,6 +35,11 @@ export interface SentinelNativePluginContract {
   activateTimedFreeMode(options: { code: string; durationMinutes: number }): Promise<NativePortalState>;
   emergencyLocalExit(options: { code: string }): Promise<NativePortalState>;
   getLocalDashboardData(): Promise<DataScreenTimeMsg>;
+  getFamilyChatMessages(): Promise<{ messages: FamilyChatMessageItem[] }>;
+  sendChildChatOrSos(options: {
+    text?: string;
+    isSos?: boolean;
+  }): Promise<{ messages: FamilyChatMessageItem[]; sent: FamilyChatMessageItem }>;
   submitChildChangeRequest(options: {
     targetKey: string;
     label: string;

@@ -1,14 +1,20 @@
 package com.sentinelcam.app.control
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Path
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Base64
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -19,6 +25,7 @@ import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.service.CameraForegroundService
 import com.sentinelcam.app.storage.PortalPreferences
 import com.sentinelcam.app.vpn.SentinelDnsVpnService
+import java.io.ByteArrayOutputStream
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
@@ -1310,6 +1317,7 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         fun captureScreenBitmap(
             maxWidth: Int = 540,
+            minIntervalMs: Long = 1_020L,
             onResult: (Bitmap?) -> Unit
         ) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -1322,7 +1330,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                 return
             }
             val now = System.currentTimeMillis()
-            if (now - lastScreenshotAtMs < 1_020L) {
+            if (now - lastScreenshotAtMs < minIntervalMs) {
                 onResult(null)
                 return
             }
@@ -1389,6 +1397,199 @@ class SentinelAccessibilityService : AccessibilityService() {
                 captureInFlight.set(false)
                 onResult(null)
             }
+        }
+
+        fun captureRemotePreviewJpeg(
+            maxWidth: Int = 620,
+            quality: Int = 65,
+            onResult: (base64: String?, width: Int, height: Int, error: String?) -> Unit
+        ) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                onResult(null, 0, 0, "Aperçu silencieux requis Android 11+ ou autorisez le partage d’écran.")
+                return
+            }
+            if (activeInstance == null) {
+                onResult(null, 0, 0, "Service d’accessibilité inactif sur l’appareil.")
+                return
+            }
+            captureScreenBitmap(maxWidth = maxWidth, minIntervalMs = 360L) { bmp ->
+                if (bmp == null) {
+                    onResult(null, 0, 0, "Fenêtre protégée (FLAG_SECURE) ou capture occupée.")
+                    return@captureScreenBitmap
+                }
+                try {
+                    val w = bmp.width
+                    val h = bmp.height
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 85), out)
+                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    onResult(b64, w, h, null)
+                } catch (t: Throwable) {
+                    onResult(null, 0, 0, t.message)
+                } finally {
+                    try { bmp.recycle() } catch (_: Throwable) {}
+                }
+            }
+        }
+
+        fun performRemoteControlAction(
+            action: String,
+            normX: Float = 0.5f,
+            normY: Float = 0.5f,
+            normX2: Float = 0.5f,
+            normY2: Float = 0.5f,
+            durationMs: Long = 60L,
+            text: String = ""
+        ): Pair<Boolean, String?> {
+            val svc = activeInstance
+                ?: return Pair(false, "Activez le Service d’accessibilité sur l’appareil pour utiliser la télécommande.")
+
+            when (action) {
+                "back" -> {
+                    svc.performGlobalAction(GLOBAL_ACTION_BACK)
+                    return Pair(true, null)
+                }
+                "home" -> {
+                    svc.performGlobalAction(GLOBAL_ACTION_HOME)
+                    return Pair(true, null)
+                }
+                "recents" -> {
+                    svc.performGlobalAction(GLOBAL_ACTION_RECENTS)
+                    return Pair(true, null)
+                }
+                "notifications" -> {
+                    svc.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                    return Pair(true, null)
+                }
+                "lock" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        svc.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                        return Pair(true, null)
+                    }
+                    return ScreenTimeHelper.lockScreenNow(svc.applicationContext)
+                }
+                "input_text" -> {
+                    if (text.isEmpty()) return Pair(false, "Texte vide.")
+                    val focused = try {
+                        svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                            ?: findFirstEditableNode(svc.rootInActiveWindow)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (focused != null) {
+                        try {
+                            val args = Bundle().apply {
+                                putCharSequence(
+                                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                    text
+                                )
+                            }
+                            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                                return Pair(true, null)
+                            }
+                            val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("adminhub", text))
+                            if (focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                                return Pair(true, null)
+                            }
+                        } finally {
+                            try { @Suppress("DEPRECATION") focused.recycle() } catch (_: Throwable) {}
+                        }
+                    }
+                    return Pair(false, "Touchez d’abord un champ de saisie à l’écran.")
+                }
+            }
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                return Pair(false, "Gestes à distance requis Android 7.0+.")
+            }
+
+            val (screenW, screenH) = readRealDisplaySize(svc)
+            val x1 = (normX.coerceIn(0.005f, 0.995f) * screenW)
+            val y1 = (normY.coerceIn(0.005f, 0.995f) * screenH)
+            val x2 = (normX2.coerceIn(0.005f, 0.995f) * screenW)
+            val y2 = (normY2.coerceIn(0.005f, 0.995f) * screenH)
+
+            val path = Path().apply {
+                moveTo(x1, y1)
+                if (action == "swipe") {
+                    lineTo(x2, y2)
+                }
+            }
+            val strokeDuration = when (action) {
+                "long_press" -> durationMs.coerceIn(480L, 1_500L)
+                "swipe" -> durationMs.coerceIn(120L, 800L)
+                else -> 55L
+            }
+
+            val gesture = try {
+                GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0L, strokeDuration))
+                    .build()
+            } catch (t: Throwable) {
+                return Pair(false, t.message)
+            }
+
+            // Open micro-passthrough window so gesture penetrates touch-freeze overlay cleanly!
+            ReadOnlyScreenOverlay.beginGesturePassthrough(strokeDuration + 160L)
+            svc.mainHandler.post {
+                val dispatched = try {
+                    svc.dispatchGesture(
+                        gesture,
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                ReadOnlyScreenOverlay.endGesturePassthrough()
+                            }
+
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                ReadOnlyScreenOverlay.endGesturePassthrough()
+                            }
+                        },
+                        null
+                    )
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!dispatched) {
+                    ReadOnlyScreenOverlay.endGesturePassthrough()
+                }
+            }
+            return Pair(true, null)
+        }
+
+        private fun readRealDisplaySize(context: Context): Pair<Int, Int> {
+            return try {
+                val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val b = wm.maximumWindowMetrics.bounds
+                    Pair(b.width().coerceAtLeast(360), b.height().coerceAtLeast(640))
+                } else {
+                    val dm = android.util.DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    wm.defaultDisplay.getRealMetrics(dm)
+                    Pair(dm.widthPixels.coerceAtLeast(360), dm.heightPixels.coerceAtLeast(640))
+                }
+            } catch (_: Throwable) {
+                val dm = context.resources.displayMetrics
+                Pair(dm.widthPixels.coerceAtLeast(360), dm.heightPixels.coerceAtLeast(640))
+            }
+        }
+
+        private fun findFirstEditableNode(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (root == null) return null
+            if (root.isEditable && root.isVisibleToUser) return root
+            for (i in 0 until root.childCount) {
+                val child = root.getChild(i) ?: continue
+                val hit = findFirstEditableNode(child)
+                if (hit != null) {
+                    if (hit !== child) {
+                        try { @Suppress("DEPRECATION") child.recycle() } catch (_: Throwable) {}
+                    }
+                    return hit
+                }
+                try { @Suppress("DEPRECATION") child.recycle() } catch (_: Throwable) {}
+            }
+            return null
         }
 
         fun disableServiceOnUnpair() {
