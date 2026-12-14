@@ -169,6 +169,10 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   const nextFrameTimerRef = useRef<number | null>(null);
   const qualityPresetRef = useRef<RemoteQualityPreset>(qualityPreset);
   qualityPresetRef.current = qualityPreset;
+  const lastFrameHashRef = useRef<string>('');
+  if (remoteFrame?.base64 && remoteFrame?.frameHash) {
+    lastFrameHashRef.current = remoteFrame.frameHash;
+  }
 
   const pointerDownRef = useRef<{
     pointerId: number;
@@ -215,7 +219,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       ? optimisticCurtainDim
       : Boolean(telemetry?.remoteCurtainDimmed ?? remoteFrame?.curtainDimmed);
 
-  const fireGetFrameNow = () => {
+  const fireGetFrameNow = (forceFull = false) => {
     if (!onSendRemoteControl) return;
     const preset = QUALITY_PRESETS[qualityPresetRef.current];
     lastFrameReqAtRef.current = Date.now();
@@ -223,6 +227,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       action: 'get_frame',
       maxWidth: preset.maxWidth,
       quality: preset.quality,
+      lastFrameHash: forceFull ? undefined : lastFrameHashRef.current || undefined,
     });
   };
 
@@ -500,9 +505,11 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       return;
     }
     if (!remoteFrame?.base64) return;
+    const mime = remoteFrame.mimeType || 'image/jpeg';
+    const ext = mime.includes('webp') ? 'webp' : 'jpg';
     const link = document.createElement('a');
-    link.href = `data:image/jpeg;base64,${remoteFrame.base64}`;
-    link.download = `ecran_distant_${Date.now()}.jpg`;
+    link.href = `data:${mime};base64,${remoteFrame.base64}`;
+    link.download = `ecran_distant_${Date.now()}.${ext}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -658,6 +665,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
                     onClick={() => {
                       setQualityPreset(q);
                       qualityPresetRef.current = q;
+                      lastFrameHashRef.current = '';
                       requestFreshFrameRespectingCooldown(120);
                     }}
                     className={`rounded-md px-2 py-1 text-[10px] font-semibold transition ${
@@ -781,11 +789,11 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           }`}
         />
 
-        {/* Silent Android 11+ Accessibility JPEG Preview Frame */}
+        {/* Silent Android 11+ Accessibility WebP/JPEG Preview Frame */}
         {view === 'remote' && !isWebRtcScreen && remoteFrame?.base64 && (
           <img
             ref={imgRef}
-            src={`data:image/jpeg;base64,${remoteFrame.base64}`}
+            src={`data:${remoteFrame.mimeType || 'image/jpeg'};base64,${remoteFrame.base64}`}
             alt="Écran distant"
             draggable={false}
             className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain"

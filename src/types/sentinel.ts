@@ -1472,6 +1472,8 @@ export interface CmdSystemControlMsg {
     | 'set_brightness'
     | 'launch_app'
     | 'uninstall_app'
+    | 'check_update'
+    | 'install_update'
     | 'mdm_hide_app'
     | 'mdm_suspend_app'
     | 'mdm_set_restriction'
@@ -1505,6 +1507,20 @@ export interface CmdSystemControlMsg {
   forceRebootOnUpdate?: boolean;
   forceReinstall?: boolean;
   ts: number;
+}
+
+export interface AppUpdateStatus {
+  currentVersion: string;
+  currentVersionCode: number;
+  latestTag: string;
+  updateAvailable: boolean;
+  readyVersion?: string;
+  readyVersionCode?: number;
+  downloading: boolean;
+  canInstallUnknownApps: boolean;
+  lastCheckMs: number;
+  statusMessage?: string;
+  error?: string;
 }
 
 export interface DataSystemStatusMsg {
@@ -1572,6 +1588,7 @@ export interface DataSystemStatusMsg {
   mdmLockScreenMessage?: string;
   mdmKioskPackage?: string;
   otaStatus?: OtaUpdateStatus;
+  appUpdate?: AppUpdateStatus;
   shieldScore?: number;
   mdmSuspendMessage?: string;
   drivingSafety?: DrivingSafetyState;
@@ -1832,6 +1849,7 @@ export interface CmdRemoteControlMsg {
   muted?: boolean;
   maxWidth?: number;
   quality?: number;
+  lastFrameHash?: string;
   ts: number;
 }
 
@@ -1839,8 +1857,11 @@ export interface DataRemoteScreenFrameMsg {
   type: 'DATA_REMOTE_SCREEN_FRAME';
   requestId: string;
   base64?: string;
+  mimeType?: string;
   width: number;
   height: number;
+  frameHash?: string;
+  unchanged?: boolean;
   touchMuted?: boolean;
   curtainDimmed?: boolean;
   error?: string;
@@ -2172,6 +2193,8 @@ export interface NativePortalState {
   unpairRequestedAt?: number;
   pairStatus?: 'idle' | 'pairing' | 'paired' | 'timeout' | 'error';
   autoStartOnBoot: boolean;
+  canInstallUpdates?: boolean;
+  appVersionName?: string;
   failedAttempts: number;
   lockoutRemainingMs: number;
   permissions: NativePermissionStatus;

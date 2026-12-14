@@ -122,6 +122,7 @@ object SystemControlHelper {
             put("androidVersion", Build.VERSION.RELEASE ?: "?")
             put("model", "${Build.MANUFACTURER.orEmpty()} ${Build.MODEL.orEmpty()}".trim())
             put("shieldScore", computeShieldScore(appCtx, PortalPreferences(appCtx)))
+            put("appUpdate", com.sentinelcam.app.service.AppUpdateHelper.getStatusJson(appCtx))
             put("installedApps", appsArr)
         }
     }

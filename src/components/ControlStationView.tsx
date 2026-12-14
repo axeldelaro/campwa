@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   AppWindow,
@@ -91,24 +91,52 @@ import type {
   SnapshotItem,
   SocialThreadItem,
 } from '../types/sentinel';
-import { BlackboxRecorderTab } from './BlackboxRecorderTab';
-import { CallsTab } from './CallsTab';
-import { ContactsTab } from './ContactsTab';
-import { DnsFirewallCard } from './DnsFirewallCard';
-import { FamilyChatTab } from './FamilyChatTab';
-import { GalleryTab } from './GalleryTab';
-import { KidsloxAppsTab, type AppsInnerSection } from './KidsloxAppsTab';
-import { KidsloxTimeTab, type TimeInnerSection } from './KidsloxTimeTab';
-import { LiveMediaTab, type LiveInnerView } from './LiveMediaTab';
+import type { AppsInnerSection } from './KidsloxAppsTab';
+import type { TimeInnerSection } from './KidsloxTimeTab';
+import type { LiveInnerView } from './LiveMediaTab';
 import { MobileHomeView } from './MobileHomeView';
 import { NavigationDrawer, type DrawerTarget } from './NavigationDrawer';
 import { ParentFamilyHub } from './ParentFamilyHub';
-import { ParentPushAlertsCard } from './ParentPushAlertsCard';
-import { SimpleLocationView } from './SimpleLocationView';
-import { SmsMessagesTab } from './SmsMessagesTab';
-import { SocialMessagesTab } from './SocialMessagesTab';
-import { SystemCommandCard } from './SystemCommandCard';
-import { WallpaperCard } from './WallpaperCard';
+
+const BlackboxRecorderTab = lazy(() =>
+  import('./BlackboxRecorderTab').then((m) => ({ default: m.BlackboxRecorderTab }))
+);
+const CallsTab = lazy(() => import('./CallsTab').then((m) => ({ default: m.CallsTab })));
+const ContactsTab = lazy(() => import('./ContactsTab').then((m) => ({ default: m.ContactsTab })));
+const DnsFirewallCard = lazy(() =>
+  import('./DnsFirewallCard').then((m) => ({ default: m.DnsFirewallCard }))
+);
+const FamilyChatTab = lazy(() =>
+  import('./FamilyChatTab').then((m) => ({ default: m.FamilyChatTab }))
+);
+const GalleryTab = lazy(() => import('./GalleryTab').then((m) => ({ default: m.GalleryTab })));
+const KidsloxAppsTab = lazy(() =>
+  import('./KidsloxAppsTab').then((m) => ({ default: m.KidsloxAppsTab }))
+);
+const KidsloxTimeTab = lazy(() =>
+  import('./KidsloxTimeTab').then((m) => ({ default: m.KidsloxTimeTab }))
+);
+const LiveMediaTab = lazy(() =>
+  import('./LiveMediaTab').then((m) => ({ default: m.LiveMediaTab }))
+);
+const ParentPushAlertsCard = lazy(() =>
+  import('./ParentPushAlertsCard').then((m) => ({ default: m.ParentPushAlertsCard }))
+);
+const SimpleLocationView = lazy(() =>
+  import('./SimpleLocationView').then((m) => ({ default: m.SimpleLocationView }))
+);
+const SmsMessagesTab = lazy(() =>
+  import('./SmsMessagesTab').then((m) => ({ default: m.SmsMessagesTab }))
+);
+const SocialMessagesTab = lazy(() =>
+  import('./SocialMessagesTab').then((m) => ({ default: m.SocialMessagesTab }))
+);
+const SystemCommandCard = lazy(() =>
+  import('./SystemCommandCard').then((m) => ({ default: m.SystemCommandCard }))
+);
+const WallpaperCard = lazy(() =>
+  import('./WallpaperCard').then((m) => ({ default: m.WallpaperCard }))
+);
 
 interface ControlStationViewProps {
   onBrokerHealthChange: (connected: boolean, brokers: BrokerHealth[]) => void;
@@ -508,6 +536,16 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         setRemoteScreenFrame((prev) => {
           if (frame.base64) {
             return { ...frame, error: undefined };
+          }
+          if (frame.unchanged && prev?.base64) {
+            return {
+              ...prev,
+              ts: frame.ts,
+              frameHash: frame.frameHash ?? prev.frameHash,
+              touchMuted: frame.touchMuted ?? prev.touchMuted,
+              curtainDimmed: frame.curtainDimmed ?? prev.curtainDimmed,
+              error: undefined,
+            };
           }
           if (prev?.base64) {
             return {
@@ -1535,6 +1573,14 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
 
         {/* Active Screen */}
         <div className="min-w-0 space-y-4">
+          <Suspense
+            fallback={
+              <div className="sc-card flex items-center justify-center gap-2.5 p-8 text-xs font-medium text-gray-500 dark:text-gray-400">
+                <RefreshCw className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" />
+                <span>Chargement du module…</span>
+              </div>
+            }
+          >
           {/* Global Offline Command Queue Strip */}
           {offlineQueueCount > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
@@ -2281,6 +2327,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       percent,
                     });
                   }}
+                  onCheckAppUpdate={async () => {
+                    await controllerRef.current?.sendSystemControl({
+                      action: 'check_update',
+                    });
+                  }}
                 />
               )}
 
@@ -2545,6 +2596,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               )}
             </div>
           )}
+          </Suspense>
         </div>
       </div>
 

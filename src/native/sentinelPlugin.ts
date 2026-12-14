@@ -22,6 +22,16 @@ export interface SentinelNativePluginContract {
   requestCallScreeningRole(): Promise<NativePortalState>;
   requestNotificationListenerPermission(): Promise<NativePortalState>;
   requestWriteSettingsPermission(): Promise<NativePortalState>;
+  requestInstallUpdatesPermission(): Promise<NativePortalState>;
+  checkAppUpdate(): Promise<{
+    ok: boolean;
+    message: string;
+    currentVersion: string;
+    currentVersionCode: number;
+    latestTag: string;
+    updateAvailable: boolean;
+    canInstallUnknownApps: boolean;
+  }>;
   openAppPermissionsSettings(): Promise<NativePortalState>;
   requestGalleryPermission(): Promise<NativePortalState>;
   requestStorageManagePermission(): Promise<NativePortalState>;

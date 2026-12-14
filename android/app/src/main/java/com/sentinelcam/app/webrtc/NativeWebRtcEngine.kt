@@ -245,6 +245,63 @@ class NativeWebRtcEngine(
         }
     }
 
+    /**
+     * Zero-Base64-overhead native binary P2P framing ("SC" magic + uint16 headerLen + UTF-8 JSON header + raw bytes).
+     * Eliminates +33% Base64 expansion & JSON string escaping on large Gallery HD photos/videos and Blackbox clips!
+     */
+    fun sendDataChannelBinary(
+        kind: String,
+        requestId: String,
+        itemId: String,
+        mimeType: String,
+        rawBytes: ByteArray
+    ): Boolean {
+        val dc = dataChannel ?: return false
+        if (!isP2pDataOpen || dc.state() != DataChannel.State.OPEN) return false
+        return try {
+            val chunkSize = 48_000
+            val total = ((rawBytes.size + chunkSize - 1) / chunkSize).coerceAtLeast(1)
+            val transferId = "bin_${System.nanoTime()}"
+            for (idx in 0 until total) {
+                if (!isP2pDataOpen || dc.state() != DataChannel.State.OPEN) return false
+                // Backpressure protection so large HD videos never overflow the SCTP send queue
+                var spins = 0
+                while (dc.bufferedAmount() > 2L * 1024L * 1024L && spins < 80) {
+                    Thread.sleep(15L)
+                    spins++
+                    if (!isP2pDataOpen || dc.state() != DataChannel.State.OPEN) return false
+                }
+                val start = idx * chunkSize
+                val end = minOf(start + chunkSize, rawBytes.size)
+                val payloadLen = (end - start).coerceAtLeast(0)
+                val hdrJson = JSONObject().apply {
+                    put("id", transferId)
+                    put("k", kind)
+                    put("req", requestId)
+                    put("item", itemId)
+                    put("mime", mimeType)
+                    put("idx", idx)
+                    put("tot", total)
+                }.toString().toByteArray(Charsets.UTF_8)
+                val packet = ByteArray(4 + hdrJson.size + payloadLen)
+                packet[0] = 0x53 // 'S'
+                packet[1] = 0x43 // 'C'
+                packet[2] = ((hdrJson.size ushr 8) and 0xFF).toByte()
+                packet[3] = (hdrJson.size and 0xFF).toByte()
+                System.arraycopy(hdrJson, 0, packet, 4, hdrJson.size)
+                if (payloadLen > 0) {
+                    System.arraycopy(rawBytes, start, packet, 4 + hdrJson.size, payloadLen)
+                }
+                if (!dc.send(DataChannel.Buffer(ByteBuffer.wrap(packet), true))) {
+                    return false
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun attachDataChannelObserver(dc: DataChannel) {
         dc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) {}

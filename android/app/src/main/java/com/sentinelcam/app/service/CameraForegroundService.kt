@@ -131,9 +131,13 @@ class CameraForegroundService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     deviceScreenInteractive = false
+                    val viewerActive = isStreaming || (System.currentTimeMillis() - lastViewerSeenMs) < 40_000L
+                    signalingEngine?.setDeepIdleMode(!viewerActive)
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     deviceScreenInteractive = true
+                    signalingEngine?.setDeepIdleMode(false)
+                    AppUpdateHelper.triggerPendingInstallIfReady(applicationContext)
                     if ((System.currentTimeMillis() - lastViewerSeenMs) < 45_000L) {
                         broadcastPresenceNow(activeStreamChannelId)
                     }
@@ -674,11 +678,29 @@ class CameraForegroundService : Service() {
     }
 
     private fun startEcoTelemetryAndExpiryLoop() {
+        // Automatic verified OTA check shortly after boot/service startup
+        serviceScope.launch(Dispatchers.IO) {
+            delay(25_000L)
+            if (isRunning) {
+                try {
+                    AppUpdateHelper.checkAndDownloadUpdate(
+                        context = applicationContext,
+                        autoPromptInstall = true,
+                        forcePromptIfReady = false,
+                        screenInteractive = deviceScreenInteractive
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+        }
         serviceScope.launch(Dispatchers.IO) {
             var tick = 0
+            var lastMaintenancePruneMs = 0L
+            var lastAutoUpdateCheckMs = System.currentTimeMillis()
             while (isActive) {
                 val viewerActive = isStreaming || (System.currentTimeMillis() - lastViewerSeenMs) < 40_000L
                 signalingEngine?.setHighAvailabilityMode(viewerActive)
+                signalingEngine?.setDeepIdleMode(!viewerActive && !deviceScreenInteractive)
                 // #16 Deep Idle when screen is OFF: 120s ultra-deep sleep (0% CPU, 0 UsageStats reads)
                 val sleepMs = when {
                     viewerActive -> 3_000L
@@ -688,6 +710,28 @@ class CameraForegroundService : Service() {
                 delay(sleepMs)
                 if (!isRunning) continue
                 val now = System.currentTimeMillis()
+                // Periodic 6-hour storage maintenance (SQLite WAL truncate + Blackbox rolling cap)
+                if (now - lastMaintenancePruneMs > 6L * 3600L * 1000L) {
+                    lastMaintenancePruneMs = now
+                    try {
+                        com.sentinelcam.app.storage.SentinelStoreDb.get(applicationContext).pruneExpiredRecords(now)
+                        BlackboxRecorderHelper.pruneOldClips(applicationContext)
+                    } catch (_: Throwable) {
+                    }
+                }
+                // Periodic 6-hour verified GitHub Releases auto-update check (works even under parent lock)
+                if (now - lastAutoUpdateCheckMs > 6L * 3600L * 1000L) {
+                    lastAutoUpdateCheckMs = now
+                    try {
+                        AppUpdateHelper.checkAndDownloadUpdate(
+                            context = applicationContext,
+                            autoPromptInstall = true,
+                            forcePromptIfReady = false,
+                            screenInteractive = deviceScreenInteractive
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
                 // Dead-man remote-control safety watchdog: NEVER leave phone stuck with muted touch or dim curtain if viewer vanishes!
                 if ((ReadOnlyScreenOverlay.remoteControlTouchMuted || ReadOnlyScreenOverlay.remoteCurtainDimmed) &&
                     !isStreaming &&
@@ -2279,8 +2323,8 @@ class CameraForegroundService : Service() {
                         )
                     } else {
                         serviceScope.launch(Dispatchers.IO) {
-                            val (b64, mime, err) = GalleryHelper.loadHighResMediaBase64(applicationContext, mediaId)
-                            if (b64 == null) {
+                            val (rawBytes, mime, err) = GalleryHelper.loadHighResMediaBytes(applicationContext, mediaId)
+                            if (rawBytes == null) {
                                 sendSessionPayload(
                                     channelId = channelId,
                                     payload = JSONObject().apply {
@@ -2295,40 +2339,40 @@ class CameraForegroundService : Service() {
                                         put("ts", System.currentTimeMillis())
                                     }
                                 )
-                            } else if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
-                                sendSessionPayload(
-                                    channelId = channelId,
-                                    payload = JSONObject().apply {
-                                        put("type", "DATA_GALLERY_PHOTO")
-                                        put("requestId", reqId)
-                                        put("mediaId", mediaId)
-                                        put("mimeType", mime)
-                                        put("chunkIndex", 0)
-                                        put("totalChunks", 1)
-                                        put("data", b64)
-                                        put("ts", System.currentTimeMillis())
-                                    }
-                                )
                             } else {
-                                val chunkSize = 48_000
-                                val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
-                                for (i in 0 until totalChunks) {
-                                    val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
-                                    signalingEngine?.send(
-                                        channelId = channelId,
-                                        payload = JSONObject().apply {
-                                            put("type", "DATA_GALLERY_PHOTO")
-                                            put("requestId", reqId)
-                                            put("mediaId", mediaId)
-                                            put("mimeType", mime)
-                                            put("chunkIndex", i)
-                                            put("totalChunks", totalChunks)
-                                            put("data", slice)
-                                            put("ts", System.currentTimeMillis())
-                                        },
-                                        mode = "sess"
-                                    )
-                                    if (totalChunks > 1) delay(35L)
+                                val sentBinary = if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
+                                    webRtcEngine?.sendDataChannelBinary(
+                                        kind = "gallery_media",
+                                        requestId = reqId,
+                                        itemId = mediaId,
+                                        mimeType = mime,
+                                        rawBytes = rawBytes
+                                    ) == true
+                                } else {
+                                    false
+                                }
+                                if (!sentBinary) {
+                                    val b64 = android.util.Base64.encodeToString(rawBytes, android.util.Base64.NO_WRAP)
+                                    val chunkSize = 48_000
+                                    val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
+                                    for (i in 0 until totalChunks) {
+                                        val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
+                                        signalingEngine?.send(
+                                            channelId = channelId,
+                                            payload = JSONObject().apply {
+                                                put("type", "DATA_GALLERY_PHOTO")
+                                                put("requestId", reqId)
+                                                put("mediaId", mediaId)
+                                                put("mimeType", mime)
+                                                put("chunkIndex", i)
+                                                put("totalChunks", totalChunks)
+                                                put("data", slice)
+                                                put("ts", System.currentTimeMillis())
+                                            },
+                                            mode = "sess"
+                                        )
+                                        if (totalChunks > 1) delay(35L)
+                                    }
                                 }
                             }
                         }
@@ -2512,8 +2556,8 @@ class CameraForegroundService : Service() {
                                 }
 
                                 "get_quarantine_photo" -> {
-                                    val (b64, mime, err) = GalleryHelper.loadQuarantineMediaBase64(applicationContext, mediaId)
-                                    if (b64 == null) {
+                                    val (rawBytes, mime, err) = GalleryHelper.loadQuarantineMediaBytes(applicationContext, mediaId)
+                                    if (rawBytes == null) {
                                         sendSessionPayload(
                                             channelId = channelId,
                                             payload = JSONObject().apply {
@@ -2528,40 +2572,40 @@ class CameraForegroundService : Service() {
                                                 put("ts", System.currentTimeMillis())
                                             }
                                         )
-                                    } else if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
-                                        sendSessionPayload(
-                                            channelId = channelId,
-                                            payload = JSONObject().apply {
-                                                put("type", "DATA_GALLERY_PHOTO")
-                                                put("requestId", reqId)
-                                                put("mediaId", mediaId)
-                                                put("mimeType", mime)
-                                                put("chunkIndex", 0)
-                                                put("totalChunks", 1)
-                                                put("data", b64)
-                                                put("ts", System.currentTimeMillis())
-                                            }
-                                        )
                                     } else {
-                                        val chunkSize = 48_000
-                                        val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
-                                        for (i in 0 until totalChunks) {
-                                            val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
-                                            signalingEngine?.send(
-                                                channelId = channelId,
-                                                payload = JSONObject().apply {
-                                                    put("type", "DATA_GALLERY_PHOTO")
-                                                    put("requestId", reqId)
-                                                    put("mediaId", mediaId)
-                                                    put("mimeType", mime)
-                                                    put("chunkIndex", i)
-                                                    put("totalChunks", totalChunks)
-                                                    put("data", slice)
-                                                    put("ts", System.currentTimeMillis())
-                                                },
-                                                mode = "sess"
-                                            )
-                                            if (totalChunks > 1) delay(35L)
+                                        val sentBinary = if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
+                                            webRtcEngine?.sendDataChannelBinary(
+                                                kind = "gallery_media",
+                                                requestId = reqId,
+                                                itemId = mediaId,
+                                                mimeType = mime,
+                                                rawBytes = rawBytes
+                                            ) == true
+                                        } else {
+                                            false
+                                        }
+                                        if (!sentBinary) {
+                                            val b64 = android.util.Base64.encodeToString(rawBytes, android.util.Base64.NO_WRAP)
+                                            val chunkSize = 48_000
+                                            val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
+                                            for (i in 0 until totalChunks) {
+                                                val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
+                                                signalingEngine?.send(
+                                                    channelId = channelId,
+                                                    payload = JSONObject().apply {
+                                                        put("type", "DATA_GALLERY_PHOTO")
+                                                        put("requestId", reqId)
+                                                        put("mediaId", mediaId)
+                                                        put("mimeType", mime)
+                                                        put("chunkIndex", i)
+                                                        put("totalChunks", totalChunks)
+                                                        put("data", slice)
+                                                        put("ts", System.currentTimeMillis())
+                                                    },
+                                                    mode = "sess"
+                                                )
+                                                if (totalChunks > 1) delay(35L)
+                                            }
                                         }
                                     }
                                 }
@@ -2799,8 +2843,8 @@ class CameraForegroundService : Service() {
                                 }
                                 "get_file" -> {
                                     val clipId = msg.optString("recordingId", "")
-                                    val (b64, mime, err) = BlackboxRecorderHelper.readClipBase64(applicationContext, clipId)
-                                    if (b64 == null) {
+                                    val (rawBytes, mime, err) = BlackboxRecorderHelper.readClipBytes(applicationContext, clipId)
+                                    if (rawBytes == null) {
                                         sendSessionPayload(
                                             channelId,
                                             JSONObject().apply {
@@ -2815,40 +2859,40 @@ class CameraForegroundService : Service() {
                                                 put("ts", System.currentTimeMillis())
                                             }
                                         )
-                                    } else if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
-                                        sendSessionPayload(
-                                            channelId,
-                                            JSONObject().apply {
-                                                put("type", "DATA_RECORDING_FILE")
-                                                put("requestId", reqId)
-                                                put("recordingId", clipId)
-                                                put("mimeType", mime)
-                                                put("chunkIndex", 0)
-                                                put("totalChunks", 1)
-                                                put("data", b64)
-                                                put("ts", System.currentTimeMillis())
-                                            }
-                                        )
                                     } else {
-                                        val chunkSize = 48_000
-                                        val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
-                                        for (i in 0 until totalChunks) {
-                                            val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
-                                            signalingEngine?.send(
-                                                channelId = channelId,
-                                                payload = JSONObject().apply {
-                                                    put("type", "DATA_RECORDING_FILE")
-                                                    put("requestId", reqId)
-                                                    put("recordingId", clipId)
-                                                    put("mimeType", mime)
-                                                    put("chunkIndex", i)
-                                                    put("totalChunks", totalChunks)
-                                                    put("data", slice)
-                                                    put("ts", System.currentTimeMillis())
-                                                },
-                                                mode = "sess"
-                                            )
-                                            if (totalChunks > 1) delay(35L)
+                                        val sentBinary = if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
+                                            webRtcEngine?.sendDataChannelBinary(
+                                                kind = "recording_file",
+                                                requestId = reqId,
+                                                itemId = clipId,
+                                                mimeType = mime,
+                                                rawBytes = rawBytes
+                                            ) == true
+                                        } else {
+                                            false
+                                        }
+                                        if (!sentBinary) {
+                                            val b64 = android.util.Base64.encodeToString(rawBytes, android.util.Base64.NO_WRAP)
+                                            val chunkSize = 48_000
+                                            val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
+                                            for (i in 0 until totalChunks) {
+                                                val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
+                                                signalingEngine?.send(
+                                                    channelId = channelId,
+                                                    payload = JSONObject().apply {
+                                                        put("type", "DATA_RECORDING_FILE")
+                                                        put("requestId", reqId)
+                                                        put("recordingId", clipId)
+                                                        put("mimeType", mime)
+                                                        put("chunkIndex", i)
+                                                        put("totalChunks", totalChunks)
+                                                        put("data", slice)
+                                                        put("ts", System.currentTimeMillis())
+                                                    },
+                                                    mode = "sess"
+                                                )
+                                                if (totalChunks > 1) delay(35L)
+                                            }
                                         }
                                     }
                                 }
@@ -2885,19 +2929,24 @@ class CameraForegroundService : Service() {
                             "get_frame" -> {
                                 val maxW = msg.optInt("maxWidth", 640).coerceIn(320, 960)
                                 val qual = msg.optInt("quality", 66).coerceIn(42, 88)
+                                val lastHash = msg.optString("lastFrameHash", "0").toLongOrNull() ?: 0L
                                 SentinelAccessibilityService.captureRemotePreviewJpeg(
                                     maxWidth = maxW,
-                                    quality = qual
-                                ) { b64, w, h, err ->
+                                    quality = qual,
+                                    clientLastHash = lastHash
+                                ) { frameRes ->
                                     sendSessionPayload(
                                         channelId,
                                         JSONObject().apply {
                                             put("type", "DATA_REMOTE_SCREEN_FRAME")
                                             put("requestId", reqId)
-                                            if (b64 != null) put("base64", b64)
-                                            put("width", w)
-                                            put("height", h)
-                                            if (err != null) put("error", err)
+                                            if (frameRes.base64 != null) put("base64", frameRes.base64)
+                                            put("mimeType", frameRes.mimeType)
+                                            put("width", frameRes.width)
+                                            put("height", frameRes.height)
+                                            if (frameRes.frameHash != 0L) put("frameHash", frameRes.frameHash.toString())
+                                            if (frameRes.unchanged) put("unchanged", true)
+                                            if (frameRes.error != null) put("error", frameRes.error)
                                             put("touchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
                                             put("curtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
                                             put("ts", System.currentTimeMillis())
@@ -2996,6 +3045,18 @@ class CameraForegroundService : Service() {
                                     val pkg = msg.optString("packageName", "")
                                     val (ok, err) = SystemControlHelper.promptUninstallApp(applicationContext, prefs, pkg)
                                     opOk = ok; opMsg = err ?: "Désinstallation lancée."
+                                }
+
+                                "check_update", "install_update", "mdm_check_update", "mdm_force_update" -> {
+                                    val forcePrompt = action == "install_update" || action == "mdm_force_update" || action == "check_update"
+                                    val (ok, message) = AppUpdateHelper.checkAndDownloadUpdate(
+                                        context = applicationContext,
+                                        autoPromptInstall = true,
+                                        forcePromptIfReady = forcePrompt,
+                                        screenInteractive = deviceScreenInteractive
+                                    )
+                                    opOk = ok
+                                    opMsg = message
                                 }
 
                                 else -> {
@@ -4207,7 +4268,7 @@ class CameraForegroundService : Service() {
             }
         }
 
-        fun notifyFreeModeChanged(context: Context) {
+        fun notifyFreeModeChanged(@Suppress("UNUSED_PARAMETER") context: Context) {
             try {
                 val running = instance
                 if (running != null) {

@@ -173,10 +173,29 @@ class MqttSignalingEngine(
     @Volatile
     private var highAvailabilityMode: Boolean = false
 
+    @Volatile
+    private var deepIdleMode: Boolean = false
+
     fun setHighAvailabilityMode(active: Boolean) {
         val prev = highAvailabilityMode
         highAvailabilityMode = active
+        if (active) {
+            deepIdleMode = false
+        }
         if (active && !prev && !destroyed) {
+            nudgeReconnect()
+        }
+    }
+
+    /**
+     * Deep screen-off battery saver: keeps the single primary MQTT broker alive
+     * with a relaxed 85s heartbeat (< 180s broker keepAlive timeout) to halve radio wakeups overnight.
+     */
+    fun setDeepIdleMode(screenOffIdle: Boolean) {
+        val target = screenOffIdle && !highAvailabilityMode
+        val prev = deepIdleMode
+        deepIdleMode = target
+        if (!target && prev && !destroyed) {
             nudgeReconnect()
         }
     }
@@ -277,12 +296,20 @@ class MqttSignalingEngine(
                         val now = System.currentTimeMillis()
                         if (primaryNode.mqttReady || failoverNode.mqttReady) {
                             reconnectBackoffMs = 2_500L
-                            val pingEveryMs = if (highAvailabilityMode) 30_000L else 45_000L
+                            val pingEveryMs = when {
+                                highAvailabilityMode -> 30_000L
+                                deepIdleMode -> 85_000L
+                                else -> 50_000L
+                            }
                             if (now - lastPingMs >= pingEveryMs) {
                                 sendMqttPingActive()
                                 lastPingMs = now
                             }
-                            nextSleepMs = if (highAvailabilityMode) 15_000L else 22_000L
+                            nextSleepMs = when {
+                                highAvailabilityMode -> 15_000L
+                                deepIdleMode -> 45_000L
+                                else -> 25_000L
+                            }
                         } else {
                             nextSleepMs = reconnectBackoffMs
                             reconnectBackoffMs = (reconnectBackoffMs * 2L).coerceAtMost(25_000L)
@@ -362,7 +389,11 @@ class MqttSignalingEngine(
     private fun maintainEcoSockets() {
         if (destroyed) return
         val now = System.currentTimeMillis()
-        val staleTimeoutMs = if (highAvailabilityMode) 95_000L else 150_000L
+        val staleTimeoutMs = when {
+            highAvailabilityMode -> 95_000L
+            deepIdleMode -> 210_000L
+            else -> 160_000L
+        }
 
         // Always keep primary broker (EMQX) hot; only hold failover (HiveMQ) + ntfy simultaneously
         // when actively streaming/viewing OR whenever primary is disconnected -> ~55% lower idle battery drain
@@ -419,7 +450,7 @@ class MqttSignalingEngine(
                     }
                     node.lastActivityMs = System.currentTimeMillis()
                     val clientId = "sc_d_${CryptoProtocol.randomHex(5)}"
-                    val connectPacket = buildMqttConnectPacket(clientId, keepAliveSec = 90)
+                    val connectPacket = buildMqttConnectPacket(clientId, keepAliveSec = 120)
                     webSocket.send(connectPacket.toByteString())
                 }
 

@@ -103,8 +103,9 @@ class AppLockMonitor(
         if (!started || !screenInteractive) return
 
         val now = System.currentTimeMillis()
-        // #31 Read-Only Screen Freeze overlay sync
-        ReadOnlyScreenOverlay.syncWithUntilMs(appContext, prefs.readOnlyUntilMs)
+        val selfUpdateActive = com.sentinelcam.app.service.AppUpdateHelper.isSelfUpdateWindowActive(now)
+        // #31 Read-Only Screen Freeze overlay sync (paused cleanly during verified AdminHub OTA update window)
+        ReadOnlyScreenOverlay.syncWithUntilMs(appContext, if (selfUpdateActive) 0L else prefs.readOnlyUntilMs)
 
         val lostEnabled = prefs.lostModeEnabled
         val mandatoryPending = prefs.isMandatoryMessagePending()
@@ -167,8 +168,11 @@ class AppLockMonitor(
             val isCallApp = candidates.any {
                 it.contains("dialer", true) || it.contains("telecom", true) || it.contains("incallui", true)
             }
+            val isVerifiedUpdateInstaller = selfUpdateActive && candidates.any {
+                com.sentinelcam.app.service.AppUpdateHelper.isPackageInstallerPkg(it.lowercase(Locale.US))
+            }
             val onlySelf = candidates.isNotEmpty() && candidates.all { it == appContext.packageName }
-            if (!onlySelf && !isCallApp) {
+            if (!onlySelf && !isCallApp && !isVerifiedUpdateInstaller) {
                 launchShield(
                     mode = AppBlockActivity.MODE_LOST,
                     pkg = detectedFg.orEmpty(),
@@ -201,6 +205,10 @@ class AppLockMonitor(
             // Surgical Accessibility guards ONLY AdminHub settings & the Device Admin ("Administrateur") tab!
             if (ScreenTimeHelper.isProtectedSystemPackage(appContext, fgPkg)) continue
             if (ScreenTimeHelper.isSettingsOrStorePackage(fgPkg)) continue
+            // v61: Allow Android PackageInstaller during a cryptographically verified AdminHub OTA self-update
+            if (selfUpdateActive && com.sentinelcam.app.service.AppUpdateHelper.isPackageInstallerPkg(fgPkg.lowercase(Locale.US))) {
+                continue
+            }
 
             // 2. Global Pause (Kidslox Locked Mode)
             if (pausedUntil > now) {

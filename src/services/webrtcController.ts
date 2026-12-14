@@ -184,6 +184,18 @@ export class SentinelWebRtcController {
 
   private p2pChannel: RTCDataChannel | null = null;
   private p2pReassembly = new Map<string, { total: number; parts: Array<string | undefined> }>();
+  private p2pBinaryReassembly = new Map<
+    string,
+    {
+      kind: string;
+      requestId: string;
+      itemId: string;
+      mimeType: string;
+      total: number;
+      received: number;
+      parts: Array<Uint8Array<ArrayBuffer> | undefined>;
+    }
+  >();
 
   private recordingReassembly = new Map<
     string,
@@ -1177,6 +1189,8 @@ export class SentinelWebRtcController {
       | 'set_brightness'
       | 'launch_app'
       | 'uninstall_app'
+      | 'check_update'
+      | 'install_update'
       | 'mdm_hide_app'
       | 'mdm_suspend_app'
       | 'mdm_set_restriction'
@@ -2207,6 +2221,7 @@ export class SentinelWebRtcController {
     pc.ondatachannel = (event) => {
       const channel = event.channel;
       if (channel.label === 'sentinel-p2p' || channel.label === 'sentinel-telemetry') {
+        channel.binaryType = 'arraybuffer';
         this.p2pChannel = channel;
         channel.onopen = () => {
           this.callbacks.onP2pStateChange?.(true);
@@ -2218,37 +2233,7 @@ export class SentinelWebRtcController {
           }
         };
         channel.onmessage = (ev) => {
-          try {
-            const rawStr =
-              typeof ev.data === 'string'
-                ? ev.data
-                : new TextDecoder().decode(ev.data as ArrayBuffer);
-            const parsed = JSON.parse(rawStr) as Record<string, unknown>;
-            if (typeof parsed._p2pId === 'string') {
-              const id = parsed._p2pId;
-              const idx = Number(parsed._p2pIdx ?? 0);
-              const tot = Math.max(1, Math.min(900, Number(parsed._p2pTot ?? 1)));
-              const slice = String(parsed.d ?? '');
-              let bucket = this.p2pReassembly.get(id);
-              if (!bucket) {
-                if (this.p2pReassembly.size > 8) this.p2pReassembly.clear();
-                bucket = { total: tot, parts: new Array<string | undefined>(tot) };
-                this.p2pReassembly.set(id, bucket);
-              }
-              if (idx >= 0 && idx < bucket.total) {
-                bucket.parts[idx] = slice;
-              }
-              if (bucket.parts.every((p) => p !== undefined)) {
-                this.p2pReassembly.delete(id);
-                const fullMsg = JSON.parse(bucket.parts.join('')) as SignalMessage;
-                void this.handleSignalMessage(fullMsg, 'sess');
-              }
-            } else if (parsed && typeof parsed.type === 'string') {
-              void this.handleSignalMessage(parsed as unknown as SignalMessage, 'sess');
-            }
-          } catch {
-            // Ignore malformed P2P frame
-          }
+          void this.handleP2pChannelMessage(ev.data);
         };
       }
     };
@@ -2621,6 +2606,143 @@ export class SentinelWebRtcController {
     return item;
   }
 
+  private blobToBase64(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = typeof reader.result === 'string' ? reader.result : '';
+        const comma = res.indexOf(',');
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  private async handleP2pChannelMessage(rawData: unknown): Promise<void> {
+    try {
+      // 1) Native zero-Base64 binary P2P packet ("SC" magic = 0x53 0x43)
+      let binBuf: ArrayBuffer | null = null;
+      if (rawData instanceof ArrayBuffer) {
+        binBuf = rawData;
+      } else if (typeof Blob !== 'undefined' && rawData instanceof Blob) {
+        binBuf = await rawData.arrayBuffer();
+      }
+
+      if (binBuf && binBuf.byteLength >= 4) {
+        const view = new Uint8Array(binBuf);
+        if (view[0] === 0x53 && view[1] === 0x43) {
+          const hdrLen = (view[2] << 8) | view[3];
+          if (hdrLen > 0 && 4 + hdrLen <= view.byteLength) {
+            const hdrStr = new TextDecoder().decode(view.subarray(4, 4 + hdrLen));
+            const hdr = JSON.parse(hdrStr) as {
+              id?: string;
+              k?: string;
+              req?: string;
+              item?: string;
+              mime?: string;
+              idx?: number;
+              tot?: number;
+            };
+            const id = String(hdr.id || '');
+            const idx = Number(hdr.idx ?? 0);
+            const tot = Math.max(1, Math.min(2000, Number(hdr.tot ?? 1)));
+            if (!id) return;
+
+            const payloadCopy = new Uint8Array(new ArrayBuffer(view.byteLength - (4 + hdrLen)));
+            payloadCopy.set(view.subarray(4 + hdrLen));
+
+            let bucket = this.p2pBinaryReassembly.get(id);
+            if (!bucket) {
+              if (this.p2pBinaryReassembly.size > 6) this.p2pBinaryReassembly.clear();
+              bucket = {
+                kind: String(hdr.k || ''),
+                requestId: String(hdr.req || ''),
+                itemId: String(hdr.item || ''),
+                mimeType: String(hdr.mime || 'application/octet-stream'),
+                total: tot,
+                received: 0,
+                parts: new Array<Uint8Array<ArrayBuffer> | undefined>(tot),
+              };
+              this.p2pBinaryReassembly.set(id, bucket);
+            }
+
+            if (idx >= 0 && idx < bucket.total && bucket.parts[idx] === undefined) {
+              bucket.parts[idx] = payloadCopy;
+              bucket.received++;
+            }
+
+            if (bucket.kind === 'recording_file') {
+              this.callbacks.onRecordingFileProgress?.({
+                recordingId: bucket.itemId,
+                received: bucket.received,
+                total: bucket.total,
+              });
+            }
+
+            if (bucket.received >= bucket.total) {
+              this.p2pBinaryReassembly.delete(id);
+              const blobParts: BlobPart[] = [];
+              for (const part of bucket.parts) {
+                if (part) blobParts.push(part);
+              }
+              const blob = new Blob(blobParts, { type: bucket.mimeType });
+              const base64 = await this.blobToBase64(blob);
+              if (bucket.kind === 'recording_file') {
+                this.callbacks.onRecordingFileData?.({
+                  recordingId: bucket.itemId,
+                  mimeType: bucket.mimeType,
+                  base64,
+                });
+              } else if (bucket.kind === 'gallery_media') {
+                this.callbacks.onGalleryPhotoData?.({
+                  mediaId: bucket.itemId,
+                  mimeType: bucket.mimeType,
+                  base64,
+                });
+              }
+            }
+            return;
+          }
+        }
+      }
+
+      // 2) Standard JSON / chunked-JSON P2P packet
+      const rawStr =
+        typeof rawData === 'string'
+          ? rawData
+          : binBuf
+            ? new TextDecoder().decode(binBuf)
+            : '';
+      if (!rawStr) return;
+      const parsed = JSON.parse(rawStr) as Record<string, unknown>;
+      if (typeof parsed._p2pId === 'string') {
+        const id = parsed._p2pId;
+        const idx = Number(parsed._p2pIdx ?? 0);
+        const tot = Math.max(1, Math.min(900, Number(parsed._p2pTot ?? 1)));
+        const slice = String(parsed.d ?? '');
+        let bucket = this.p2pReassembly.get(id);
+        if (!bucket) {
+          if (this.p2pReassembly.size > 8) this.p2pReassembly.clear();
+          bucket = { total: tot, parts: new Array<string | undefined>(tot) };
+          this.p2pReassembly.set(id, bucket);
+        }
+        if (idx >= 0 && idx < bucket.total) {
+          bucket.parts[idx] = slice;
+        }
+        if (bucket.parts.every((p) => p !== undefined)) {
+          this.p2pReassembly.delete(id);
+          const fullMsg = JSON.parse(bucket.parts.join('')) as SignalMessage;
+          void this.handleSignalMessage(fullMsg, 'sess');
+        }
+      } else if (parsed && typeof parsed.type === 'string') {
+        void this.handleSignalMessage(parsed as unknown as SignalMessage, 'sess');
+      }
+    } catch {
+      // Ignore malformed P2P frame
+    }
+  }
+
   private closePeerConnectionOnly(): void {
     this.stopStatsMonitor();
     this.activeSessionId = '';
@@ -2638,6 +2760,7 @@ export class SentinelWebRtcController {
       this.callbacks.onP2pStateChange?.(false);
     }
     this.p2pReassembly.clear();
+    this.p2pBinaryReassembly.clear();
     if (this.pc) {
       try {
         this.pc.ontrack = null;

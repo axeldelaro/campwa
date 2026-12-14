@@ -465,6 +465,37 @@ class SentinelNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun requestInstallUpdatesPermission(call: PluginCall) {
+        grantTemporarySettingsGrace(120_000L)
+        com.sentinelcam.app.service.AppUpdateHelper.openInstallPermissionSettings(context)
+        call.resolve(buildPortalStateObject())
+    }
+
+    @PluginMethod
+    fun checkAppUpdate(call: PluginCall) {
+        val appCtx = context.applicationContext
+        Thread {
+            val (ok, msg) = com.sentinelcam.app.service.AppUpdateHelper.checkAndDownloadUpdate(
+                context = appCtx,
+                autoPromptInstall = true,
+                forcePromptIfReady = true,
+                screenInteractive = true
+            )
+            val statusJson = com.sentinelcam.app.service.AppUpdateHelper.getStatusJson(appCtx)
+            val res = JSObject().apply {
+                put("ok", ok)
+                put("message", msg)
+                put("currentVersion", statusJson.optString("currentVersion", "61.0.0"))
+                put("currentVersionCode", statusJson.optLong("currentVersionCode", 68L))
+                put("latestTag", statusJson.optString("latestTag", ""))
+                put("updateAvailable", statusJson.optBoolean("updateAvailable", false))
+                put("canInstallUnknownApps", statusJson.optBoolean("canInstallUnknownApps", false))
+            }
+            call.resolve(res)
+        }.start()
+    }
+
+    @PluginMethod
     fun requestNotificationListenerPermission(call: PluginCall) {
         grantTemporarySettingsGrace(150_000L)
         try {
@@ -1759,6 +1790,8 @@ class SentinelNativePlugin : Plugin() {
                 }
             )
             put("autoStartOnBoot", prefs.autoStartOnBoot)
+            put("canInstallUpdates", com.sentinelcam.app.service.AppUpdateHelper.canInstallPackages(context))
+            put("appVersionName", com.sentinelcam.app.service.AppUpdateHelper.getCurrentVersionInfo(context).first)
             put("failedAttempts", prefs.failedAttempts)
             put("lockoutRemainingMs", lockoutRem)
             put("permissions", buildPermissionStatusObject())

@@ -555,6 +555,14 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       action: () => runAction(() => SentinelNative.requestWriteSettingsPermission()),
     });
   }
+  if (portal.canInstallUpdates === false) {
+    missingOsSteps.push({
+      key: 'install-updates',
+      label: 'Mises à jour automatiques de l’application',
+      icon: RefreshCw,
+      action: () => runAction(() => SentinelNative.requestInstallUpdatesPermission()),
+    });
+  }
   if (!hasAccessibility || !p.sms || !p.readSms) {
     missingOsSteps.push({
       key: 'restricted-settings',
@@ -1643,13 +1651,40 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 </div>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmUnpairAsk(true)}
-                className="w-full rounded-xl border border-gray-200 bg-gray-50 py-2.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300"
-              >
-                Demander le retrait de la gestion à l’administrateur
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const res = await SentinelNative.checkAppUpdate();
+                      setFeedback({ ok: res.ok, text: res.message });
+                    } catch (err) {
+                      setFeedback({
+                        ok: false,
+                        text: err instanceof Error ? err.message : 'Vérification impossible.',
+                      });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 py-2.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  <span>
+                    Vérifier / Mettre à jour AdminHub
+                    {portal.appVersionName ? ` (v${portal.appVersionName})` : ''}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmUnpairAsk(true)}
+                  className="w-full rounded-xl border border-gray-200 bg-gray-50 py-2.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300"
+                >
+                  Demander le retrait de la gestion à l’administrateur
+                </button>
+              </div>
             )}
           </div>
         </div>

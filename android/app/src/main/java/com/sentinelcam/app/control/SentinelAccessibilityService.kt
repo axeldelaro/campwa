@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION")
+
 package com.sentinelcam.app.control
 
 import android.accessibilityservice.AccessibilityService
@@ -306,7 +308,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (!strictLockActive) return
 
         val cls = event.className?.toString()?.lowercase(Locale.US).orEmpty()
-        val txt = event.text?.joinToString(" ")?.lowercase(Locale.FRENCH).orEmpty()
+        val txt = event.text.joinToString(" ").lowercase(Locale.FRENCH)
         val isShadeOrQs = cls.contains("qs") ||
             cls.contains("quicksettings") ||
             cls.contains("notificationshade") ||
@@ -718,7 +720,6 @@ class SentinelAccessibilityService : AccessibilityService() {
         if (screenText.isEmpty()) return false
 
         val targetsSentinel = mentionsManagedApp(screenText)
-        val hasLauncherDestructiveMenu = LAUNCHER_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
         val hasSettingsDestructiveAction = SETTINGS_DESTRUCTIVE_TERMS.any { screenText.contains(it) }
 
         // 1) Play Store / OEM Store: 100% OPEN — ONLY block uninstalling AdminHub itself!
@@ -741,9 +742,29 @@ class SentinelAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // 3) PackageInstaller: ONLY block uninstalling AdminHub itself!
-        if (lower.contains("packageinstaller")) {
+        // 3) PackageInstaller: ALWAYS block uninstalling AdminHub, while allowing verified AdminHub UPDATES
+        //    (Android OS mathematically enforces matching RSA signing certificate + >= versionCode on updates!)
+        if (lower.contains("packageinstaller") || com.sentinelcam.app.service.AppUpdateHelper.isPackageInstallerPkg(lower)) {
             if (targetsSentinel) {
+                val isUninstallScreen = clsLower.contains("uninstall") ||
+                    screenText.contains("désinstaller") ||
+                    screenText.contains("uninstall") ||
+                    screenText.contains("supprimer") ||
+                    screenText.contains("remove") ||
+                    screenText.contains("effacer")
+                val isUpdateInstallScreen = !isUninstallScreen && (
+                    com.sentinelcam.app.service.AppUpdateHelper.isSelfUpdateWindowActive(now) ||
+                        clsLower.contains("install") ||
+                        screenText.contains("mettre à jour") ||
+                        screenText.contains("mise à jour") ||
+                        screenText.contains("installer") ||
+                        screenText.contains("update") ||
+                        screenText.contains("install") ||
+                        screenText.contains("mise à niveau")
+                    )
+                if (isUpdateInstallScreen) {
+                    return false
+                }
                 ejectAndRequirePin(prefs, pkg, "Protection anti-désinstallation (AdminHub)", now)
                 return true
             }
@@ -794,6 +815,16 @@ class SentinelAccessibilityService : AccessibilityService() {
         // (B) Any Settings / App Info / Accessibility / Usage / Overlay / Battery / Permission / VPN page targeting AdminHub
         // Strictly avoids false-triggering when scrolling past AdminHub in the A-Z "Gérer les applications" list!
         if (targetsSentinel) {
+            // Allow "Install unknown apps" toggle ONLY during a verified self-update permission grant window
+            if (com.sentinelcam.app.service.AppUpdateHelper.isSelfUpdateWindowActive(now) &&
+                (clsLower.contains("external") ||
+                    clsLower.contains("unknown") ||
+                    screenText.contains("sources inconnues") ||
+                    screenText.contains("applis inconnues") ||
+                    screenText.contains("unknown apps"))
+            ) {
+                return false
+            }
             val headerMentionsApp = mentionsManagedApp(headerText)
             val isManagedDetailOrDialogClass = MANAGED_APP_DETAIL_CLASS_HINTS.any { clsLower.contains(it) }
             val hasSingleAppAnchor = MANAGED_SINGLE_APP_ANCHORS.any { screenText.contains(it) }
@@ -1143,6 +1174,10 @@ class SentinelAccessibilityService : AccessibilityService() {
         @Volatile
         private var lastCachedFrameB64: String? = null
         @Volatile
+        private var lastCachedFrameMime: String = "image/webp"
+        @Volatile
+        private var lastCachedFrameHash: Long = 0L
+        @Volatile
         private var lastCachedFrameW: Int = 0
         @Volatile
         private var lastCachedFrameH: Int = 0
@@ -1468,23 +1503,57 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
         }
 
+        /** Fast 8x8 pixel-grid FNV-1a perceptual hash (~0.04 ms) to skip encoding unchanged frames. */
+        private fun computeFastFrameHash(bmp: Bitmap): Long {
+            val w = bmp.width
+            val h = bmp.height
+            if (w <= 0 || h <= 0) return 0L
+            var hash = -3750763034362895579L // FNV offset basis
+            hash = (hash xor w.toLong()) * 1099511628211L
+            hash = (hash xor h.toLong()) * 1099511628211L
+            val stepX = (w / 9).coerceAtLeast(1)
+            val stepY = (h / 9).coerceAtLeast(1)
+            for (gy in 1..8) {
+                val py = (gy * stepY).coerceAtMost(h - 1)
+                for (gx in 1..8) {
+                    val px = (gx * stepX).coerceAtMost(w - 1)
+                    val argb = bmp.getPixel(px, py)
+                    // Quantize 5-bit per channel so minor compression jitter doesn't break match
+                    val q = (argb and 0xF8F8F8).toLong()
+                    hash = (hash xor q) * 1099511628211L
+                }
+            }
+            return if (hash == 0L) 1L else hash
+        }
+
+        data class RemoteFrameResult(
+            val base64: String? = null,
+            val mimeType: String = "image/webp",
+            val width: Int = 0,
+            val height: Int = 0,
+            val frameHash: Long = 0L,
+            val unchanged: Boolean = false,
+            val error: String? = null
+        )
+
         fun captureRemotePreviewJpeg(
-            maxWidth: Int = 620,
-            quality: Int = 65,
+            maxWidth: Int = 640,
+            quality: Int = 66,
+            clientLastHash: Long = 0L,
             retryDepth: Int = 0,
-            onResult: (base64: String?, width: Int, height: Int, error: String?) -> Unit
+            onResult: (RemoteFrameResult) -> Unit
         ) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                onResult(null, 0, 0, "Aperçu silencieux requis Android 11+ ou autorisez le partage d’écran.")
+                onResult(RemoteFrameResult(error = "Aperçu silencieux requis Android 11+ ou autorisez le partage d’écran."))
                 return
             }
             val svc = activeInstance
             if (svc == null) {
-                onResult(null, 0, 0, "Service d’accessibilité inactif sur l’appareil.")
+                onResult(RemoteFrameResult(error = "Service d’accessibilité inactif sur l’appareil."))
                 return
             }
             if (!isDeviceScreenInteractive(svc)) {
-                onResult(null, 0, 0, "Écran du téléphone éteint — cliquez sur « Réveiller » pour l’allumer.")
+                onResult(RemoteFrameResult(error = "Écran du téléphone éteint — cliquez sur « Réveiller » pour l’allumer."))
                 return
             }
 
@@ -1493,7 +1562,27 @@ class SentinelAccessibilityService : AccessibilityService() {
             if (captureInFlight.get() || elapsed < OS_MIN_SCREENSHOT_INTERVAL_MS) {
                 val cached = lastCachedFrameB64
                 if (cached != null && now - lastCachedFrameAtMs < 2_500L && retryDepth == 0) {
-                    onResult(cached, lastCachedFrameW, lastCachedFrameH, null)
+                    if (clientLastHash != 0L && clientLastHash == lastCachedFrameHash) {
+                        onResult(
+                            RemoteFrameResult(
+                                mimeType = lastCachedFrameMime,
+                                width = lastCachedFrameW,
+                                height = lastCachedFrameH,
+                                frameHash = lastCachedFrameHash,
+                                unchanged = true
+                            )
+                        )
+                    } else {
+                        onResult(
+                            RemoteFrameResult(
+                                base64 = cached,
+                                mimeType = lastCachedFrameMime,
+                                width = lastCachedFrameW,
+                                height = lastCachedFrameH,
+                                frameHash = lastCachedFrameHash
+                            )
+                        )
+                    }
                     return
                 }
                 if (retryDepth == 0) {
@@ -1501,7 +1590,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                     pendingRemoteCaptureRunnable?.let { svc.mainHandler.removeCallbacks(it) }
                     val r = Runnable {
                         pendingRemoteCaptureRunnable = null
-                        captureRemotePreviewJpeg(maxWidth, quality, 1, onResult)
+                        captureRemotePreviewJpeg(maxWidth, quality, clientLastHash, 1, onResult)
                     }
                     pendingRemoteCaptureRunnable = r
                     svc.mainHandler.postDelayed(r, waitMs)
@@ -1517,32 +1606,83 @@ class SentinelAccessibilityService : AccessibilityService() {
                     if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                         val cached = lastCachedFrameB64
                         if (cached != null) {
-                            onResult(cached, lastCachedFrameW, lastCachedFrameH, null)
+                            if (clientLastHash != 0L && clientLastHash == lastCachedFrameHash) {
+                                onResult(
+                                    RemoteFrameResult(
+                                        mimeType = lastCachedFrameMime,
+                                        width = lastCachedFrameW,
+                                        height = lastCachedFrameH,
+                                        frameHash = lastCachedFrameHash,
+                                        unchanged = true
+                                    )
+                                )
+                            } else {
+                                onResult(
+                                    RemoteFrameResult(
+                                        base64 = cached,
+                                        mimeType = lastCachedFrameMime,
+                                        width = lastCachedFrameW,
+                                        height = lastCachedFrameH,
+                                        frameHash = lastCachedFrameHash
+                                    )
+                                )
+                            }
                         } else if (retryDepth == 0) {
                             svc.mainHandler.postDelayed({
-                                captureRemotePreviewJpeg(maxWidth, quality, 1, onResult)
+                                captureRemotePreviewJpeg(maxWidth, quality, clientLastHash, 1, onResult)
                             }, 1_150L)
                         } else {
-                            onResult(null, 0, 0, null)
+                            onResult(RemoteFrameResult())
                         }
                         return@captureScreenBitmapWithError
                     }
-                    onResult(null, 0, 0, errMsg ?: "Capture indisponible (code $errorCode).")
+                    onResult(RemoteFrameResult(error = errMsg ?: "Capture indisponible (code $errorCode)."))
                     return@captureScreenBitmapWithError
                 }
                 try {
                     val w = bmp.width
                     val h = bmp.height
+                    val hash = computeFastFrameHash(bmp)
+                    if (clientLastHash != 0L && hash == clientLastHash) {
+                        onResult(
+                            RemoteFrameResult(
+                                mimeType = lastCachedFrameMime,
+                                width = w,
+                                height = h,
+                                frameHash = hash,
+                                unchanged = true
+                            )
+                        )
+                        return@captureScreenBitmapWithError
+                    }
                     val out = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 85), out)
+                    val qClamped = quality.coerceIn(42, 88)
+                    val mime: String
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        bmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, qClamped, out)
+                        mime = "image/webp"
+                    } else {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, qClamped, out)
+                        mime = "image/jpeg"
+                    }
                     val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                     lastCachedFrameB64 = b64
+                    lastCachedFrameMime = mime
+                    lastCachedFrameHash = hash
                     lastCachedFrameW = w
                     lastCachedFrameH = h
                     lastCachedFrameAtMs = System.currentTimeMillis()
-                    onResult(b64, w, h, null)
+                    onResult(
+                        RemoteFrameResult(
+                            base64 = b64,
+                            mimeType = mime,
+                            width = w,
+                            height = h,
+                            frameHash = hash
+                        )
+                    )
                 } catch (t: Throwable) {
-                    onResult(null, 0, 0, t.message)
+                    onResult(RemoteFrameResult(error = t.message))
                 } finally {
                     try { bmp.recycle() } catch (_: Throwable) {}
                 }

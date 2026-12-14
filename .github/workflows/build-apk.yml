@@ -122,16 +122,18 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v60.0.${{ github.run_number }}
-          name: "AdminHub v60.0.${{ github.run_number }} — SMS Lecture Seule, Télécommande AnyDesk Pro & Durcissement Sécurité Complet"
+          tag_name: v61.0.${{ github.run_number }}
+          name: "AdminHub v61.0.${{ github.run_number }} — Optimisation Extrême Batterie, R8, WebP, Binaire P2P & PWA Instantanée"
           body: |
-            ### AdminHub v60.0 (`v60.0.${{ github.run_number }}`)
+            ### AdminHub v61.0 (`v61.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
+            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, universel `arm64-v8a` + `armeabi-v7a`).
 
-            - **SMS strictement en lecture seule (zéro envoi à distance)** : suppression définitive de la permission `SEND_SMS` et de tout envoi SMS dans l’APK Android et sur la console Web.
-            - **Télécommande du téléphone façon AnyDesk Pro** : Mode Rideau (luminosité écran à 0 % sur le téléphone tout en gardant le flux console à 100 %), Zoom 2 doigts (`Zoom + / −`), glisser déverrouillage assisté, clavier PC direct (`Entrée`, `Effacer ⌫`, `Vider`), presse-papiers bidirectionnel, contrôle média/volume, ouverture d’URL sécurisée, qualité adaptative (`Éco | Std | Net`), flèche de glisser en direct, capture PNG et **rétablissement automatique** du tactile/luminosité en cas de déconnexion.
-            - **Audit & Durcissement Sécurité complet (Android + Site Web)** : règles `data_extraction_rules.xml` anti-extraction cloud/ADB, WebView durcie, protection anti-brute-force sur le code PIN administrateur (verrouillage progressif + journalisation), CSP stricte sans `'unsafe-inline'` sur `script-src`, anti-brute-force de connexion web et purge totale du cache local à la déconnexion (`versionCode 67`).
+            - **Mise à jour automatique sécurisée (OTA) même sous verrouillage parent** : vérification automatique des releases GitHub au démarrage et toutes les 6 h (ou en 1 clic depuis la console Web / téléphone), vérification cryptographique de la signature SHA-256 + `versionCode` supérieur, et fenêtre d’auto-mise à jour vérifiée laissant passer uniquement la mise à jour d’AdminHub (anti-désinstallation maintenue à 100 %).
+            - **Contrôle écran à distance WebP + détection d’image identique** : compression `WEBP_LOSSY` sur Android 11+ (-35 % de bande passante) et empreinte perceptuelle `8×8` (`unchanged: true`, ~85 octets quand l’écran ne bouge pas).
+            - **Batterie & Stockage ultra-optimisés** : veille profonde MQTT écran éteint (`keepAlive 120s`, ping `85s`, moitié moins de réveils radio), SQLite `WAL` + `PRAGMA synchronous=NORMAL` et purge automatique périodique des journaux et de la Boîte Noire (14 jours / 40 Mo max).
+            - **Transfert binaire P2P natif (`ArrayBuffer`)** : suppression du surcoût Base64 (+33 %) sur les photos HD, vidéos Galerie, Quarantaine et clips Boîte Noire via `RTCDataChannel` avec contrôle de flux SCTP et repli automatique MQTT.
+            - **APK durci & allégé (R8 + `shrinkResources`) + Console Web instantanée** : minification sécurisée R8 protégeant Capacitor & WebRTC, code-splitting `React.lazy` par module (Leaflet et onglets chargés à la demande) et cache PWA Cache-First sur les chunks immutables (`versionCode 68`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

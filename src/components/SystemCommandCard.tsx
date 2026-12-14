@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { HardDrive, RefreshCw, Smartphone, Sun, Volume2, Wifi } from 'lucide-react';
+import { Download, HardDrive, RefreshCw, ShieldCheck, Smartphone, Sun, Volume2, Wifi } from 'lucide-react';
 import type { DataSystemStatusMsg } from '../types/sentinel';
 
 interface SystemCommandCardProps {
@@ -9,6 +9,7 @@ interface SystemCommandCardProps {
   onSetVolume: (stream: 'music' | 'ring' | 'alarm', percent: number) => Promise<void>;
   onSetRinger: (mode: 'normal' | 'vibrate' | 'silent') => Promise<void>;
   onSetBrightness: (percent: number) => Promise<void>;
+  onCheckAppUpdate?: () => Promise<void>;
 }
 
 function formatGb(mb: number): string {
@@ -23,6 +24,7 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
   onSetVolume,
   onSetRinger,
   onSetBrightness,
+  onCheckAppUpdate,
 }) => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -169,6 +171,59 @@ export const SystemCommandCard: React.FC<SystemCommandCardProps> = ({
           )}
         </div>
       </div>
+
+      {/* Verified OTA Auto-Update Card (Works even when locked by parent) */}
+      {onCheckAppUpdate && (
+        <div className="sc-card space-y-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                <Download className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-xs font-semibold text-gray-900 dark:text-white">
+                  Mise à jour automatique AdminHub (OTA)
+                </h3>
+                <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                  {data?.appUpdate
+                    ? `v${data.appUpdate.currentVersion} (build ${data.appUpdate.currentVersionCode}) · ${
+                        data.appUpdate.statusMessage || (data.appUpdate.updateAvailable ? 'Mise à jour prête' : 'À jour')
+                      }`
+                    : 'Vérification automatique toutes les 6h — autorisée même sous verrouillage'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={busyAction !== null || Boolean(data?.appUpdate?.downloading)}
+              onClick={() => void runCmd('check_update', onCheckAppUpdate)}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-45"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  busyAction === 'check_update' || data?.appUpdate?.downloading ? 'animate-spin' : ''
+                }`}
+              />
+              <span>
+                {data?.appUpdate?.updateAvailable ? 'Installer la mise à jour' : 'Vérifier / Mettre à jour'}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
+              <ShieldCheck className="h-3 w-3" />
+              Signature SHA-256 vérifiée · Anti-désinstallation maintenue
+            </span>
+            {data?.appUpdate && !data.appUpdate.canInstallUnknownApps && (
+              <span className="rounded-lg bg-amber-50 px-2 py-1 font-medium text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
+                Sources inconnues à autoriser 1 fois sur le téléphone
+              </span>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

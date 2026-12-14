@@ -94,6 +94,7 @@ object BlackboxRecorderHelper {
     }
 
     fun buildStatusJson(context: Context, requestId: String = "", error: String? = null): JSONObject {
+        pruneOldClips(context)
         synchronized(lock) {
             val dir = getVaultDir(context)
             val raw = readIndex(context)
@@ -162,6 +163,7 @@ object BlackboxRecorderHelper {
             if (isRecording) {
                 return Pair(false, "Un enregistrement boîte noire est déjà en cours.")
             }
+            pruneOldClipsLocked(appCtx)
             val id = "bb_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(5)}"
             val ext = if (cleanMode == "video") "mp4" else "m4a"
             val outFile = File(getVaultDir(appCtx), "$id.$ext")
@@ -433,7 +435,70 @@ object BlackboxRecorderHelper {
         }
     }
 
-    fun readClipBase64(context: Context, clipId: String): Triple<String?, String, String?> {
+    /**
+     * Rolling storage hygiene: deletes clips older than 14 days, orphan files, or oldest clips above 40 MB.
+     */
+    fun pruneOldClips(
+        context: Context,
+        maxAgeDays: Int = 14,
+        maxTotalBytes: Long = 40L * 1024L * 1024L
+    ) {
+        synchronized(lock) {
+            pruneOldClipsLocked(context, maxAgeDays, maxTotalBytes)
+        }
+    }
+
+    private fun pruneOldClipsLocked(
+        context: Context,
+        maxAgeDays: Int = 14,
+        maxTotalBytes: Long = 40L * 1024L * 1024L
+    ) {
+        try {
+            val dir = getVaultDir(context)
+            val cutoffMs = System.currentTimeMillis() - maxAgeDays.coerceAtLeast(1) * 24L * 3600L * 1000L
+            val activeName = activeOutputFile?.name
+            val raw = readIndex(context)
+            val keptEntries = ArrayList<JSONObject>()
+            val referencedNames = HashSet<String>()
+            var totalBytes = 0L
+
+            for (i in 0 until raw.length()) {
+                val o = raw.optJSONObject(i) ?: continue
+                val fileName = o.optString("file", "")
+                if (fileName.isEmpty()) continue
+                val f = File(dir, fileName)
+                if (!f.exists() || f.length() <= 0L) continue
+                val startedAt = o.optLong("startedAt", f.lastModified())
+                val isTooOld = startedAt < cutoffMs && fileName != activeName
+                val isOverBudget = (totalBytes + f.length()) > maxTotalBytes && keptEntries.isNotEmpty() && fileName != activeName
+                if (isTooOld || isOverBudget) {
+                    try { f.delete() } catch (_: Throwable) {}
+                } else {
+                    keptEntries.add(o)
+                    referencedNames.add(fileName)
+                    totalBytes += f.length()
+                }
+            }
+
+            if (keptEntries.size != raw.length()) {
+                val next = JSONArray()
+                for (o in keptEntries) next.put(o)
+                writeIndex(context, next)
+            }
+
+            // Clean up any orphaned media files left behind after crash
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name != "index.json" && f.name != activeName && !referencedNames.contains(f.name)) {
+                    if (System.currentTimeMillis() - f.lastModified() > 10 * 60 * 1000L) {
+                        try { f.delete() } catch (_: Throwable) {}
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun readClipBytes(context: Context, clipId: String): Triple<ByteArray?, String, String?> {
         synchronized(lock) {
             val dir = getVaultDir(context)
             val idx = readIndex(context)
@@ -447,8 +512,7 @@ object BlackboxRecorderHelper {
                         return Triple(null, mime, "Clip trop volumineux (> 24 Mo).")
                     }
                     return try {
-                        val b64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
-                        Triple(b64, mime, null)
+                        Triple(f.readBytes(), mime, null)
                     } catch (t: Throwable) {
                         Triple(null, mime, t.message)
                     }
@@ -456,5 +520,10 @@ object BlackboxRecorderHelper {
             }
             return Triple(null, "audio/mp4", "Enregistrement introuvable.")
         }
+    }
+
+    fun readClipBase64(context: Context, clipId: String): Triple<String?, String, String?> {
+        val (bytes, mime, err) = readClipBytes(context, clipId)
+        return Triple(bytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }, mime, err)
     }
 }

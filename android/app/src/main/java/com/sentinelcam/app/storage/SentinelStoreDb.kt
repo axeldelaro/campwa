@@ -26,6 +26,8 @@ class SentinelStoreDb private constructor(context: Context) : SQLiteOpenHelper(
         super.onConfigure(db)
         try {
             db.enableWriteAheadLogging()
+            db.execSQL("PRAGMA synchronous = NORMAL")
+            db.execSQL("PRAGMA temp_store = MEMORY")
         } catch (_: Throwable) {
         }
     }
@@ -305,6 +307,26 @@ class SentinelStoreDb private constructor(context: Context) : SQLiteOpenHelper(
             val db = writableDatabase
             db.delete("security_events", null, null)
             db.delete("audit_logs", null, null)
+            db.delete("dns_logs", null, null)
+            db.delete("block_attempts", null, null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Rolling maintenance prune (called every ~6h in background):
+     * keeps WAL file compact and prevents unbounded disk growth over months of use.
+     */
+    fun pruneExpiredRecords(now: Long = System.currentTimeMillis()) {
+        try {
+            val db = writableDatabase
+            val cutoff30d = (now - RETENTION_MS).toString()
+            val cutoff14d = (now - 14L * 24L * 3600L * 1000L).toString()
+            db.delete("security_events", "ts < ?", arrayOf(cutoff30d))
+            db.delete("audit_logs", "ts < ?", arrayOf(cutoff30d))
+            db.delete("block_attempts", "ts < ?", arrayOf(cutoff30d))
+            db.delete("dns_logs", "ts < ?", arrayOf(cutoff14d))
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { }
         } catch (_: Throwable) {
         }
     }

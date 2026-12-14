@@ -1,11 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { BellRing, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
-import { AndroidEmitterView } from './components/AndroidEmitterView';
-import { ControlStationView } from './components/ControlStationView';
 import { HeaderBar } from './components/HeaderBar';
 import { normalizePairingCode } from './crypto/cryptoEngine';
 import { isAndroidNativeApp } from './native/sentinelPlugin';
 import { warmUpSignalingPool, type BrokerHealth } from './services/signalingService';
+
+const AndroidEmitterView = lazy(() =>
+  import('./components/AndroidEmitterView').then((m) => ({ default: m.AndroidEmitterView }))
+);
+const ControlStationView = lazy(() =>
+  import('./components/ControlStationView').then((m) => ({ default: m.ControlStationView }))
+);
 
 const APK_RELEASE_URL = 'https://github.com/axeldelaro/campwa/releases/latest';
 
@@ -150,15 +155,26 @@ export const App: React.FC = () => {
         )}
 
         <main>
-          {nativeAndroid ? (
-            <AndroidEmitterView isNativeAndroid={true} />
-          ) : (
-            <ControlStationView
-              onBrokerHealthChange={handleBrokerHealth}
-              onSessionOpenChange={setInChildSession}
-              initialCode={sharedAccessCode}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="flex min-h-[60vh] items-center justify-center p-6">
+                <div className="flex items-center gap-2.5 rounded-2xl border border-gray-200 bg-white px-4 py-3 text-xs font-medium text-gray-600 shadow-sm dark:border-white/10 dark:bg-[#131722] dark:text-gray-300">
+                  <RefreshCw className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" />
+                  <span>Chargement de l’espace…</span>
+                </div>
+              </div>
+            }
+          >
+            {nativeAndroid ? (
+              <AndroidEmitterView isNativeAndroid={true} />
+            ) : (
+              <ControlStationView
+                onBrokerHealthChange={handleBrokerHealth}
+                onSessionOpenChange={setInChildSession}
+                initialCode={sharedAccessCode}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
     </AppErrorBoundary>

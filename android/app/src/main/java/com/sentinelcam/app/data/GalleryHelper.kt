@@ -618,7 +618,7 @@ object GalleryHelper {
         }
     }
 
-    fun loadQuarantineMediaBase64(context: Context, qId: String): Triple<String?, String, String?> {
+    fun loadQuarantineMediaBytes(context: Context, qId: String): Triple<ByteArray?, String, String?> {
         val dir = getQuarantineDir(context)
         val idx = readQuarantineIndex(context)
         var targetObj: JSONObject? = null
@@ -639,7 +639,7 @@ object GalleryHelper {
             }
             return try {
                 val mime = obj.optString("mimeType", "video/mp4").ifBlank { "video/mp4" }
-                Triple(Base64.encodeToString(f.readBytes(), Base64.NO_WRAP), mime, null)
+                Triple(f.readBytes(), mime, null)
             } catch (t: Throwable) {
                 Triple(null, "video/mp4", "Erreur lecture vidéo : ${t.message}")
             }
@@ -658,10 +658,15 @@ object GalleryHelper {
             val out = ByteArrayOutputStream()
             raw.compress(Bitmap.CompressFormat.JPEG, 76, out)
             raw.recycle()
-            Triple(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), "image/jpeg", null)
+            Triple(out.toByteArray(), "image/jpeg", null)
         } catch (t: Throwable) {
             Triple(null, "image/jpeg", "Erreur lecture quarantaine : ${t.message}")
         }
+    }
+
+    fun loadQuarantineMediaBase64(context: Context, qId: String): Triple<String?, String, String?> {
+        val (bytes, mime, err) = loadQuarantineMediaBytes(context, qId)
+        return Triple(bytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }, mime, err)
     }
 
     fun loadQuarantinePhotoBase64(context: Context, qId: String): Pair<String?, String?> {
@@ -782,7 +787,7 @@ object GalleryHelper {
         return compressThumbBitmap(bmp)
     }
 
-    fun loadHighResMediaBase64(context: Context, mediaIdStr: String): Triple<String?, String, String?> {
+    fun loadHighResMediaBytes(context: Context, mediaIdStr: String): Triple<ByteArray?, String, String?> {
         if (!hasGalleryPermission(context)) {
             return Triple(null, "image/jpeg", "Autorisation Galerie manquante.")
         }
@@ -849,7 +854,7 @@ object GalleryHelper {
                 if (bytes.size > 24 * 1024 * 1024) {
                     return Triple(null, mimeType, "Vidéo trop volumineuse (> 24 Mo).")
                 }
-                Triple(Base64.encodeToString(bytes, Base64.NO_WRAP), mimeType, null)
+                Triple(bytes, mimeType, null)
             } catch (t: Throwable) {
                 Triple(null, mimeType, "Erreur chargement vidéo : ${t.message}")
             }
@@ -885,10 +890,15 @@ object GalleryHelper {
             bmp.compress(Bitmap.CompressFormat.JPEG, 74, out)
             if (bmp !== raw) bmp.recycle()
             raw.recycle()
-            Triple(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), "image/jpeg", null)
+            Triple(out.toByteArray(), "image/jpeg", null)
         } catch (t: Throwable) {
             Triple(null, "image/jpeg", "Erreur chargement photo : ${t.message}")
         }
+    }
+
+    fun loadHighResMediaBase64(context: Context, mediaIdStr: String): Triple<String?, String, String?> {
+        val (bytes, mime, err) = loadHighResMediaBytes(context, mediaIdStr)
+        return Triple(bytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }, mime, err)
     }
 
     fun loadHighResPhotoBase64(context: Context, mediaIdStr: String): Pair<String?, String?> {
