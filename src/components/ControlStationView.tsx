@@ -535,7 +535,20 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         if (data.error) setControlFeedback({ ok: false, text: data.error });
       },
       onRemoteScreenFrameData: (frame) => {
-        setRemoteScreenFrame(frame);
+        setRemoteScreenFrame((prev) => {
+          if (frame.base64) {
+            return { ...frame, error: undefined };
+          }
+          if (prev?.base64) {
+            return {
+              ...prev,
+              ts: frame.ts,
+              touchMuted: frame.touchMuted ?? prev.touchMuted,
+              error: frame.error,
+            };
+          }
+          return frame;
+        });
       },
       onFamilyChatData: (messages) => {
         setFamilyChatLoading(false);

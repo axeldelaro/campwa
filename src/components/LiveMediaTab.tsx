@@ -21,6 +21,7 @@ import {
   Send,
   ShieldOff,
   Square,
+  Sun,
   Type,
   Video,
   Volume2,
@@ -123,6 +124,9 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const gestureSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const lastFrameReqAtRef = useRef<number>(0);
+  const lastWheelAtRef = useRef<number>(0);
+  const nextFrameTimerRef = useRef<number | null>(null);
   const pointerDownRef = useRef<{
     pointerId: number;
     normX: number;
@@ -147,7 +151,6 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     onChangeView?.(next);
     if (next === 'remote' && canControlScreen && !(isStreaming && mediaMode === 'screen')) {
       setSilentLiveActive(true);
-      void onSendRemoteControl?.({ action: 'get_frame', maxWidth: 640 });
     }
   };
 
@@ -157,29 +160,76 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       ? optimisticTouchMuted
       : Boolean(telemetry?.remoteTouchMuted);
 
-  // Silent Android 11+ Accessibility frame loop (~900ms when active and not using WebRTC screen)
+  const requestFreshFrameRespectingCooldown = (minDelayMs = 0) => {
+    if (isWebRtcScreen || !onSendRemoteControl) return;
+    if (nextFrameTimerRef.current !== null) {
+      window.clearTimeout(nextFrameTimerRef.current);
+      nextFrameTimerRef.current = null;
+    }
+    const elapsed = Date.now() - lastFrameReqAtRef.current;
+    const waitMs = Math.max(minDelayMs, 1_220 - elapsed);
+    nextFrameTimerRef.current = window.setTimeout(() => {
+      nextFrameTimerRef.current = null;
+      if (document.hidden) return;
+      lastFrameReqAtRef.current = Date.now();
+      void onSendRemoteControl({ action: 'get_frame', maxWidth: 640 });
+    }, waitMs);
+  };
+
+  // Sequential Android 11+ Accessibility frame loop (>= 1220ms spacing so Android OS never rate-limits!)
   useEffect(() => {
     if (view !== 'remote' || !silentLiveActive || isWebRtcScreen || !onSendRemoteControl) {
+      if (nextFrameTimerRef.current !== null) {
+        window.clearTimeout(nextFrameTimerRef.current);
+        nextFrameTimerRef.current = null;
+      }
       return;
     }
-    void onSendRemoteControl({ action: 'get_frame', maxWidth: 640 });
-    const intervalMs = p2pOpen ? 780 : 1100;
-    const id = window.setInterval(() => {
-      if (!document.hidden) {
+    requestFreshFrameRespectingCooldown(0);
+    const watchdog = window.setInterval(() => {
+      if (document.hidden) return;
+      if (Date.now() - lastFrameReqAtRef.current >= 4_200) {
+        lastFrameReqAtRef.current = Date.now();
         void onSendRemoteControl({ action: 'get_frame', maxWidth: 640 });
       }
-    }, intervalMs);
-    return () => window.clearInterval(id);
-  }, [view, silentLiveActive, isWebRtcScreen, p2pOpen, onSendRemoteControl]);
+    }, 2_200);
+    return () => {
+      window.clearInterval(watchdog);
+      if (nextFrameTimerRef.current !== null) {
+        window.clearTimeout(nextFrameTimerRef.current);
+        nextFrameTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, silentLiveActive, isWebRtcScreen, onSendRemoteControl]);
+
+  // Whenever a frame arrives from the phone, schedule the next sequential frame cleanly
+  useEffect(() => {
+    if (view !== 'remote' || !silentLiveActive || isWebRtcScreen || !remoteFrame?.ts) return;
+    requestFreshFrameRespectingCooldown(p2pOpen ? 1_180 : 1_350);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteFrame?.ts, view, silentLiveActive, isWebRtcScreen, p2pOpen]);
 
   const scheduleQuickFrameRefresh = () => {
-    if (isWebRtcScreen || !onSendRemoteControl) return;
-    window.setTimeout(() => {
-      void onSendRemoteControl({ action: 'get_frame', maxWidth: 640 });
-    }, 240);
-    window.setTimeout(() => {
-      void onSendRemoteControl({ action: 'get_frame', maxWidth: 640 });
-    }, 680);
+    requestFreshFrameRespectingCooldown(320);
+  };
+
+  const handleWheelScroll = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (view !== 'remote' || !canControlScreen || !onSendRemoteControl) return;
+    const now = Date.now();
+    if (now - lastWheelAtRef.current < 420) return;
+    if (Math.abs(e.deltaY) < 8) return;
+    lastWheelAtRef.current = now;
+    const scrollDown = e.deltaY > 0;
+    void onSendRemoteControl({
+      action: 'swipe',
+      x: 0.5,
+      y: scrollDown ? 0.72 : 0.3,
+      x2: 0.5,
+      y2: scrollDown ? 0.28 : 0.74,
+      durationMs: 220,
+    });
+    scheduleQuickFrameRefresh();
   };
 
   const computeNormalizedCoords = (
@@ -405,13 +455,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
               {!isWebRtcScreen ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    const next = !silentLiveActive;
-                    setSilentLiveActive(next);
-                    if (next) {
-                      void onSendRemoteControl?.({ action: 'get_frame', maxWidth: 640 });
-                    }
-                  }}
+                  onClick={() => setSilentLiveActive((v) => !v)}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
                     silentLiveActive
                       ? 'bg-emerald-600 text-white sc-solid-white'
@@ -431,6 +475,21 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
                   <span>Stop HD</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                disabled={!canControlScreen || !onSendRemoteControl}
+                onClick={() => {
+                  void onSendRemoteControl?.({ action: 'wake_screen' });
+                  setSilentLiveActive(true);
+                  requestFreshFrameRespectingCooldown(450);
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
+                title="Réveiller l’écran du téléphone s’il est en veille"
+              >
+                <Sun className="h-3.5 w-3.5 text-amber-500" />
+                <span className="hidden sm:inline">Réveiller</span>
+              </button>
 
               {canViewScreen && !isWebRtcScreen && (
                 <button
@@ -522,14 +581,15 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           />
         )}
 
-        {/* Interactive Touch / Long-Press / Swipe Capture Surface (#1) */}
+        {/* Interactive Touch / Long-Press / Swipe / Wheel Capture Surface (#1) */}
         {view === 'remote' && hasRemoteVisual && (
           <div
             ref={gestureSurfaceRef}
             onPointerDown={handlePointerDown}
             onPointerUp={handlePointerUp}
+            onWheel={handleWheelScroll}
             className="absolute inset-0 z-10 cursor-crosshair touch-none select-none"
-            title="Touchez pour cliquer · Maintenez pour appui long · Glissez pour scroller"
+            title="Touchez pour cliquer · Maintenez pour appui long · Glissez ou molette pour scroller"
           >
             {ripples.map((r) => (
               <span
@@ -590,10 +650,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             </p>
             <button
               type="button"
-              onClick={() => {
-                setSilentLiveActive(true);
-                void onSendRemoteControl?.({ action: 'get_frame', maxWidth: 640 });
-              }}
+              onClick={() => setSilentLiveActive(true)}
               className="mt-4 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-blue-700"
             >
               <Eye className="h-4 w-4" />

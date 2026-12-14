@@ -122,17 +122,15 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v59.0.${{ github.run_number }}
-          name: "AdminHub v59.0.${{ github.run_number }} — Télécommande Écran + Tactile Coupé, Canal P2P, Vidéos, Boîte Noire, Chat SOS & Menu Burger"
+          tag_name: v59.1.${{ github.run_number }}
+          name: "AdminHub v59.1.${{ github.run_number }} — Correctif Télécommande Écran (HardwareBuffer + Anti-RateLimit 1s + Réveil écran)"
           body: |
-            ### AdminHub v59.0 (`v59.0.${{ github.run_number }}`)
+            ### AdminHub v59.1 (`v59.1.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Télécommande tactile à distance & coupure du tactile physique (#1)** : contrôle complet de l’écran (clic, appui long, glisser, saisie clavier, touches Retour / Accueil / Récents / Notifs / Verrou) avec aperçu silencieux sans popup (Android 11+) ou flux HD WebRTC, et coupure du tactile physique sur le téléphone pendant la prise en main.
-            - **Canal direct P2P WebRTC (`RTCDataChannel`) & ouverture Zero-Wait < 150 ms (#13, #14)** : transfert P2P ultra-rapide des photos/vidéos/clips et gestes `< 25 ms`, plus hydratation instantanée depuis le cache local et l’instantané MQTT retenu chiffré AES-256-GCM.
-            - **Vidéos Galerie, Boîte noire hors-ligne & Chat chiffré + SOS Urgence (#25, #26, #28)** : lecture/quarantaine des vidéos de la galerie, enregistreur hors-ligne de clips audio (`.m4a`) et caméra (`.mp4`), messagerie directe chiffrée sans carte SIM avec bouton **SOS Urgence** + position GPS.
-            - **Console sublime avec Menu Burger (`☰`), sous-menus aérés & optimisations profondes (#15, #16, #18)** : tiroir Burger latéral, sous-menus ciblés sans aucune page surchargée, notifications système PWA + badge d’icône, veille profonde `SCREEN_OFF` (120 s) et purge du code mort Android (`versionCode 65`).
+            - **Correctif majeur Télécommande Écran (`FLAG_SECURE` faussement affiché)** : correction de la durée de vie `HardwareBuffer` avant `Bitmap.copy()`, respect strict de la cadence système Android (`1 120 ms` avec file d’attente + cache de la dernière image), diagnostic précis de chaque code d’erreur Android 11–15 et maintien de l’image affichée en cas de transition.
+            - **Bouton « Réveiller l’écran » & défilement molette PC** : allumage d’un écran éteint à distance (`wake_screen`), scroll fluide à la molette de souris et coupure du tactile physique sur le téléphone (`versionCode 66`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

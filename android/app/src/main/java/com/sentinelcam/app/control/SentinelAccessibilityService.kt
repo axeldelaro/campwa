@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Base64
 import android.view.Display
@@ -1136,6 +1137,19 @@ class SentinelAccessibilityService : AccessibilityService() {
         @Volatile
         private var lastScreenshotAtMs: Long = 0L
 
+        @Volatile
+        private var lastCachedFrameB64: String? = null
+        @Volatile
+        private var lastCachedFrameW: Int = 0
+        @Volatile
+        private var lastCachedFrameH: Int = 0
+        @Volatile
+        private var lastCachedFrameAtMs: Long = 0L
+        @Volatile
+        private var pendingRemoteCaptureRunnable: Runnable? = null
+
+        private const val OS_MIN_SCREENSHOT_INTERVAL_MS = 1_120L
+
         private val captureInFlight = AtomicBoolean(false)
         private val captureExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "SentinelA11yShot").apply { isDaemon = true }
@@ -1315,27 +1329,40 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun captureScreenBitmap(
+        private fun isDeviceScreenInteractive(context: Context): Boolean {
+            return try {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isInteractive ?: true
+            } catch (_: Throwable) {
+                true
+            }
+        }
+
+        private fun captureScreenBitmapWithError(
             maxWidth: Int = 540,
-            minIntervalMs: Long = 1_020L,
-            onResult: (Bitmap?) -> Unit
+            minIntervalMs: Long = OS_MIN_SCREENSHOT_INTERVAL_MS,
+            onResult: (bitmap: Bitmap?, errorCode: Int, errorMsg: String?) -> Unit
         ) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                onResult(null)
+                onResult(null, -1, "Aperçu silencieux requis Android 11+ ou autorisez le Flux HD.")
                 return
             }
             val svc = activeInstance
             if (svc == null) {
-                onResult(null)
+                onResult(null, -2, "Service d’accessibilité inactif sur l’appareil.")
+                return
+            }
+            if (!isDeviceScreenInteractive(svc)) {
+                onResult(null, -3, "Écran du téléphone éteint — cliquez sur « Réveiller » pour l’allumer.")
                 return
             }
             val now = System.currentTimeMillis()
             if (now - lastScreenshotAtMs < minIntervalMs) {
-                onResult(null)
+                onResult(null, ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT, null)
                 return
             }
             if (!captureInFlight.compareAndSet(false, true)) {
-                onResult(null)
+                onResult(null, ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT, null)
                 return
             }
             lastScreenshotAtMs = now
@@ -1348,18 +1375,22 @@ class SentinelAccessibilityService : AccessibilityService() {
                             var hwBmp: Bitmap? = null
                             var softBmp: Bitmap? = null
                             var finalBmp: Bitmap? = null
+                            var copyError: String? = null
                             try {
                                 val buffer = screenshot.hardwareBuffer
                                 val colorSpace = screenshot.colorSpace
+                                // CRITICAL: Keep HardwareBuffer open UNTIL AFTER hwBmp.copy() completes!
                                 try {
                                     hwBmp = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
+                                    if (hwBmp != null) {
+                                        softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                                    } else {
+                                        copyError = "Impossible d’envelopper le tampon écran."
+                                    }
                                 } finally {
-                                    try { buffer.close() } catch (_: Throwable) {}
-                                }
-                                if (hwBmp != null) {
-                                    softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
-                                    hwBmp.recycle()
+                                    try { hwBmp?.recycle() } catch (_: Throwable) {}
                                     hwBmp = null
+                                    try { buffer.close() } catch (_: Throwable) {}
                                 }
                                 if (softBmp != null) {
                                     val w = softBmp.width
@@ -1375,8 +1406,11 @@ class SentinelAccessibilityService : AccessibilityService() {
                                         finalBmp = softBmp
                                         softBmp = null
                                     }
+                                } else if (copyError == null) {
+                                    copyError = "Conversion image écran impossible."
                                 }
-                            } catch (_: Throwable) {
+                            } catch (t: Throwable) {
+                                copyError = "Erreur capture : ${t.javaClass.simpleName}"
                                 try { hwBmp?.recycle() } catch (_: Throwable) {}
                                 try { softBmp?.recycle() } catch (_: Throwable) {}
                                 try { finalBmp?.recycle() } catch (_: Throwable) {}
@@ -1384,38 +1418,114 @@ class SentinelAccessibilityService : AccessibilityService() {
                             } finally {
                                 captureInFlight.set(false)
                             }
-                            onResult(finalBmp)
+                            onResult(finalBmp, if (finalBmp != null) 0 else -4, copyError)
                         }
 
                         override fun onFailure(errorCode: Int) {
                             captureInFlight.set(false)
-                            onResult(null)
+                            if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                                lastScreenshotAtMs = System.currentTimeMillis()
+                                onResult(null, errorCode, null)
+                                return
+                            }
+                            val msg = when (errorCode) {
+                                ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS ->
+                                    "Autorisation capture non chargée (code 2) : désactivez puis réactivez le service d’accessibilité AdminHub une fois dans les Paramètres."
+                                6 -> // ERROR_TAKE_SCREENSHOT_SECURE_WINDOW (API 34+)
+                                    "Application protégée par Android (FLAG_SECURE) — les clics et touches Retour/Accueil restent actifs."
+                                ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR ->
+                                    if (!isDeviceScreenInteractive(svc)) {
+                                        "Écran du téléphone éteint — cliquez sur « Réveiller » pour l’allumer."
+                                    } else {
+                                        "Capture en transition (code 1) — nouvelle tentative automatique…"
+                                    }
+                                ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY,
+                                ERROR_TAKE_SCREENSHOT_INVALID_WINDOW ->
+                                    "Transition d’écran en cours (code $errorCode)…"
+                                else ->
+                                    "Capture momentanément indisponible (code $errorCode)."
+                            }
+                            onResult(null, errorCode, msg)
                         }
                     }
                 )
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
                 captureInFlight.set(false)
-                onResult(null)
+                onResult(null, -5, "Exception capture : ${t.message ?: t.javaClass.simpleName}")
+            }
+        }
+
+        fun captureScreenBitmap(
+            maxWidth: Int = 540,
+            minIntervalMs: Long = OS_MIN_SCREENSHOT_INTERVAL_MS,
+            onResult: (Bitmap?) -> Unit
+        ) {
+            captureScreenBitmapWithError(maxWidth = maxWidth, minIntervalMs = minIntervalMs) { bmp, _, _ ->
+                onResult(bmp)
             }
         }
 
         fun captureRemotePreviewJpeg(
             maxWidth: Int = 620,
             quality: Int = 65,
+            retryDepth: Int = 0,
             onResult: (base64: String?, width: Int, height: Int, error: String?) -> Unit
         ) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 onResult(null, 0, 0, "Aperçu silencieux requis Android 11+ ou autorisez le partage d’écran.")
                 return
             }
-            if (activeInstance == null) {
+            val svc = activeInstance
+            if (svc == null) {
                 onResult(null, 0, 0, "Service d’accessibilité inactif sur l’appareil.")
                 return
             }
-            captureScreenBitmap(maxWidth = maxWidth, minIntervalMs = 360L) { bmp ->
+            if (!isDeviceScreenInteractive(svc)) {
+                onResult(null, 0, 0, "Écran du téléphone éteint — cliquez sur « Réveiller » pour l’allumer.")
+                return
+            }
+
+            val now = System.currentTimeMillis()
+            val elapsed = now - lastScreenshotAtMs
+            if (captureInFlight.get() || elapsed < OS_MIN_SCREENSHOT_INTERVAL_MS) {
+                val cached = lastCachedFrameB64
+                if (cached != null && now - lastCachedFrameAtMs < 2_500L && retryDepth == 0) {
+                    onResult(cached, lastCachedFrameW, lastCachedFrameH, null)
+                    return
+                }
+                if (retryDepth == 0) {
+                    val waitMs = (OS_MIN_SCREENSHOT_INTERVAL_MS - elapsed).coerceIn(220L, 1_150L)
+                    pendingRemoteCaptureRunnable?.let { svc.mainHandler.removeCallbacks(it) }
+                    val r = Runnable {
+                        pendingRemoteCaptureRunnable = null
+                        captureRemotePreviewJpeg(maxWidth, quality, 1, onResult)
+                    }
+                    pendingRemoteCaptureRunnable = r
+                    svc.mainHandler.postDelayed(r, waitMs)
+                    return
+                }
+            }
+
+            captureScreenBitmapWithError(
+                maxWidth = maxWidth,
+                minIntervalMs = OS_MIN_SCREENSHOT_INTERVAL_MS
+            ) { bmp, errorCode, errMsg ->
                 if (bmp == null) {
-                    onResult(null, 0, 0, "Fenêtre protégée (FLAG_SECURE) ou capture occupée.")
-                    return@captureScreenBitmap
+                    if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                        val cached = lastCachedFrameB64
+                        if (cached != null) {
+                            onResult(cached, lastCachedFrameW, lastCachedFrameH, null)
+                        } else if (retryDepth == 0) {
+                            svc.mainHandler.postDelayed({
+                                captureRemotePreviewJpeg(maxWidth, quality, 1, onResult)
+                            }, 1_150L)
+                        } else {
+                            onResult(null, 0, 0, null)
+                        }
+                        return@captureScreenBitmapWithError
+                    }
+                    onResult(null, 0, 0, errMsg ?: "Capture indisponible (code $errorCode).")
+                    return@captureScreenBitmapWithError
                 }
                 try {
                     val w = bmp.width
@@ -1423,6 +1533,10 @@ class SentinelAccessibilityService : AccessibilityService() {
                     val out = ByteArrayOutputStream()
                     bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 85), out)
                     val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    lastCachedFrameB64 = b64
+                    lastCachedFrameW = w
+                    lastCachedFrameH = h
+                    lastCachedFrameAtMs = System.currentTimeMillis()
                     onResult(b64, w, h, null)
                 } catch (t: Throwable) {
                     onResult(null, 0, 0, t.message)
@@ -1445,6 +1559,22 @@ class SentinelAccessibilityService : AccessibilityService() {
                 ?: return Pair(false, "Activez le Service d’accessibilité sur l’appareil pour utiliser la télécommande.")
 
             when (action) {
+                "wake_screen" -> {
+                    return try {
+                        val pm = svc.getSystemService(Context.POWER_SERVICE) as PowerManager
+                        @Suppress("DEPRECATION")
+                        val wl = pm.newWakeLock(
+                            PowerManager.FULL_WAKE_LOCK or
+                                PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                                PowerManager.ON_AFTER_RELEASE,
+                            "AdminHub:RemoteWake"
+                        )
+                        wl.acquire(6_000L)
+                        Pair(true, null)
+                    } catch (t: Throwable) {
+                        Pair(false, "Réveil écran impossible : ${t.message}")
+                    }
+                }
                 "back" -> {
                     svc.performGlobalAction(GLOBAL_ACTION_BACK)
                     return Pair(true, null)

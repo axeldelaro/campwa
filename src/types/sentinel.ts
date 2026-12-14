@@ -1798,6 +1798,7 @@ export interface CmdRemoteControlMsg {
     | 'recents'
     | 'notifications'
     | 'lock'
+    | 'wake_screen'
     | 'input_text'
     | 'set_touch_mute'
     | 'get_frame';
