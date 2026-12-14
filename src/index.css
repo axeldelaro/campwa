@@ -128,6 +128,36 @@
   padding: 3px;
 }
 
+.sc-input {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid var(--sc-border);
+  background-color: var(--sc-surface-2);
+  padding: 0.625rem 0.875rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--sc-text);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.sc-input::placeholder {
+  color: #98a2b3;
+}
+
+.sc-input:focus {
+  outline: none;
+  border-color: var(--sc-accent);
+  background-color: var(--sc-surface);
+}
+
+.dark .sc-input {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.dark .sc-input:focus {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
 /* ==================== UNIFIED LIGHT THEME HARMONIZER ==================== */
 /* Keeps legacy child views & secondary tabs crisp, flat, and cohesive with the v29 palette */
 html:not(.dark) body,
@@ -333,6 +363,9 @@ html:not(.dark) .text-rose-200\/90,
 html:not(.dark) .text-rose-200\/80,
 html:not(.dark) .text-rose-300 {
   color: #be123c !important;
+}
+html:not(.dark) .text-pink-300 {
+  color: #be185d !important;
 }
 html:not(.dark) .text-indigo-100,
 html:not(.dark) .text-indigo-200,

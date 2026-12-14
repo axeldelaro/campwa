@@ -122,18 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v55.0.${{ github.run_number }}
-          name: "AdminHub v55.0.${{ github.run_number }} — Contrôle Parental Complet, MDM & Sécurité Maximale"
+          tag_name: v56.0.${{ github.run_number }}
+          name: "AdminHub v56.0.${{ github.run_number }} — Contrôle Parental Épuré, Sans MDM & Connexion Simplifiée"
           body: |
-            ### AdminHub v55.0 (`v55.0.${{ github.run_number }}`)
+            ### AdminHub v56.0 (`v56.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+).
 
-            - **Interface 5 onglets intuitive** (`Accueil`, `Temps`, `Applis`, `Web`, `Plus`) : modes instantanés (`Verrouillé`, `Enfant`, `Libre`), gel écran lecture seule, plannings horaires, quotas par appli & TikTok/Reels, pare-feu DNS & anti-navigation privée.
-            - **Sécurité & Accessibilité renforcées** : protection chirurgicale des paramètres AdminHub, désinstallation & onglet Administrateur par code PIN (`AccessibilityPinShieldOverlay`), correctifs Xiaomi/MIUI batterie, icône masquée à distance et accès libre temporaire par le logo (`314`).
-            - **Communications complètes (`Plus → Comms`)** : consultation & envoi SMS avec lien GPS optionnel, journal d’appels & filtrage/blocage natif (`CallScreeningService`), répertoire Contacts, et suivi + réponse directe aux notifications réseaux sociaux.
-            - **MDM Android Enterprise complet & OTA silencieux (`Plus → MDM`)** : verrouillage de 43 politiques système, caméra verrouillée sur écran de verrouillage, masquage/suspension/arrêt forcé d’applis, mode kiosque, et mise à jour automatique silencieuse au démarrage ou à distance.
-            - **Localisation, Médias & Alertes** : ping GPS temps réel sur carte, galerie photos & quarantaine verrouillée, caméra/écran/talkie en direct, fond d’écran imposé à distance, images/textes imposés sur l’écran (durées étendues ou `∞`), et alertes Push parentales.
+            - **Suppression complète du MDM** : plus aucune politique Android Enterprise / Device Owner ni mise à jour forcée système ; nettoyage automatique des anciennes restrictions résiduelles au démarrage.
+            - **Connexion Parent / Enfant ultra-simple** : création/connexion 2 champs, génération de code en 1 clic avec QR code optionnel, et saisie 6 cases auto-validée dès le 6e caractère sur l’appareil.
+            - **Interface épurée & professionnelle** : navigation 5 onglets nette (`Accueil`, `Temps`, `Applis`, `Web`, `Plus`), thèmes clair & sombre harmonisés, panneau Appareil simplifié (Audio, Sonnerie, Luminosité, Applications).
+            - **Contrôle parental complet** : SMS, Appels & filtrage natif, Contacts, Notifications réseaux sociaux, GPS instantané, Galerie & Quarantaine, Fond d’écran, Textes/Images superposés (`5s` à `∞`), Pare-feu DNS, Sécurité & code `314`.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

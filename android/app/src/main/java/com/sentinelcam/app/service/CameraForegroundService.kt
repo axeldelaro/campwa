@@ -180,8 +180,17 @@ class CameraForegroundService : Service() {
             prefs.reelsCooldownUntilMs = 0L
         } catch (_: Throwable) {
         }
-        // v55.0: Run silent OTA update check with boot/network retry for Device Owner MDM devices
-        com.sentinelcam.app.receiver.MdmAutoUpdater.scheduleBootCheckWithRetry(applicationContext)
+        // v56.0: Clean off any legacy MDM policies once so previously managed phones never retain orphaned locks
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                val migSp = applicationContext.getSharedPreferences("adminhub_migration_v56", Context.MODE_PRIVATE)
+                if (!migSp.getBoolean("mdm_cleaned", false)) {
+                    SystemControlHelper.clearAllMdmControlsOnUnpair(applicationContext)
+                    migSp.edit().putBoolean("mdm_cleaned", true).apply()
+                }
+            } catch (_: Throwable) {
+            }
+        }
         createNotificationChannel()
     }
 
@@ -2683,127 +2692,15 @@ class CameraForegroundService : Service() {
 
                                 "uninstall_app" -> {
                                     val pkg = msg.optString("packageName", "")
-                                    val (ok, err) = SystemControlHelper.uninstallAppSmart(applicationContext, prefs, pkg)
+                                    val (ok, err) = SystemControlHelper.promptUninstallApp(applicationContext, prefs, pkg)
                                     opOk = ok; opMsg = err ?: "Désinstallation lancée."
                                 }
 
-                                "mdm_harden_all" -> {
-                                    val (ok, err) = SystemControlHelper.hardenAllMdmRecommended(applicationContext)
-                                    opOk = ok; opMsg = err
-                                }
-
-                                "mdm_hide_app" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val hidden = msg.optBoolean("hidden", true)
-                                    val (ok, err) = SystemControlHelper.setMdmAppHidden(applicationContext, pkg, hidden)
-                                    opOk = ok; opMsg = err ?: if (hidden) "Application masquée." else "Application réaffichée."
-                                }
-
-                                "mdm_suspend_app" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val suspended = msg.optBoolean("suspended", true)
-                                    val customMsg = if (msg.has("message")) msg.optString("message", "") else null
-                                    val (ok, err) = SystemControlHelper.setMdmAppSuspended(
-                                        applicationContext,
-                                        pkg,
-                                        suspended,
-                                        customMsg
-                                    )
-                                    opOk = ok; opMsg = err ?: if (suspended) "Application suspendue." else "Application réactivée."
-                                }
-
-                                "mdm_set_restriction" -> {
-                                    val target = msg.optString("target", "")
-                                    val enabled = msg.optBoolean("enabled", false)
-                                    val (ok, err) = SystemControlHelper.setMdmRestriction(applicationContext, target, enabled)
-                                    opOk = ok; opMsg = err ?: "Verrouillage MDM mis à jour."
-                                }
-
-                                "mdm_set_screen_timeout" -> {
-                                    val sec = msg.optInt("timeoutSec", 0)
-                                    val (ok, err) = SystemControlHelper.setMdmMaxScreenTimeout(applicationContext, sec)
-                                    opOk = ok; opMsg = err ?: "Mise en veille MDM mise à jour."
-                                }
-
-                                "mdm_lock_now" -> {
-                                    val (ok, err) = SystemControlHelper.mdmLockNow(applicationContext)
-                                    opOk = ok; opMsg = err ?: "Écran verrouillé."
-                                }
-
-                                "mdm_reboot" -> {
-                                    val (ok, err) = SystemControlHelper.mdmRebootDevice(applicationContext)
-                                    opOk = ok; opMsg = err ?: "Redémarrage lancé."
-                                }
-
-                                "mdm_force_stop_app" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val (ok, err) = SystemControlHelper.mdmForceStopApp(applicationContext, pkg)
-                                    opOk = ok; opMsg = err ?: "Application fermée."
-                                }
-
-                                "mdm_kiosk_app" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val (ok, err) = SystemControlHelper.mdmSetKioskApp(applicationContext, pkg)
-                                    opOk = ok; opMsg = err ?: "Mode kiosque mis à jour."
-                                }
-
-                                "mdm_set_ota_policy" -> {
-                                    val autoOta = msg.optBoolean("autoOtaEnabled", true)
-                                    val forceReboot = msg.optBoolean("forceRebootOnUpdate", true)
-                                    val (ok, err) = SystemControlHelper.mdmSetOtaPolicy(applicationContext, autoOta, forceReboot)
-                                    opOk = ok; opMsg = err ?: "Politique de mise à jour MDM enregistrée."
-                                }
-
-                                "mdm_check_update" -> {
-                                    val (ok, err) = SystemControlHelper.mdmCheckOrInstallOta(
-                                        applicationContext,
-                                        installIfAvailable = false,
-                                        forceInstall = false
-                                    )
-                                    opOk = ok; opMsg = err
-                                }
-
-                                "mdm_force_update" -> {
-                                    val forceReinstall = msg.optBoolean("forceReinstall", true)
-                                    com.sentinelcam.app.receiver.MdmAutoUpdater.scheduleCheckAsync(
-                                        context = applicationContext,
-                                        trigger = "admin_force",
-                                        installIfAvailable = true,
-                                        forceInstall = forceReinstall,
-                                        onProgress = {
-                                            serviceScope.launch(Dispatchers.IO) {
-                                                val progSnap = SystemControlHelper.readSystemSnapshot(applicationContext)
-                                                progSnap.put("type", "DATA_SYSTEM_STATUS")
-                                                progSnap.put("requestId", reqId)
-                                                progSnap.put("ts", System.currentTimeMillis())
-                                                signalingEngine?.send(channelId, progSnap, mode = "sess")
-                                            }
-                                        },
-                                        onFinished = { ok, resMsg ->
-                                            serviceScope.launch(Dispatchers.IO) {
-                                                val doneSnap = SystemControlHelper.readSystemSnapshot(applicationContext)
-                                                doneSnap.put("type", "DATA_SYSTEM_STATUS")
-                                                doneSnap.put("requestId", reqId)
-                                                doneSnap.put("ts", System.currentTimeMillis())
-                                                signalingEngine?.send(channelId, doneSnap, mode = "sess")
-                                                sendControlResult(channelId, reqId, "system_control", ok, resMsg)
-                                            }
-                                        }
-                                    )
-                                    opOk = true
-                                    opMsg = "Vérification et téléchargement de la mise à jour lancés…"
-                                }
-
-                                "mdm_set_lock_message" -> {
-                                    val lockMsg = msg.optString("lockMessage", msg.optString("message", ""))
-                                    val (ok, err) = SystemControlHelper.mdmSetLockScreenMessage(applicationContext, lockMsg)
-                                    opOk = ok; opMsg = err ?: "Message écran de verrouillage mis à jour."
-                                }
-
-                                "mdm_clear_app_data" -> {
-                                    val pkg = msg.optString("packageName", "")
-                                    val (ok, err) = SystemControlHelper.mdmClearAppData(applicationContext, pkg)
-                                    opOk = ok; opMsg = err ?: "Données de l’application effacées."
+                                else -> {
+                                    if (action != "get_status") {
+                                        opOk = false
+                                        opMsg = "Fonction MDM retirée dans cette version."
+                                    }
                                 }
                             }
 
@@ -2831,13 +2728,11 @@ class CameraForegroundService : Service() {
                         when (deviceMode) {
                             "locked" -> {
                                 prefs.clearTimedFreeMode()
-                                SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)
                                 val durMin = msg.optInt("lockMinutes", 120).coerceIn(5, 1440)
                                 prefs.screenPausedUntilMs = now + durMin * 60_000L
                             }
                             "child" -> {
                                 prefs.clearTimedFreeMode()
-                                SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(applicationContext)
                                 prefs.screenPausedUntilMs = 0L
                                 prefs.readOnlyUntilMs = 0L
                                 com.sentinelcam.app.control.ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, 0L)
@@ -2850,7 +2745,6 @@ class CameraForegroundService : Service() {
                                 com.sentinelcam.app.control.AccessibilityPinShieldOverlay.hide()
                                 val freeMin = msg.optInt("parentFreeMinutes", 60).coerceIn(5, 1440)
                                 prefs.setTimedFreeMode(freeMin, now)
-                                SystemControlHelper.suspendMdmForFreeMode(applicationContext)
                             }
                         }
                         // #31 Read-Only Screen Freeze (0 = off, >0 = freeze for N minutes)

@@ -98,7 +98,7 @@ interface ControlStationViewProps {
 }
 
 type ViewerTab = 'home' | 'time' | 'apps' | 'web' | 'more';
-type MoreSubTab = 'comms' | 'mdm' | 'location' | 'media' | 'security';
+type MoreSubTab = 'comms' | 'device' | 'location' | 'media' | 'security';
 type CommsSubTab = 'sms' | 'calls' | 'contacts' | 'social';
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
@@ -941,7 +941,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setMoreSubTab(sub);
     if (sub === 'comms') {
       openCommsSubTab(commsSubTab);
-    } else if (sub === 'mdm' && !systemStatus && !systemStatusLoading) {
+    } else if (sub === 'device' && !systemStatus && !systemStatusLoading) {
       void handleFetchSystemStatus();
     } else if (sub === 'location' && !locationData && canViewLocation && !locationLoading) {
       void handlePingLocation();
@@ -1020,7 +1020,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       else if (commsSubTab === 'calls') void handleFetchCallLog();
       else if (commsSubTab === 'contacts') void handleFetchContacts();
       else void handleFetchSocialThreads();
-    } else if (moreSubTab === 'mdm') {
+    } else if (moreSubTab === 'device') {
       void handleFetchSystemStatus();
     } else if (moreSubTab === 'location') {
       void handlePingLocation();
@@ -1120,7 +1120,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                 onClick={() => openTab(id)}
                 className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition disabled:opacity-35 ${
                   viewerTab === id
-                    ? 'bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300'
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
                     : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-white/[0.05]'
                 }`}
               >
@@ -1333,13 +1333,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 5: PLUS (COMMS | MDM | POSITION | MÉDIAS | SÉCURITÉ) */}
+          {/* TAB 5: PLUS (COMMS | APPAREIL | POSITION | MÉDIAS | SÉCURITÉ) */}
           {viewerTab === 'more' && (
             <div className="space-y-4">
               <div className="sc-segment grid-cols-5">
                 {[
                   { id: 'comms' as const, label: 'Comms', Icon: MessageSquare },
-                  { id: 'mdm' as const, label: 'MDM', Icon: Sliders },
+                  { id: 'device' as const, label: 'Appareil', Icon: Sliders },
                   { id: 'location' as const, label: 'Position', Icon: MapPin },
                   { id: 'media' as const, label: 'Médias', Icon: Camera },
                   { id: 'security' as const, label: 'Sécurité', Icon: ShieldCheck },
@@ -1495,11 +1495,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                 </div>
               )}
 
-              {moreSubTab === 'mdm' && (
+              {moreSubTab === 'device' && (
                 <SystemCommandCard
                   data={systemStatus}
                   loading={systemStatusLoading}
-                  defaultOpen
                   onRefresh={handleFetchSystemStatus}
                   onSetVolume={async (stream, percent) => {
                     await controllerRef.current?.sendSystemControl({
@@ -1531,85 +1530,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       action: 'uninstall_app',
                       packageName,
                     });
-                  }}
-                  onMdmSetAppHidden={async (packageName, hidden) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_hide_app',
-                      packageName,
-                      hidden,
-                    });
-                  }}
-                  onMdmSetAppSuspended={async (packageName, suspended, message) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_suspend_app',
-                      packageName,
-                      suspended,
-                      message,
-                    });
-                  }}
-                  onMdmForceStopApp={async (packageName) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_force_stop_app',
-                      packageName,
-                    });
-                  }}
-                  onMdmClearAppData={async (packageName) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_clear_app_data',
-                      packageName,
-                    });
-                  }}
-                  onMdmSetKioskApp={async (packageName) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_kiosk_app',
-                      packageName,
-                    });
-                  }}
-                  onMdmSetOtaPolicy={async (autoOtaEnabled, forceRebootOnUpdate) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_set_ota_policy',
-                      autoOtaEnabled,
-                      forceRebootOnUpdate,
-                    });
-                  }}
-                  onMdmCheckUpdate={async () => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_check_update',
-                    });
-                  }}
-                  onMdmForceUpdate={async (forceReinstall = true) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_force_update',
-                      forceReinstall,
-                    });
-                  }}
-                  onMdmSetRestriction={async (target, enabled) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_set_restriction',
-                      target,
-                      enabled,
-                    });
-                  }}
-                  onMdmSetScreenTimeout={async (timeoutSec) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_set_screen_timeout',
-                      timeoutSec,
-                    });
-                  }}
-                  onMdmSetLockMessage={async (lockMessage) => {
-                    await controllerRef.current?.sendSystemControl({
-                      action: 'mdm_set_lock_message',
-                      lockMessage,
-                    });
-                  }}
-                  onMdmLockNow={async () => {
-                    await controllerRef.current?.sendSystemControl({ action: 'mdm_lock_now' });
-                  }}
-                  onMdmReboot={async () => {
-                    await controllerRef.current?.sendSystemControl({ action: 'mdm_reboot' });
-                  }}
-                  onMdmHardenAll={async () => {
-                    await controllerRef.current?.sendSystemControl({ action: 'mdm_harden_all' });
                   }}
                 />
               )}
@@ -1987,7 +1907,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   {/* Surgical Total Accessibility & Protection Card */}
                   <div className="sc-card space-y-3 p-4">
                     <div className="flex items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-600 dark:bg-teal-500/15 dark:text-teal-400">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
                         <ShieldCheck className="h-5 w-5" />
                       </div>
                       <div>
@@ -2123,7 +2043,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               onClick={() => openTab(id)}
               className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-semibold transition disabled:opacity-35 ${
                 viewerTab === id
-                  ? 'text-teal-600 dark:text-teal-400'
+                  ? 'text-blue-600 dark:text-blue-400'
                   : 'text-gray-500 dark:text-gray-400'
               }`}
             >

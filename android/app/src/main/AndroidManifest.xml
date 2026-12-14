@@ -38,7 +38,6 @@
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -191,12 +190,6 @@
             android:enabled="true"
             android:exported="false" />
 
-        <!-- Official Android Enterprise MDM Silent OTA Install Result Receiver -->
-        <receiver
-            android:name=".receiver.OtaInstallResultReceiver"
-            android:enabled="true"
-            android:exported="false" />
-
         <!-- Official Accessibility Protection Service -->
         <service
             android:name=".control.SentinelAccessibilityService"
@@ -211,31 +204,7 @@
                 android:resource="@xml/sentinel_accessibility_config" />
         </service>
 
-        <!-- Official Android 12+ Enterprise QR Provisioning Mode Selector -->
-        <activity
-            android:name=".receiver.ProvisioningModeActivity"
-            android:exported="true"
-            android:permission="android.permission.BIND_DEVICE_ADMIN"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.app.action.GET_PROVISIONING_MODE" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <!-- Official Android 12+ Enterprise QR Policy Compliance Handler -->
-        <activity
-            android:name=".receiver.PolicyComplianceActivity"
-            android:exported="true"
-            android:permission="android.permission.BIND_DEVICE_ADMIN"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.app.action.ADMIN_POLICY_COMPLIANCE" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <!-- Standard Android Device Admin Receiver (Lock Screen, Device Owner & Anti-Uninstall Protection) -->
+        <!-- Standard Android Device Admin Receiver (Lock Screen & Anti-Uninstall Protection) -->
         <receiver
             android:name=".receiver.SentinelDeviceAdminReceiver"
             android:label="AdminHub"
@@ -247,7 +216,6 @@
                 android:resource="@xml/device_admin_policies" />
             <intent-filter>
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
             </intent-filter>
         </receiver>
 

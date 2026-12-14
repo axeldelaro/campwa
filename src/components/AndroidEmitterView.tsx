@@ -321,19 +321,18 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     await runAction(() => SentinelNative.requestDeviceAdmin());
   };
 
-  const handlePair = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = normalizePairingCode(pairCode);
+  const submitPairingCode = async (raw: string) => {
+    const clean = normalizePairingCode(raw);
     if (clean.length !== 6) {
-      setPairMessage('Saisissez les 6 caractères affichés sur la console administrateur.');
+      setPairMessage('Saisissez les 6 caractères affichés sur la console.');
       return;
     }
     if (!portal.deviceAdminActive) {
-      setPairMessage('Activez d’abord les droits administrateur Android (étape 1).');
+      setPairMessage('Activez d’abord la protection Android ci-dessous, puis patientez.');
       await handleRequestDeviceAdmin();
       return;
     }
-    setPairMessage('Association avec la console administrateur en cours…');
+    setPairMessage('Connexion avec la console administrateur…');
     setBusy(true);
     try {
       const next = await SentinelNative.pairWithParentCode({ code: clean });
@@ -344,6 +343,11 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     } finally {
       setBusy(false);
     }
+  };
+
+  const handlePair = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitPairingCode(pairCode);
   };
 
   const handleRequestAdminUnpair = async () => {
@@ -712,18 +716,33 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       </div>
     ) : null;
 
-  /* ==================== MODE A: DEVICE ENROLLMENT & SETUP ==================== */
+  /* ==================== MODE A: STREAMLINED 2-STEP DEVICE SETUP ==================== */
   if (!portal.parentManaged) {
     const essentialMissing = missingOsSteps.filter((s) => s.essential);
     const optionalMissing = missingOsSteps.filter((s) => !s.essential);
+    const nextGuidedStep: {
+      key: string;
+      label: string;
+      icon: React.FC<{ className?: string }>;
+      action: () => Promise<void>;
+    } | null = !portal.deviceAdminActive
+      ? {
+          key: 'device-admin',
+          label: 'Protection administrateur Android',
+          icon: ShieldAlert,
+          action: handleRequestDeviceAdmin,
+        }
+      : essentialMissing[0] ?? null;
+
     const totalChecks = 6;
     const completedChecks =
       (portal.deviceAdminActive ? 1 : 0) + Math.max(0, 5 - essentialMissing.length);
     const readinessPct = Math.round((completedChecks / totalChecks) * 100);
+    const pairDigits = pairCode.padEnd(6, ' ').slice(0, 6).split('');
 
     return (
       <div className="mx-auto max-w-md space-y-4 px-4 py-5">
-        {/* Clean AdminHub Header Card */}
+        {/* Header Card */}
         <div className="sc-card p-4">
           <div className="flex items-center gap-3">
             <button
@@ -735,153 +754,194 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
             </button>
             <div className="min-w-0 flex-1">
               <div className="text-sm font-bold text-gray-900 dark:text-white">
-                AdminHub · Configuration
+                AdminHub
               </div>
               <div className="text-xs text-gray-500 dark:text-gray-400">
-                Préparation de l’appareil pour la gestion administrateur
+                Connexion rapide à la console administrateur
               </div>
-            </div>
-          </div>
-
-          <div className="mt-3.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-gray-600 dark:text-gray-300">
-                Autorisations système
-              </span>
-              <span className="sc-tabular font-mono text-[11px] font-semibold text-gray-500 dark:text-gray-400">
-                {completedChecks}/{totalChecks} ({readinessPct}%)
-              </span>
-            </div>
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  readinessPct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
-                }`}
-                style={{ width: `${Math.max(8, readinessPct)}%` }}
-              />
             </div>
           </div>
         </div>
 
-        {/* Step 1: Android Device Admin */}
-        <div className="sc-card p-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                  portal.deviceAdminActive
-                    ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400'
-                    : 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400'
-                }`}
-              >
-                {portal.deviceAdminActive ? (
-                  <CheckCircle2 className="h-5 w-5" />
-                ) : (
-                  <ShieldAlert className="h-5 w-5" />
-                )}
+        {/* Step 1: 1-Step 6-Box Auto-Submit Code Pairing */}
+        <div className="sc-card space-y-3.5 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold text-gray-900 dark:text-white">
+                1. Entrer le code parent
               </div>
-              <div>
-                <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                  1. Administrateur d’appareil Android
-                </div>
-                <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  {portal.deviceAdminActive
-                    ? 'Protection administrateur active'
-                    : 'Requis pour administrer l’appareil'}
-                </div>
-              </div>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                Code à 6 caractères affiché sur la console web
+              </p>
             </div>
-            {!portal.deviceAdminActive && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleRequestDeviceAdmin()}
-                className="shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white sc-solid-white hover:bg-slate-800 disabled:opacity-40 dark:bg-blue-600"
-              >
-                Activer
-              </button>
+            {portal.deviceAdminActive && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" />
+                Prêt
+              </span>
             )}
           </div>
-        </div>
 
-        {/* Step 2: Bind to Administrator Console */}
-        <div className="sc-card p-4">
-          <div className="text-xs font-semibold text-gray-900 dark:text-white">
-            2. Associer à l’administrateur
-          </div>
-          <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-            Saisissez le code à 6 caractères affiché sur la console administrateur.
-          </p>
+          <form onSubmit={(e) => void handlePair(e)} className="space-y-3">
+            <div className="relative">
+              <input
+                type="text"
+                inputMode="text"
+                autoCapitalize="characters"
+                autoComplete="off"
+                maxLength={6}
+                value={pairCode}
+                onChange={(e) => {
+                  const clean = normalizePairingCode(e.target.value);
+                  setPairCode(clean);
+                  if (clean.length === 6 && !busy && portal.deviceAdminActive) {
+                    void submitPairingCode(clean);
+                  }
+                }}
+                aria-label="Code à 6 caractères"
+                className="peer absolute inset-0 z-10 h-full w-full cursor-text opacity-0"
+              />
+              <div className="flex items-center justify-center gap-1.5 peer-focus:[&>span]:border-blue-500">
+                {pairDigits.slice(0, 3).map((ch, idx) => (
+                  <span
+                    key={`p1_${idx}`}
+                    className={`flex h-12 flex-1 items-center justify-center rounded-xl border font-mono text-lg font-bold transition ${
+                      ch.trim()
+                        ? 'border-blue-500 bg-blue-50/50 text-blue-700 dark:border-blue-400/50 dark:bg-blue-500/10 dark:text-blue-300'
+                        : 'border-gray-200 bg-gray-50 text-gray-300 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-600'
+                    }`}
+                  >
+                    {ch.trim() || '•'}
+                  </span>
+                ))}
+                <span className="px-0.5 font-bold text-gray-400">·</span>
+                {pairDigits.slice(3, 6).map((ch, idx) => (
+                  <span
+                    key={`p2_${idx}`}
+                    className={`flex h-12 flex-1 items-center justify-center rounded-xl border font-mono text-lg font-bold transition ${
+                      ch.trim()
+                        ? 'border-blue-500 bg-blue-50/50 text-blue-700 dark:border-blue-400/50 dark:bg-blue-500/10 dark:text-blue-300'
+                        : 'border-gray-200 bg-gray-50 text-gray-300 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-600'
+                    }`}
+                  >
+                    {ch.trim() || '•'}
+                  </span>
+                ))}
+              </div>
+            </div>
 
-          <form onSubmit={(e) => void handlePair(e)} className="mt-3 space-y-2.5">
-            <input
-              type="text"
-              inputMode="text"
-              autoCapitalize="characters"
-              autoComplete="off"
-              maxLength={6}
-              value={pairCode}
-              onChange={(e) => setPairCode(normalizePairingCode(e.target.value))}
-              placeholder="CODE 6 CAR."
-              className="w-full rounded-xl border border-gray-200 bg-gray-50 py-3 text-center font-mono text-lg font-semibold uppercase tracking-[0.28em] text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-            />
+            {!portal.deviceAdminActive && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                <span>Activez d’abord la protection administrateur</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleRequestDeviceAdmin()}
+                  className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white sc-solid-white"
+                >
+                  Activer
+                </button>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={busy || pairCode.length !== 6}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-35"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-blue-700 disabled:opacity-35"
             >
               {portal.pairStatus === 'pairing' ? (
                 <>
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  <span>Association en cours…</span>
+                  <span>Connexion en cours…</span>
                 </>
               ) : (
-                <span>Associer cet appareil</span>
+                <span>Connecter l’appareil</span>
               )}
             </button>
           </form>
 
           {(pairMessage || portal.pairStatus === 'timeout') && (
-            <div className="mt-3 text-center text-xs text-blue-600 dark:text-blue-400">
+            <div className="text-center text-xs text-blue-600 dark:text-blue-400">
               {portal.pairStatus === 'timeout'
-                ? 'Temps écoulé — vérifiez le code sur la console administrateur.'
+                ? 'Délai expiré — vérifiez le code sur la console web.'
                 : pairMessage}
             </div>
           )}
         </div>
 
-        {/* Step 3: Essential Permissions */}
-        {essentialMissing.length > 0 && (
-          <div className="sc-card overflow-hidden">
-            <div className="border-b border-gray-100 px-4 py-3 dark:border-white/[0.06]">
-              <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                3. Autorisations essentielles ({essentialMissing.length})
-              </div>
-            </div>
-            <div className="divide-y divide-gray-100 dark:divide-white/[0.06]">
-              {essentialMissing.map((step) => {
-                const Icon = step.icon;
-                return (
-                  <button
-                    key={step.key}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void step.action()}
-                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs text-gray-800 transition hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/[0.03]"
-                  >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Icon className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                      <span className="font-medium">{step.label}</span>
-                    </span>
-                    <span className="shrink-0 font-semibold text-blue-600 dark:text-blue-400">
-                      Autoriser
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+        {/* Step 2: 1-Tap Guided Permissions */}
+        <div className="sc-card space-y-3 p-4">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-gray-900 dark:text-white">
+              2. Autorisations requises
+            </span>
+            <span className="sc-tabular font-mono text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+              {completedChecks}/{totalChecks} ({readinessPct}%)
+            </span>
           </div>
-        )}
+
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                readinessPct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+              }`}
+              style={{ width: `${Math.max(8, readinessPct)}%` }}
+            />
+          </div>
+
+          {nextGuidedStep ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void nextGuidedStep.action()}
+              className="flex w-full items-center justify-between gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs font-semibold text-white sc-solid-white transition hover:bg-slate-800 disabled:opacity-40 dark:bg-blue-600 dark:hover:bg-blue-700"
+            >
+              <span className="inline-flex min-w-0 items-center gap-2 truncate">
+                <nextGuidedStep.icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">Activer : {nextGuidedStep.label}</span>
+              </span>
+              <span className="shrink-0">→</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <span>Toutes les autorisations essentielles sont prêtes.</span>
+            </div>
+          )}
+
+          {essentialMissing.length > 0 && (
+            <details className="rounded-xl border border-gray-100 dark:border-white/[0.06]">
+              <summary className="cursor-pointer list-none px-3 py-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                <div className="flex items-center justify-between">
+                  <span>Voir la liste ({essentialMissing.length} restante(s))</span>
+                  <span>▾</span>
+                </div>
+              </summary>
+              <div className="divide-y divide-gray-100 border-t border-gray-100 dark:divide-white/[0.06] dark:border-white/[0.06]">
+                {essentialMissing.map((step) => {
+                  const Icon = step.icon;
+                  return (
+                    <button
+                      key={step.key}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void step.action()}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs text-gray-800 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/[0.03]"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Icon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <span>{step.label}</span>
+                      </span>
+                      <span className="shrink-0 font-semibold text-blue-600 dark:text-blue-400">
+                        Autoriser
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </details>
+          )}
+        </div>
 
         {/* Optional Permissions */}
         {optionalMissing.length > 0 && (
@@ -1199,12 +1259,6 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Administration active
               </span>
-              {st?.systemStatus?.mdmDeviceOwner && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
-                  <Lock className="h-3.5 w-3.5" />
-                  MDM système
-                </span>
-              )}
               {st?.dnsVpnEnabled && (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 font-medium text-slate-700 dark:bg-white/[0.07] dark:text-slate-200">
                   <Globe className="h-3.5 w-3.5" />

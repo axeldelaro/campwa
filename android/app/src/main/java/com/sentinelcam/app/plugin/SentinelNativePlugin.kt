@@ -753,7 +753,6 @@ class SentinelNativePlugin : Plugin() {
         val durationMin = (call.getInt("durationMinutes", 30) ?: 30).coerceIn(0, 1440)
         if (durationMin == 0) {
             prefs.clearTimedFreeMode()
-            SystemControlHelper.restoreMdmAfterFreeModeIfNeeded(context)
             prefs.appendSecurityEvent(
                 "admin",
                 "Accès libre temporaire terminé",
@@ -772,7 +771,6 @@ class SentinelNativePlugin : Plugin() {
         } catch (_: Throwable) {
         }
         prefs.setTimedFreeMode(durationMin, now)
-        SystemControlHelper.suspendMdmForFreeMode(context)
         prefs.appendSecurityEvent(
             "admin",
             "Accès libre temporaire ($durationMin min)",

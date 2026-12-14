@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Battery,
   BatteryCharging,
@@ -11,6 +12,7 @@ import {
   KeyRound,
   LogOut,
   Plus,
+  QrCode,
   RefreshCw,
   ShieldAlert,
   Smartphone,
@@ -76,17 +78,17 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
 }) => {
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
-  const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
-  const [passwordConfirm, setPasswordConfirm] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authFormError, setAuthFormError] = useState<string | null>(null);
 
   const [addChildOpen, setAddChildOpen] = useState(false);
   const [newChildName, setNewChildName] = useState('');
-  const [newChildPin, setNewChildPin] = useState('');
+  const [newChildPin, setNewChildPin] = useState('1234');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [pairQrDataUrl, setPairQrDataUrl] = useState<string | null>(null);
+  const [showQr, setShowQr] = useState(false);
 
   const [editingCode, setEditingCode] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -94,6 +96,27 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
 
   const [directCodeOpen, setDirectCodeOpen] = useState(false);
   const [directCode, setDirectCode] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    if (!pairingActiveCode) {
+      setPairQrDataUrl(null);
+      setShowQr(false);
+      return;
+    }
+    void QRCode.toDataURL(pairingActiveCode, {
+      width: 180,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (alive) setPairQrDataUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pairingActiveCode]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,23 +127,18 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
       return;
     }
     if (password.length < 6) {
-      setAuthFormError('Le mot de passe doit contenir au moins 6 caractères.');
-      return;
-    }
-    if (authMode === 'register' && password !== passwordConfirm) {
-      setAuthFormError('Les deux mots de passe ne correspondent pas.');
+      setAuthFormError('Mot de passe : 6 caractères minimum.');
       return;
     }
 
     setAuthBusy(true);
     try {
       if (authMode === 'register') {
-        await onRegister(cleanEmail, password, displayName.trim());
+        await onRegister(cleanEmail, password, cleanEmail.split('@')[0] || 'Parent');
       } else {
         await onLogin(cleanEmail, password);
       }
       setPassword('');
-      setPasswordConfirm('');
     } catch (err) {
       setAuthFormError(err instanceof Error ? err.message : 'Erreur de connexion.');
     } finally {
@@ -128,12 +146,12 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
     }
   };
 
-  const handleCreatePairing = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (newChildPin.trim().length < 4) return;
+  const handleCreatePairing = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const safePin = newChildPin.trim().length >= 4 ? newChildPin.trim() : '1234';
     await onStartAddChild(
       newChildName.trim() || `Appareil ${(account?.children.length ?? 0) + 1}`,
-      newChildPin.trim()
+      safePin
     );
   };
 
@@ -182,24 +200,23 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
       </div>
     ) : null;
 
-  /* ==================== VIEW 1: ADMINISTRATOR LOGIN / REGISTER ==================== */
+  /* ==================== VIEW 1: SIMPLE 2-FIELD PARENT LOGIN ==================== */
   if (!account) {
     return (
-      <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-md flex-col justify-center px-4 py-8">
+      <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-sm flex-col justify-center px-4 py-8">
         <div className="sc-card space-y-5 p-6">
           <div className="text-center">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900 text-white sc-solid-white shadow-sm dark:bg-slate-800">
               <AdminHubLogoMark className="h-7 w-7" />
             </div>
             <h1 className="mt-3.5 text-lg font-bold tracking-tight text-gray-900 dark:text-white">
-              Console Administrateur
+              AdminHub Parent
             </h1>
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              Pilotez vos appareils Android depuis n’importe quel navigateur
+              Connectez-vous pour gérer vos appareils en un clic
             </p>
           </div>
 
-          {/* Mode Switcher */}
           <div className="sc-segment grid-cols-2">
             <button
               type="button"
@@ -227,7 +244,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                   : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
               }`}
             >
-              Créer un compte
+              Nouveau compte
             </button>
           </div>
 
@@ -238,19 +255,8 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="E-mail ou identifiant"
-              className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white dark:focus:bg-white/[0.06]"
+              className="sc-input"
             />
-
-            {authMode === 'register' && (
-              <input
-                type="text"
-                maxLength={32}
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Nom de l’espace admin (optionnel)"
-                className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white dark:focus:bg-white/[0.06]"
-              />
-            )}
 
             <div className="relative">
               <input
@@ -258,29 +264,18 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                 autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mot de passe (min. 6 caractères)"
-                className="w-full rounded-xl border border-gray-200 bg-gray-50 py-2.5 pl-3.5 pr-10 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white dark:focus:bg-white/[0.06]"
+                placeholder="Mot de passe (6+ caractères)"
+                className="sc-input pr-10"
               />
               <button
                 type="button"
                 onClick={() => setShowPwd((v) => !v)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
-                aria-label="Afficher ou masquer le mot de passe"
+                aria-label="Afficher ou masquer"
               >
                 {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
-
-            {authMode === 'register' && (
-              <input
-                type={showPwd ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={passwordConfirm}
-                onChange={(e) => setPasswordConfirm(e.target.value)}
-                placeholder="Confirmer le mot de passe"
-                className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white dark:focus:bg-white/[0.06]"
-              />
-            )}
 
             {authFormError && (
               <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
@@ -299,7 +294,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                   <span>{authMode === 'register' ? 'Création…' : 'Connexion…'}</span>
                 </>
               ) : (
-                <span>{authMode === 'register' ? 'Créer mon compte' : 'Se connecter'}</span>
+                <span>{authMode === 'register' ? 'Créer et ouvrir' : 'Se connecter'}</span>
               )}
             </button>
           </form>
@@ -313,14 +308,13 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
             </div>
           )}
 
-          {/* Discreet Direct Code Access */}
           <div className="border-t border-gray-100 pt-3.5 text-center dark:border-white/[0.06]">
             <button
               type="button"
               onClick={() => setDirectCodeOpen((v) => !v)}
               className="text-xs font-medium text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
             >
-              {directCodeOpen ? 'Masquer l’accès direct' : 'Accès direct par code à 6 caractères'}
+              {directCodeOpen ? 'Masquer l’accès direct' : 'Connexion rapide par code à 6 caractères'}
             </button>
 
             {directCodeOpen && (
@@ -336,9 +330,13 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                   type="text"
                   maxLength={6}
                   value={directCode}
-                  onChange={(e) => setDirectCode(normalizePairingCode(e.target.value))}
-                  placeholder="CODE 6 CAR."
-                  className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-center font-mono text-xs font-semibold uppercase tracking-widest text-gray-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                  onChange={(e) => {
+                    const clean = normalizePairingCode(e.target.value);
+                    setDirectCode(clean);
+                    if (clean.length === 6) onDirectConnect(clean);
+                  }}
+                  placeholder="ABC123"
+                  className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-center font-mono text-xs font-bold uppercase tracking-[0.22em] text-gray-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
                 />
                 <button
                   type="submit"
@@ -355,7 +353,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
     );
   }
 
-  /* ==================== VIEW 2: MANAGED DEVICES DASHBOARD ==================== */
+  /* ==================== VIEW 2: STREAMLINED FAMILY DASHBOARD ==================== */
   const accountInitials = (account.displayName || account.email || 'A')
     .trim()
     .slice(0, 2)
@@ -363,7 +361,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
 
   return (
     <div className="mx-auto max-w-lg space-y-4 px-4 py-6">
-      {/* Compact Account Card */}
+      {/* Compact Account Bar */}
       <div className="sc-card flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-xs font-bold text-white sc-solid-white dark:bg-blue-600">
@@ -416,21 +414,24 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
         </div>
       )}
 
-      {/* Managed Devices Card */}
+      {/* Managed Devices */}
       <div className="sc-card space-y-3.5 p-4">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
-              Appareils gérés ({account.children.length})
+              Appareils ({account.children.length})
             </h2>
             <p className="text-[11px] text-gray-500 dark:text-gray-400">
-              Sélectionnez un appareil pour ouvrir la console de contrôle
+              Touchez un appareil pour ouvrir sa console
             </p>
           </div>
           {!pairingActiveCode && (
             <button
               type="button"
-              onClick={() => setAddChildOpen((v) => !v)}
+              onClick={() => {
+                setAddChildOpen((v) => !v);
+                if (!newChildPin.trim()) setNewChildPin('1234');
+              }}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-blue-700"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -439,31 +440,52 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
           )}
         </div>
 
-        {/* Clean 6-Character Pairing Code Wizard */}
+        {/* 1-Tap Instant Code Display */}
         {pairingActiveCode ? (
           <div className="space-y-3.5 rounded-xl border border-blue-200 bg-blue-50/50 p-4 text-center dark:border-blue-500/30 dark:bg-blue-500/10">
             <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-gray-900 dark:text-white">
               <KeyRound className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <span>
-                Code pour {newChildName.trim() || 'le nouvel appareil'}
+                Associer {newChildName.trim() || 'un appareil'}
               </span>
             </div>
             <p className="text-[11px] text-gray-600 dark:text-gray-300">
-              Ouvrez AdminHub sur l’appareil Android et saisissez ce code à 6 caractères :
+              Saisissez ce code dans l’application AdminHub sur le téléphone :
             </p>
 
-            <div className="grid grid-cols-6 gap-1.5">
-              {pairingActiveCode.split('').map((ch, i) => (
-                <span
-                  key={i}
-                  className="flex h-12 items-center justify-center rounded-xl border border-blue-200 bg-white font-mono text-lg font-bold text-blue-700 shadow-sm dark:border-blue-400/30 dark:bg-[#131720] dark:text-blue-300"
-                >
-                  {ch}
-                </span>
-              ))}
+            <div className="flex items-center justify-center gap-1.5">
+              {pairingActiveCode
+                .slice(0, 3)
+                .split('')
+                .map((ch, i) => (
+                  <span
+                    key={`a_${i}`}
+                    className="flex h-12 w-10 items-center justify-center rounded-xl border border-blue-200 bg-white font-mono text-lg font-bold text-blue-700 shadow-sm dark:border-blue-400/30 dark:bg-[#131720] dark:text-blue-300"
+                  >
+                    {ch}
+                  </span>
+                ))}
+              <span className="px-1 font-bold text-gray-400">·</span>
+              {pairingActiveCode
+                .slice(3, 6)
+                .split('')
+                .map((ch, i) => (
+                  <span
+                    key={`b_${i}`}
+                    className="flex h-12 w-10 items-center justify-center rounded-xl border border-blue-200 bg-white font-mono text-lg font-bold text-blue-700 shadow-sm dark:border-blue-400/30 dark:bg-[#131720] dark:text-blue-300"
+                  >
+                    {ch}
+                  </span>
+                ))}
             </div>
 
-            <div className="flex items-center justify-center gap-3 pt-0.5">
+            {showQr && pairQrDataUrl && (
+              <div className="mx-auto w-fit rounded-xl border border-gray-200 bg-white p-2.5 shadow-sm">
+                <img src={pairQrDataUrl} alt="Code d’association" className="h-36 w-36" />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
               <button
                 type="button"
                 onClick={handleCopyPairCode}
@@ -477,10 +499,20 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                 ) : (
                   <>
                     <Copy className="h-3.5 w-3.5" />
-                    <span>Copier le code</span>
+                    <span>Copier</span>
                   </>
                 )}
               </button>
+              {pairQrDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => setShowQr((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-gray-200"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  <span>{showQr ? 'Masquer QR' : 'QR'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -506,7 +538,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
             <div className="flex items-center justify-between text-xs">
               <span className="inline-flex items-center gap-1.5 font-semibold text-gray-900 dark:text-white">
                 <UserPlus className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                Associer un appareil
+                Nouvel appareil
               </span>
               <button
                 type="button"
@@ -517,40 +549,53 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
               </button>
             </div>
 
-            <input
-              type="text"
-              maxLength={32}
-              value={newChildName}
-              onChange={(e) => setNewChildName(e.target.value)}
-              placeholder="Nom de l’appareil (ex: Téléphone Salon)"
-              className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#131720] dark:text-white"
-            />
-            <input
-              type="password"
-              maxLength={12}
-              value={newChildPin}
-              onChange={(e) => setNewChildPin(e.target.value)}
-              placeholder="Code PIN administrateur (4 à 12 car.)"
-              className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-xs text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#131720] dark:text-white"
-            />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                maxLength={32}
+                value={newChildName}
+                onChange={(e) => setNewChildName(e.target.value)}
+                placeholder="Nom (ex: Léo)"
+                className="sc-input bg-white dark:bg-[#131720]"
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={12}
+                value={newChildPin}
+                onChange={(e) => setNewChildPin(e.target.value)}
+                placeholder="PIN sécurité (ex: 1234)"
+                className="sc-input bg-white font-mono dark:bg-[#131720]"
+              />
+            </div>
 
             <button
               type="submit"
               disabled={newChildPin.trim().length < 4}
               className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white sc-solid-white transition hover:bg-blue-700 disabled:opacity-40"
             >
-              Générer le code à 6 caractères
+              Générer le code maintenant
             </button>
           </form>
         ) : null}
 
         {/* Device List */}
         {account.children.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50/70 py-10 text-center dark:border-white/10 dark:bg-white/[0.02]">
-            <Smartphone className="mx-auto mb-2 h-7 w-7 text-gray-300 dark:text-gray-600" />
+          <div className="space-y-3 rounded-xl border border-dashed border-gray-200 bg-gray-50/70 px-4 py-10 text-center dark:border-white/10 dark:bg-white/[0.02]">
+            <Smartphone className="mx-auto h-7 w-7 text-gray-300 dark:text-gray-600" />
             <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
-              Aucun appareil associé pour le moment.
+              Aucun appareil connecté.
             </p>
+            {!addChildOpen && !pairingActiveCode && (
+              <button
+                type="button"
+                onClick={() => void handleCreatePairing()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-blue-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Connecter un téléphone en 1 clic</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-2">
@@ -701,7 +746,6 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                     </div>
                   )}
 
-                  {/* Live Alert Pills */}
                   {live &&
                     (live.unpairRequestPending ||
                       (live.pendingRequestsCount ?? 0) > 0 ||
@@ -754,9 +798,13 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
               type="text"
               maxLength={6}
               value={directCode}
-              onChange={(e) => setDirectCode(normalizePairingCode(e.target.value))}
-              placeholder="CODE 6 CAR."
-              className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-center font-mono text-xs font-semibold uppercase tracking-widest text-gray-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+              onChange={(e) => {
+                const clean = normalizePairingCode(e.target.value);
+                setDirectCode(clean);
+                if (clean.length === 6) onDirectConnect(clean);
+              }}
+              placeholder="ABC123"
+              className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-center font-mono text-xs font-bold uppercase tracking-[0.22em] text-gray-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
             />
             <button
               type="submit"
