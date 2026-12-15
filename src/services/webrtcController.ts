@@ -183,6 +183,7 @@ export class SentinelWebRtcController {
   >();
 
   private p2pChannel: RTCDataChannel | null = null;
+  private lastP2pAttemptMs = 0;
   private p2pReassembly = new Map<string, { total: number; parts: Array<string | undefined> }>();
   private p2pBinaryReassembly = new Map<
     string,
@@ -920,10 +921,18 @@ export class SentinelWebRtcController {
     if (!this.signaling || !this.authenticated) return;
     if (this.isP2pDataOpen()) return;
     if (this.desiredStreaming) return;
-    if (this.pc && (this.pc.connectionState === 'connecting' || this.pc.connectionState === 'connected')) {
+    const now = Date.now();
+    if (now - this.lastP2pAttemptMs < 5_000) return;
+    if (
+      this.pc &&
+      (this.pc.connectionState === 'new' ||
+        this.pc.connectionState === 'connecting' ||
+        this.pc.connectionState === 'connected')
+    ) {
       return;
     }
 
+    this.lastP2pAttemptMs = now;
     this.closePeerConnectionOnly();
     const sid = randomHex(10);
     this.activeSessionId = sid;

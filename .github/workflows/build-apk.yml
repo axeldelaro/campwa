@@ -122,16 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v64.0.${{ github.run_number }}
-          name: "AdminHub v64.0.${{ github.run_number }} — Fix Tactile Coupé + Passthrough VSync & Wi-Fi Basse Latence"
+          tag_name: v65.0.${{ github.run_number }}
+          name: "AdminHub v65.0.${{ github.run_number }} — Correctif Connexion Critique (Capacitor CSP, Stabilité Coroutines, MQTT NAT & P2P)"
           body: |
-            ### AdminHub v64.0 (`v64.0.${{ github.run_number }}`)
+            ### AdminHub v65.0 (`v65.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, universel `arm64-v8a` + `armeabi-v7a`).
 
-            - **Correction critique « Couper tactile » + Télécommande** : synchronisation VSync (`55 ms` avant `ACTION_DOWN`, `45 ms` après `ACTION_UP`) avec rétraction complète du voile (`width=0, height=0, View.GONE, FLAG_NOT_TOUCHABLE`) et compteur multi-gestes → le parent peut cliquer, glisser, scroller et taper sans aucun blocage pendant que le tactile physique reste coupé à 100 %.
-            - **Mode Wi-Fi Basse Latence (`WIFI_MODE_FULL_LOW_LATENCY`) automatique en Télécommande** : élimine la mise en veille radio Wi-Fi (`100–300 ms` de gigue) pour descendre sous `10 ms` en réseau local, avec relâchement automatique après `45 s` d’inactivité (zéro surconsommation batterie).
-            - **Frames WebP 2× plus légères & cadence `1030 ms`** : préréglages `Éco (440px)` / `Std (580px)` / `Net (860px)` sur tunnel P2P binaire `ArrayBuffer` + `30 FPS HD` auto (`versionCode 71`).
+            - **Correctif critique pont Android Capacitor** : restauration de `'unsafe-inline'` sur `script-src` dans la CSP pour que `JSInjector` charge `window.Capacitor` et `SentinelNative` sur 100 % des Android WebView.
+            - **Stabilité native maximale (désactivation R8 agressif)** : `minifyEnabled false` afin d’éviter toute altération des coroutines Kotlin (`AndroidDispatcherFactory`) et du moteur MQTT/WebRTC.
+            - **Connexion MQTT blindée contre les coupures NAT Wi-Fi/4G** : `keepAlive 75 s`, ping max `50 s` (toujours sous le seuil NAT de 60 s) et reconnexion immédiate si un socket devient inactif.
+            - **Verrou anti-conflit P2P `ensureP2pDataChannel`** : garde sur l’état `new` + délai `5 s` pour ne jamais interrompre une négociation P2P en cours (`versionCode 72`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

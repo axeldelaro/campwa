@@ -19,15 +19,8 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# --- App Entry Points, Plugins & AndroidManifest Components ---
--keep class com.sentinelcam.app.MainActivity { *; }
--keep class com.sentinelcam.app.SentinelApplication { *; }
--keep class com.sentinelcam.app.plugin.** { *; }
--keep class com.sentinelcam.app.service.** { *; }
--keep class com.sentinelcam.app.receiver.** { *; }
--keep class com.sentinelcam.app.control.** { *; }
--keep class com.sentinelcam.app.vpn.** { *; }
--keep class com.sentinelcam.app.selfcontrol.** { *; }
+# --- App Entry Points, Plugins & All App Classes ---
+-keep class com.sentinelcam.app.** { *; }
 
 # --- Native Hardware WebRTC JNI (libjingle_peerconnection_so.so) ---
 -keep class org.webrtc.** { *; }
@@ -42,12 +35,8 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# --- Kotlin Coroutines & Standard Library ---
--keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
--keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
--keepclassmembers class kotlinx.coroutines.** {
-    volatile <fields>;
-}
+# --- Kotlin Coroutines & ServiceLoader ---
+-keep class kotlinx.coroutines.** { *; }
 -dontwarn kotlinx.coroutines.**
 
 # --- Strip Verbose Debug Logs in Release Builds ---

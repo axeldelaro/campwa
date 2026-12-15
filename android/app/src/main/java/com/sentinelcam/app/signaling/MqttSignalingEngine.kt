@@ -297,18 +297,18 @@ class MqttSignalingEngine(
                         if (primaryNode.mqttReady || failoverNode.mqttReady) {
                             reconnectBackoffMs = 2_500L
                             val pingEveryMs = when {
-                                highAvailabilityMode -> 30_000L
-                                deepIdleMode -> 85_000L
-                                else -> 50_000L
+                                highAvailabilityMode -> 25_000L
+                                deepIdleMode -> 50_000L
+                                else -> 40_000L
                             }
                             if (now - lastPingMs >= pingEveryMs) {
                                 sendMqttPingActive()
                                 lastPingMs = now
                             }
                             nextSleepMs = when {
-                                highAvailabilityMode -> 15_000L
-                                deepIdleMode -> 45_000L
-                                else -> 25_000L
+                                highAvailabilityMode -> 12_000L
+                                deepIdleMode -> 25_000L
+                                else -> 20_000L
                             }
                         } else {
                             nextSleepMs = reconnectBackoffMs
@@ -390,9 +390,9 @@ class MqttSignalingEngine(
         if (destroyed) return
         val now = System.currentTimeMillis()
         val staleTimeoutMs = when {
-            highAvailabilityMode -> 95_000L
-            deepIdleMode -> 210_000L
-            else -> 160_000L
+            highAvailabilityMode -> 85_000L
+            deepIdleMode -> 140_000L
+            else -> 125_000L
         }
 
         // Always keep primary broker (EMQX) hot; only hold failover (HiveMQ) + ntfy simultaneously
@@ -450,7 +450,7 @@ class MqttSignalingEngine(
                     }
                     node.lastActivityMs = System.currentTimeMillis()
                     val clientId = "sc_d_${CryptoProtocol.randomHex(5)}"
-                    val connectPacket = buildMqttConnectPacket(clientId, keepAliveSec = 120)
+                    val connectPacket = buildMqttConnectPacket(clientId, keepAliveSec = 75)
                     webSocket.send(connectPacket.toByteString())
                 }
 
@@ -559,16 +559,34 @@ class MqttSignalingEngine(
 
     private fun sendMqttPingActive() {
         val now = System.currentTimeMillis()
-        val maxIdleMs = if (highAvailabilityMode) 105_000L else 165_000L
+        val maxIdleMs = when {
+            highAvailabilityMode -> 85_000L
+            deepIdleMode -> 140_000L
+            else -> 125_000L
+        }
         val pingBytes = byteArrayOf(0xC0.toByte(), 0x00.toByte()).toByteString()
         for (node in listOf(primaryNode, failoverNode)) {
             if (node.mqttReady) {
-                // #22 Zombie-socket detection: if broker hasn't answered PINGRESP/traffic within keepalive window, recycle socket!
+                // #22 Zombie-socket detection: if broker hasn't answered PINGRESP/traffic within keepalive window, recycle & reconnect immediately!
                 if (node.lastActivityMs > 0L && (now - node.lastActivityMs) > maxIdleMs) {
                     closeNodeQuietly(node)
                     emitHealth()
+                    if (!destroyed && hasInternetConnectivity()) {
+                        connectNode(node)
+                    }
                 } else {
-                    try { node.ws?.send(pingBytes) } catch (_: Throwable) {}
+                    val sent = try {
+                        node.ws?.send(pingBytes) == true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (!sent) {
+                        closeNodeQuietly(node)
+                        emitHealth()
+                        if (!destroyed && hasInternetConnectivity()) {
+                            connectNode(node)
+                        }
+                    }
                 }
             }
         }
