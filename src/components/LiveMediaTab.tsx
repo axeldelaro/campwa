@@ -19,11 +19,13 @@ import {
   Globe,
   Hand,
   Home,
+  KeyRound,
   Lock,
   Maximize2,
   Mic,
   MicOff,
   Monitor,
+  Moon,
   Play,
   Power,
   RefreshCw,
@@ -35,6 +37,7 @@ import {
   Square,
   Sun,
   Type,
+  Unlock,
   Video,
   Volume1,
   Volume2,
@@ -155,7 +158,10 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   const [openUrlInput, setOpenUrlInput] = useState('');
   const [clipInput, setClipInput] = useState('');
   const [showTextBar, setShowTextBar] = useState(false);
+  const [showUnlockPinBar, setShowUnlockPinBar] = useState(false);
+  const [unlockPinInput, setUnlockPinInput] = useState('');
   const [showToolsDrawer, setShowToolsDrawer] = useState(false);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [ripples, setRipples] = useState<TapRipple[]>([]);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [lastRttMs, setLastRttMs] = useState<number | null>(null);
@@ -218,6 +224,16 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     optimisticCurtainDim !== null
       ? optimisticCurtainDim
       : Boolean(telemetry?.remoteCurtainDimmed ?? remoteFrame?.curtainDimmed);
+  const screenInteractive =
+    remoteFrame?.screenInteractive !== undefined
+      ? remoteFrame.screenInteractive
+      : telemetry?.screenInteractive;
+  const keyguardLocked =
+    remoteFrame?.keyguardLocked !== undefined
+      ? remoteFrame.keyguardLocked
+      : telemetry?.keyguardLocked;
+  const isScreenOff = screenInteractive === false;
+  const isKeyguardLocked = Boolean(keyguardLocked);
 
   const fireGetFrameNow = (forceFull = false) => {
     if (!onSendRemoteControl) return;
@@ -448,6 +464,23 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
 
   const handleRemoteSurfaceKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (view !== 'remote' || !canControlScreen || !onSendRemoteControl) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      // Handled cleanly by onPaste or clipboard API
+      if (navigator.clipboard?.readText) {
+        e.preventDefault();
+        void navigator.clipboard
+          .readText()
+          .then((clip) => {
+            const clean = clip.trim();
+            if (clean) {
+              void onSendRemoteControl({ action: 'input_text', text: clean.slice(0, 400) });
+              scheduleQuickFrameRefresh();
+            }
+          })
+          .catch(() => {});
+      }
+      return;
+    }
     if (e.key === 'Enter') {
       e.preventDefault();
       void onSendRemoteControl({ action: 'key_enter' });
@@ -460,11 +493,64 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       e.preventDefault();
       void onSendRemoteControl({ action: 'back' });
       scheduleQuickFrameRefresh();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const down = e.key === 'ArrowDown';
+      void onSendRemoteControl({
+        action: 'swipe',
+        x: 0.5,
+        y: down ? 0.72 : 0.3,
+        x2: 0.5,
+        y2: down ? 0.3 : 0.72,
+        durationMs: 220,
+      });
+      scheduleQuickFrameRefresh();
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const right = e.key === 'ArrowRight';
+      void onSendRemoteControl({
+        action: 'swipe',
+        x: right ? 0.8 : 0.2,
+        y: 0.5,
+        x2: right ? 0.2 : 0.8,
+        y2: 0.5,
+        durationMs: 220,
+      });
+      scheduleQuickFrameRefresh();
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       void onSendRemoteControl({ action: 'input_append', text: e.key });
       scheduleQuickFrameRefresh();
     }
+  };
+
+  const handleRemoteContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (view !== 'remote' || !canControlScreen || !onSendRemoteControl) return;
+    e.preventDefault();
+    const pos = computeNormalizedCoords(e.clientX, e.clientY);
+    if (pos) pushRipple(pos.xPct, pos.yPct, 'long');
+    void onSendRemoteControl({ action: 'back' });
+    scheduleQuickFrameRefresh();
+  };
+
+  const handleRemotePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (view !== 'remote' || !canControlScreen || !onSendRemoteControl) return;
+    const text = e.clipboardData?.getData('text/plain')?.trim();
+    if (!text) return;
+    e.preventDefault();
+    void onSendRemoteControl({ action: 'input_text', text: text.slice(0, 400) });
+    scheduleQuickFrameRefresh();
+  };
+
+  const handleSubmitUnlockPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const digits = unlockPinInput.replace(/\D/g, '').slice(0, 12);
+    if (digits.length < 4 || !onSendRemoteControl) return;
+    setUnlockPinInput('');
+    setShowUnlockPinBar(false);
+    setSilentLiveActive(true);
+    await onSendRemoteControl({ action: 'unlock_pin', text: digits });
+    requestFreshFrameRespectingCooldown(1_600);
   };
 
   const handleTogglePhysicalTouchMute = async () => {
@@ -517,7 +603,9 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
 
   const isPortraitRemote =
     view === 'remote' &&
-    (!remoteFrame?.width || !remoteFrame?.height || remoteFrame.height >= remoteFrame.width);
+    (isWebRtcScreen && videoDims.w > 0 && videoDims.h > 0
+      ? videoDims.h >= videoDims.w
+      : !remoteFrame?.width || !remoteFrame?.height || remoteFrame.height >= remoteFrame.width);
 
   const hasRemoteVisual = isWebRtcScreen || Boolean(remoteFrame?.base64);
 
@@ -644,49 +732,97 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
                     setSilentLiveActive(false);
                     void onWakeMedia('screen');
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200"
-                  title="Basculer en Flux HD WebRTC 24 fps"
+                  className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300"
+                  title="Basculer en Flux Vidéo WebRTC H.264 30 FPS + Tactile temps réel"
                 >
                   <Monitor className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">HD</span>
+                  <span>30 FPS HD</span>
                 </button>
               )}
             </div>
           </div>
 
-          {/* Row 2: Adaptive Quality + Latency Telemetry + Local PNG Save + Tools Drawer */}
+          {/* Row 2: Live Screen/Lock Status + Adaptive Quality + Latency + Unlock PIN + Tools */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-2.5 dark:border-white/[0.06]">
-            <div className="flex items-center gap-1.5">
-              <div className="sc-segment grid-cols-3">
-                {(['eco', 'balanced', 'sharp'] as const).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => {
-                      setQualityPreset(q);
-                      qualityPresetRef.current = q;
-                      lastFrameHashRef.current = '';
-                      requestFreshFrameRespectingCooldown(120);
-                    }}
-                    className={`rounded-md px-2 py-1 text-[10px] font-semibold transition ${
-                      qualityPreset === q
-                        ? 'bg-white text-gray-900 shadow-xs dark:bg-[#232a38] dark:text-white'
-                        : 'text-gray-500 dark:text-gray-400'
-                    }`}
-                  >
-                    {QUALITY_PRESETS[q].label}
-                  </button>
-                ))}
-              </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Live Screen / Keyguard State Pill */}
+              {screenInteractive !== undefined && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold ${
+                    isScreenOff
+                      ? 'bg-slate-200/80 text-slate-700 dark:bg-white/10 dark:text-slate-300'
+                      : isKeyguardLocked
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                  }`}
+                >
+                  {isScreenOff ? (
+                    <>
+                      <Moon className="h-2.5 w-2.5" />
+                      <span>Écran éteint</span>
+                    </>
+                  ) : isKeyguardLocked ? (
+                    <>
+                      <Lock className="h-2.5 w-2.5" />
+                      <span>Verrouillé</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="h-2.5 w-2.5" />
+                      <span>Actif</span>
+                    </>
+                  )}
+                </span>
+              )}
+
+              {!isWebRtcScreen && (
+                <div className="sc-segment grid-cols-3">
+                  {(['eco', 'balanced', 'sharp'] as const).map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => {
+                        setQualityPreset(q);
+                        qualityPresetRef.current = q;
+                        lastFrameHashRef.current = '';
+                        requestFreshFrameRespectingCooldown(120);
+                      }}
+                      className={`rounded-md px-2 py-1 text-[10px] font-semibold transition ${
+                        qualityPreset === q
+                          ? 'bg-white text-gray-900 shadow-xs dark:bg-[#232a38] dark:text-white'
+                          : 'text-gray-500 dark:text-gray-400'
+                      }`}
+                    >
+                      {QUALITY_PRESETS[q].label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <span className="sc-tabular inline-flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1 text-[10px] font-semibold text-gray-600 dark:bg-white/[0.06] dark:text-gray-300">
                 {p2pOpen && <Zap className="h-2.5 w-2.5 text-blue-500" />}
-                {p2pOpen ? 'P2P' : 'Relais'}
-                {lastRttMs !== null ? ` · ${lastRttMs} ms` : ''}
+                {isWebRtcScreen ? '30 FPS H.264' : p2pOpen ? 'P2P' : 'Relais'}
+                {!isWebRtcScreen && lastRttMs !== null ? ` · ${lastRttMs} ms` : ''}
               </span>
             </div>
 
             <div className="flex items-center gap-1.5">
+              {(isKeyguardLocked || isScreenOff) && (
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockPinBar((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                    showUnlockPinBar
+                      ? 'border-amber-500 bg-amber-500 text-white sc-solid-white'
+                      : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300'
+                  }`}
+                  title="Saisie assistée du code PIN de déverrouillage de l’écran"
+                >
+                  <KeyRound className="h-3 w-3" />
+                  <span>Code PIN</span>
+                </button>
+              )}
+
               {hasRemoteVisual && (
                 <button
                   type="button"
@@ -719,7 +855,34 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
             </div>
           </div>
 
-          {remoteFrame?.error && !isWebRtcScreen && (
+          {/* Assisted Lockscreen PIN Bar (never stored locally) */}
+          {showUnlockPinBar && (
+            <form
+              onSubmit={(e) => void handleSubmitUnlockPin(e)}
+              className="flex items-center gap-1.5 border-t border-gray-100 pt-2.5 dark:border-white/[0.06]"
+            >
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={12}
+                value={unlockPinInput}
+                onChange={(e) => setUnlockPinInput(e.target.value.replace(/\D/g, ''))}
+                placeholder="Code PIN connu de l’écran verrouillé…"
+                className="sc-input min-w-0 flex-1 font-mono"
+              />
+              <button
+                type="submit"
+                disabled={unlockPinInput.length < 4}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-amber-600 disabled:opacity-40"
+              >
+                <Unlock className="h-3.5 w-3.5" />
+                <span>Déverrouiller</span>
+              </button>
+            </form>
+          )}
+
+          {remoteFrame?.error && !isWebRtcScreen && !isScreenOff && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
               {remoteFrame.error}
             </div>
@@ -782,6 +945,18 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           autoPlay
           playsInline
           muted={localAudioMuted}
+          onLoadedMetadata={(e) => {
+            const v = e.currentTarget;
+            if (v.videoWidth > 0 && v.videoHeight > 0) {
+              setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+            }
+          }}
+          onResize={(e) => {
+            const v = e.currentTarget;
+            if (v.videoWidth > 0 && v.videoHeight > 0) {
+              setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+            }
+          }}
           className={`h-full w-full object-contain ${
             (view === 'camera' && isStreaming) || (view === 'remote' && isWebRtcScreen)
               ? 'opacity-100'
@@ -800,18 +975,20 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           />
         )}
 
-        {/* Interactive Touch / Long-Press / Swipe + Live Drag Arrow + Wheel + Direct PC Keyboard */}
-        {view === 'remote' && hasRemoteVisual && (
+        {/* Interactive Touch / Long-Press / Swipe + Live Drag Arrow + Wheel + Right-Click Back + Ctrl+V + PC Keyboard */}
+        {view === 'remote' && hasRemoteVisual && !isScreenOff && (
           <div
             ref={gestureSurfaceRef}
             tabIndex={0}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onContextMenu={handleRemoteContextMenu}
             onWheel={handleWheelScroll}
             onKeyDown={handleRemoteSurfaceKeyDown}
+            onPaste={handleRemotePaste}
             className="absolute inset-0 z-10 cursor-crosshair touch-none select-none focus:outline-none"
-            title="Cliquez, maintenez, glissez, utilisez la molette ou tapez directement au clavier"
+            title="Clic, appui long, clic droit (Retour), glisser, molette, Ctrl+V, flèches ou clavier direct"
           >
             {dragPreview && (
               <svg className="pointer-events-none absolute inset-0 h-full w-full">
@@ -882,8 +1059,53 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           </div>
         )}
 
+        {/* Screen-OFF Smart Wake Overlay */}
+        {view === 'remote' && isScreenOff && !isWebRtcScreen && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-950/90 p-5 text-center backdrop-blur-xs">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10 text-amber-400">
+              <Moon className="h-6 w-6" />
+            </div>
+            <div className="mt-3 text-sm font-semibold text-white sc-solid-white">
+              Écran du téléphone éteint
+            </div>
+            <p className="mt-1 max-w-[260px] text-[11px] leading-relaxed text-gray-300">
+              Réveillez l’écran pour prendre la main au tactile (et re-verrouillez-le en 1 clic à la
+              fin).
+            </p>
+            <div className="mt-4 flex w-full max-w-[240px] flex-col gap-2">
+              <button
+                type="button"
+                disabled={!canControlScreen || !onSendRemoteControl}
+                onClick={() => {
+                  void onSendRemoteControl?.({ action: 'wake_and_curtain' });
+                  setOptimisticCurtainDim(true);
+                  setSilentLiveActive(true);
+                  requestFreshFrameRespectingCooldown(500);
+                }}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-blue-700 disabled:opacity-40"
+              >
+                <EyeOff className="h-4 w-4" />
+                <span>Réveiller en Mode Rideau</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canControlScreen || !onSendRemoteControl}
+                onClick={() => {
+                  void onSendRemoteControl?.({ action: 'wake_screen' });
+                  setSilentLiveActive(true);
+                  requestFreshFrameRespectingCooldown(500);
+                }}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-white/15 disabled:opacity-40"
+              >
+                <Sun className="h-4 w-4 text-amber-400" />
+                <span>Réveiller normalement</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Remote Screen Idle Placeholder */}
-        {view === 'remote' && !hasRemoteVisual && (
+        {view === 'remote' && !hasRemoteVisual && !isScreenOff && (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center">
             <Hand className="h-8 w-8 text-blue-400" />
             <div className="mt-2 text-sm font-semibold text-white sc-solid-white">

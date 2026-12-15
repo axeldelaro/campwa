@@ -122,18 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v61.0.${{ github.run_number }}
-          name: "AdminHub v61.0.${{ github.run_number }} — Optimisation Extrême Batterie, R8, WebP, Binaire P2P & PWA Instantanée"
+          tag_name: v62.0.${{ github.run_number }}
+          name: "AdminHub v62.0.${{ github.run_number }} — Télécommande Hybride 30 FPS AnyDesk Pro, Éveil/Verrouillage & Déverrouillage Assisté"
           body: |
-            ### AdminHub v61.0 (`v61.0.${{ github.run_number }}`)
+            ### AdminHub v62.0 (`v62.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, universel `arm64-v8a` + `armeabi-v7a`).
 
-            - **Mise à jour automatique sécurisée (OTA) même sous verrouillage parent** : vérification automatique des releases GitHub au démarrage et toutes les 6 h (ou en 1 clic depuis la console Web / téléphone), vérification cryptographique de la signature SHA-256 + `versionCode` supérieur, et fenêtre d’auto-mise à jour vérifiée laissant passer uniquement la mise à jour d’AdminHub (anti-désinstallation maintenue à 100 %).
-            - **Contrôle écran à distance WebP + détection d’image identique** : compression `WEBP_LOSSY` sur Android 11+ (-35 % de bande passante) et empreinte perceptuelle `8×8` (`unchanged: true`, ~85 octets quand l’écran ne bouge pas).
-            - **Batterie & Stockage ultra-optimisés** : veille profonde MQTT écran éteint (`keepAlive 120s`, ping `85s`, moitié moins de réveils radio), SQLite `WAL` + `PRAGMA synchronous=NORMAL` et purge automatique périodique des journaux et de la Boîte Noire (14 jours / 40 Mo max).
-            - **Transfert binaire P2P natif (`ArrayBuffer`)** : suppression du surcoût Base64 (+33 %) sur les photos HD, vidéos Galerie, Quarantaine et clips Boîte Noire via `RTCDataChannel` avec contrôle de flux SCTP et repli automatique MQTT.
-            - **APK durci & allégé (R8 + `shrinkResources`) + Console Web instantanée** : minification sécurisée R8 protégeant Capacitor & WebRTC, code-splitting `React.lazy` par module (Leaflet et onglets chargés à la demande) et cache PWA Cache-First sur les chunks immutables (`versionCode 68`).
+            - **Télécommande Hybride 30 FPS WebRTC H.264 + Tactile temps réel** : couche interactive superposée au flux vidéo HD avec ratio auto-adaptatif portrait/paysage et repli instantané sur l’aperçu WebP basse conso.
+            - **Cycle Écran Éteint → Réveil Rideau → Déverrouillage Assisté → Re-verrouillage immédiat** : statut en temps réel (`Écran éteint` / `Verrouillé` / `Actif`), réveil 1-clic en Mode Rideau, saisie assistée du code PIN connu via l’arbre d’accessibilité, et bouton de re-verrouillage immédiat (`GLOBAL_ACTION_LOCK_SCREEN`) nettoyant automatiquement le maintien d’éveil.
+            - **Contrôles PC complets** : clic droit = Retour Android, `Ctrl+V` coller directement dans le champ actif, flèches directionnelles = défilement fluide, appui long, molette et glisser avec flèche visuelle.
+            - **Inclut tout le pack `v61` (`versionCode 69`)** : mise à jour auto OTA signée SHA-256 (autorisée même sous verrouillage), R8, transfert binaire P2P `ArrayBuffer`, SQLite `WAL` et veille profonde MQTT.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

@@ -262,6 +262,8 @@ export interface DeviceTelemetry {
   offlineRecordingMode?: 'audio' | 'video' | '';
   remoteTouchMuted?: boolean;
   remoteCurtainDimmed?: boolean;
+  screenInteractive?: boolean;
+  keyguardLocked?: boolean;
   p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   updatedAt: number;
@@ -380,6 +382,8 @@ export interface HelloAckMsg {
   offlineRecordingMode?: 'audio' | 'video' | '';
   remoteTouchMuted?: boolean;
   remoteCurtainDimmed?: boolean;
+  screenInteractive?: boolean;
+  keyguardLocked?: boolean;
   p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   ts: number;
@@ -458,6 +462,8 @@ export interface PortalStatusMsg {
   offlineRecordingMode?: 'audio' | 'video' | '';
   remoteTouchMuted?: boolean;
   remoteCurtainDimmed?: boolean;
+  screenInteractive?: boolean;
+  keyguardLocked?: boolean;
   p2pDataOpen?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
   ts: number;
@@ -1823,6 +1829,8 @@ export interface CmdRemoteControlMsg {
     | 'quick_settings'
     | 'lock'
     | 'wake_screen'
+    | 'wake_and_curtain'
+    | 'unlock_pin'
     | 'input_text'
     | 'input_append'
     | 'key_enter'
@@ -1864,6 +1872,8 @@ export interface DataRemoteScreenFrameMsg {
   unchanged?: boolean;
   touchMuted?: boolean;
   curtainDimmed?: boolean;
+  screenInteractive?: boolean;
+  keyguardLocked?: boolean;
   error?: string;
   ts: number;
 }

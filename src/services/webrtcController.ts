@@ -1831,6 +1831,10 @@ export class SentinelWebRtcController {
       gpsTodayPointsCount: msg.gpsTodayPointsCount,
       offlineRecordingActive: msg.offlineRecordingActive,
       offlineRecordingMode: msg.offlineRecordingMode,
+      remoteTouchMuted: msg.remoteTouchMuted,
+      remoteCurtainDimmed: msg.remoteCurtainDimmed,
+      screenInteractive: msg.screenInteractive,
+      keyguardLocked: msg.keyguardLocked,
       permissionsHealth: msg.permissionsHealth,
       updatedAt: Date.now(),
     });
@@ -1922,6 +1926,10 @@ export class SentinelWebRtcController {
       gpsTodayPointsCount: msg.gpsTodayPointsCount,
       offlineRecordingActive: msg.offlineRecordingActive,
       offlineRecordingMode: msg.offlineRecordingMode,
+      remoteTouchMuted: msg.remoteTouchMuted,
+      remoteCurtainDimmed: msg.remoteCurtainDimmed,
+      screenInteractive: msg.screenInteractive,
+      keyguardLocked: msg.keyguardLocked,
       permissionsHealth: msg.permissionsHealth,
       updatedAt: Date.now(),
     });

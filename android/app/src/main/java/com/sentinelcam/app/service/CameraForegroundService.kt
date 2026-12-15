@@ -133,12 +133,15 @@ class CameraForegroundService : Service() {
                     deviceScreenInteractive = false
                     val viewerActive = isStreaming || (System.currentTimeMillis() - lastViewerSeenMs) < 40_000L
                     signalingEngine?.setDeepIdleMode(!viewerActive)
+                    if ((System.currentTimeMillis() - lastViewerSeenMs) < 90_000L) {
+                        broadcastPresenceNow(activeStreamChannelId)
+                    }
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     deviceScreenInteractive = true
                     signalingEngine?.setDeepIdleMode(false)
                     AppUpdateHelper.triggerPendingInstallIfReady(applicationContext)
-                    if ((System.currentTimeMillis() - lastViewerSeenMs) < 45_000L) {
+                    if ((System.currentTimeMillis() - lastViewerSeenMs) < 90_000L) {
                         broadcastPresenceNow(activeStreamChannelId)
                     }
                 }
@@ -738,6 +741,7 @@ class CameraForegroundService : Service() {
                     (now - lastViewerSeenMs) > 90_000L
                 ) {
                     ReadOnlyScreenOverlay.releaseAllRemoteAssistSafety(applicationContext)
+                    SentinelAccessibilityService.releaseRemoteScreenWake()
                 }
                 if (prefs.parentFreeModeUntilMs > 0L && prefs.getEffectiveFreeModeUntilMs(now) <= 0L) {
                     prefs.clearTimedFreeMode()
@@ -1059,6 +1063,8 @@ class CameraForegroundService : Service() {
             put("offlineRecordingMode", if (BlackboxRecorderHelper.isRecording) BlackboxRecorderHelper.activeMode else "")
             put("remoteTouchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
             put("remoteCurtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
+            put("screenInteractive", deviceScreenInteractive)
+            put("keyguardLocked", SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext))
             put("p2pDataOpen", webRtcEngine?.isP2pDataOpen == true)
             put("permissionsHealth", buildPermissionsHealthJson())
             put("ts", System.currentTimeMillis())
@@ -2949,6 +2955,8 @@ class CameraForegroundService : Service() {
                                             if (frameRes.error != null) put("error", frameRes.error)
                                             put("touchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
                                             put("curtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
+                                            put("screenInteractive", deviceScreenInteractive)
+                                            put("keyguardLocked", SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext))
                                             put("ts", System.currentTimeMillis())
                                         }
                                     )
@@ -2964,6 +2972,12 @@ class CameraForegroundService : Service() {
                                     durationMs = msg.optLong("durationMs", 60L),
                                     text = msg.optString("text", "")
                                 )
+                                if (action == "wake_screen" || action == "wake_and_curtain" || action == "lock" || action == "unlock_pin") {
+                                    serviceScope.launch(Dispatchers.IO) {
+                                        delay(if (action == "unlock_pin") 1_800L else 550L)
+                                        if (isRunning) broadcastPresenceNow(channelId)
+                                    }
+                                }
                                 if (err != null) {
                                     sendControlResult(channelId, reqId, "remote_control", ok, err)
                                 }

@@ -544,6 +544,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               frameHash: frame.frameHash ?? prev.frameHash,
               touchMuted: frame.touchMuted ?? prev.touchMuted,
               curtainDimmed: frame.curtainDimmed ?? prev.curtainDimmed,
+              screenInteractive: frame.screenInteractive ?? prev.screenInteractive,
+              keyguardLocked: frame.keyguardLocked ?? prev.keyguardLocked,
               error: undefined,
             };
           }
@@ -551,6 +553,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             return {
               ...prev,
               ts: frame.ts,
+              screenInteractive: frame.screenInteractive ?? prev.screenInteractive,
+              keyguardLocked: frame.keyguardLocked ?? prev.keyguardLocked,
               touchMuted: frame.touchMuted ?? prev.touchMuted,
               curtainDimmed: frame.curtainDimmed ?? prev.curtainDimmed,
               error: frame.error,

@@ -1689,6 +1689,49 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
         }
 
+        @Volatile
+        private var remoteWakeLock: PowerManager.WakeLock? = null
+
+        fun isDeviceKeyguardLocked(context: Context): Boolean {
+            return try {
+                val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                km?.isKeyguardLocked == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun acquireRemoteScreenWake(context: Context, durationMs: Long = 90_000L): Boolean {
+            return try {
+                releaseRemoteScreenWake()
+                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                @Suppress("DEPRECATION")
+                val wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "AdminHub:RemoteWake"
+                )
+                wl.setReferenceCounted(false)
+                wl.acquire(durationMs.coerceIn(5_000L, 120_000L))
+                remoteWakeLock = wl
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun releaseRemoteScreenWake() {
+            try {
+                val wl = remoteWakeLock
+                remoteWakeLock = null
+                if (wl != null && wl.isHeld) {
+                    wl.release()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
         fun performRemoteControlAction(
             action: String,
             normX: Float = 0.5f,
@@ -1703,20 +1746,47 @@ class SentinelAccessibilityService : AccessibilityService() {
 
             when (action) {
                 "wake_screen" -> {
-                    return try {
-                        val pm = svc.getSystemService(Context.POWER_SERVICE) as PowerManager
-                        @Suppress("DEPRECATION")
-                        val wl = pm.newWakeLock(
-                            PowerManager.FULL_WAKE_LOCK or
-                                PowerManager.ACQUIRE_CAUSES_WAKEUP or
-                                PowerManager.ON_AFTER_RELEASE,
-                            "AdminHub:RemoteWake"
-                        )
-                        wl.acquire(6_000L)
-                        Pair(true, null)
-                    } catch (t: Throwable) {
-                        Pair(false, "Réveil écran impossible : ${t.message}")
+                    val ok = acquireRemoteScreenWake(svc, 90_000L)
+                    return if (ok) Pair(true, null) else Pair(false, "Réveil écran impossible.")
+                }
+                "wake_and_curtain" -> {
+                    val ok = acquireRemoteScreenWake(svc, 90_000L)
+                    ReadOnlyScreenOverlay.setRemoteCurtainDimmed(svc.applicationContext, true)
+                    return if (ok) {
+                        Pair(true, "Écran réveillé en Mode Rideau (luminosité minimale).")
+                    } else {
+                        Pair(false, "Réveil écran impossible.")
                     }
+                }
+                "unlock_pin" -> {
+                    val pinDigits = text.filter { it.isDigit() }.take(12)
+                    if (pinDigits.length < 4) {
+                        return Pair(false, "Code PIN de déverrouillage invalide (4 chiffres minimum).")
+                    }
+                    acquireRemoteScreenWake(svc, 90_000L)
+                    if (!isDeviceKeyguardLocked(svc)) {
+                        return Pair(true, "Écran déjà déverrouillé.")
+                    }
+                    Thread {
+                        try {
+                            Thread.sleep(280L)
+                            // 1) Swipe up to reveal the OEM PIN keypad
+                            performRemoteControlAction(action = "swipe_unlock")
+                            Thread.sleep(560L)
+                            // 2) Tap each PIN digit via live Accessibility node tree (resolution & OEM independent)
+                            for (ch in pinDigits) {
+                                clickKeyguardButton(svc, ch.toString())
+                                Thread.sleep(135L)
+                            }
+                            // 3) Click Confirm/Enter if keypad doesn't auto-submit
+                            Thread.sleep(160L)
+                            if (isDeviceKeyguardLocked(svc)) {
+                                clickKeyguardConfirm(svc)
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }.start()
+                    return Pair(true, "Déverrouillage assisté en cours…")
                 }
                 "back" -> {
                     svc.performGlobalAction(GLOBAL_ACTION_BACK)
@@ -1739,9 +1809,11 @@ class SentinelAccessibilityService : AccessibilityService() {
                     return Pair(true, null)
                 }
                 "lock" -> {
+                    releaseRemoteScreenWake()
+                    ReadOnlyScreenOverlay.releaseAllRemoteAssistSafety(svc.applicationContext)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         svc.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
-                        return Pair(true, null)
+                        return Pair(true, "Écran verrouillé et mis en veille.")
                     }
                     return ScreenTimeHelper.lockScreenNow(svc.applicationContext)
                 }
@@ -2078,6 +2150,134 @@ class SentinelAccessibilityService : AccessibilityService() {
                     return hit
                 }
                 try { @Suppress("DEPRECATION") child.recycle() } catch (_: Throwable) {}
+            }
+            return null
+        }
+
+        private fun clickKeyguardButton(svc: SentinelAccessibilityService, digit: String): Boolean {
+            val roots = ArrayList<AccessibilityNodeInfo>()
+            try {
+                svc.windows?.forEach { w -> w.root?.let { roots.add(it) } }
+                if (roots.isEmpty()) svc.rootInActiveWindow?.let { roots.add(it) }
+                for (r in roots) {
+                    val found = findNodeMatchingPredicate(r) { node ->
+                        if (!node.isVisibleToUser) return@findNodeMatchingPredicate false
+                        val txt = node.text?.toString()?.trim().orEmpty()
+                        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                        val resId = node.viewIdResourceName?.lowercase(Locale.US).orEmpty()
+                        txt == digit ||
+                            desc == digit ||
+                            resId.endsWith("key$digit") ||
+                            resId.endsWith("digit_$digit") ||
+                            resId.endsWith("num_$digit") ||
+                            resId.endsWith("btn_$digit")
+                    }
+                    if (found != null) {
+                        val clicked = found.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        if (!clicked) {
+                            val rect = android.graphics.Rect()
+                            found.getBoundsInScreen(rect)
+                            if (rect.width() > 0 && rect.height() > 0) {
+                                val (sw, sh) = readRealDisplaySize(svc)
+                                performRemoteControlAction(
+                                    action = "tap",
+                                    normX = rect.centerX().toFloat() / sw.toFloat(),
+                                    normY = rect.centerY().toFloat() / sh.toFloat()
+                                )
+                            }
+                        }
+                        try { @Suppress("DEPRECATION") found.recycle() } catch (_: Throwable) {}
+                        return true
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                for (r in roots) {
+                    try { @Suppress("DEPRECATION") r.recycle() } catch (_: Throwable) {}
+                }
+            }
+            return false
+        }
+
+        private fun clickKeyguardConfirm(svc: SentinelAccessibilityService): Boolean {
+            val roots = ArrayList<AccessibilityNodeInfo>()
+            try {
+                svc.windows?.forEach { w -> w.root?.let { roots.add(it) } }
+                if (roots.isEmpty()) svc.rootInActiveWindow?.let { roots.add(it) }
+                for (r in roots) {
+                    val found = findNodeMatchingPredicate(r) { node ->
+                        if (!node.isVisibleToUser) return@findNodeMatchingPredicate false
+                        val txt = node.text?.toString()?.trim()?.lowercase(Locale.FRENCH).orEmpty()
+                        val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.FRENCH).orEmpty()
+                        val resId = node.viewIdResourceName?.lowercase(Locale.US).orEmpty()
+                        resId.contains("key_enter") ||
+                            resId.contains("confirm") ||
+                            resId.endsWith(":id/ok") ||
+                            txt == "ok" ||
+                            txt == "valider" ||
+                            desc.contains("entrer") ||
+                            desc.contains("enter") ||
+                            desc.contains("valider") ||
+                            desc.contains("confirm")
+                    }
+                    if (found != null) {
+                        val clicked = found.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        if (!clicked) {
+                            val rect = android.graphics.Rect()
+                            found.getBoundsInScreen(rect)
+                            if (rect.width() > 0 && rect.height() > 0) {
+                                val (sw, sh) = readRealDisplaySize(svc)
+                                performRemoteControlAction(
+                                    action = "tap",
+                                    normX = rect.centerX().toFloat() / sw.toFloat(),
+                                    normY = rect.centerY().toFloat() / sh.toFloat()
+                                )
+                            }
+                        }
+                        try { @Suppress("DEPRECATION") found.recycle() } catch (_: Throwable) {}
+                        return true
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                for (r in roots) {
+                    try { @Suppress("DEPRECATION") r.recycle() } catch (_: Throwable) {}
+                }
+            }
+            return false
+        }
+
+        private fun findNodeMatchingPredicate(
+            root: AccessibilityNodeInfo?,
+            predicate: (AccessibilityNodeInfo) -> Boolean
+        ): AccessibilityNodeInfo? {
+            if (root == null) return null
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            try {
+                while (queue.isNotEmpty() && visited < 180) {
+                    val n = queue.removeFirst()
+                    visited++
+                    if (predicate(n)) {
+                        while (queue.isNotEmpty()) {
+                            val rem = queue.removeFirst()
+                            if (rem !== root) try { @Suppress("DEPRECATION") rem.recycle() } catch (_: Throwable) {}
+                        }
+                        return n
+                    }
+                    val count = n.childCount.coerceAtMost(24)
+                    for (i in 0 until count) {
+                        n.getChild(i)?.let { queue.addLast(it) }
+                    }
+                    if (n !== root) try { @Suppress("DEPRECATION") n.recycle() } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {
+            } finally {
+                while (queue.isNotEmpty()) {
+                    val rem = queue.removeFirst()
+                    if (rem !== root) try { @Suppress("DEPRECATION") rem.recycle() } catch (_: Throwable) {}
+                }
             }
             return null
         }
