@@ -534,10 +534,14 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       },
       onRemoteScreenFrameData: (frame) => {
         setRemoteScreenFrame((prev) => {
-          if (frame.base64) {
+          if (frame.blobUrl || frame.base64) {
+            if (prev?.blobUrl && prev.blobUrl !== frame.blobUrl) {
+              const staleUrl = prev.blobUrl;
+              window.setTimeout(() => URL.revokeObjectURL(staleUrl), 1500);
+            }
             return { ...frame, error: undefined };
           }
-          if (frame.unchanged && prev?.base64) {
+          if (frame.unchanged && (prev?.blobUrl || prev?.base64)) {
             return {
               ...prev,
               ts: frame.ts,
@@ -549,7 +553,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               error: undefined,
             };
           }
-          if (prev?.base64) {
+          if (prev?.blobUrl || prev?.base64) {
             return {
               ...prev,
               ts: frame.ts,
@@ -2270,6 +2274,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       }}
                       onSendRemoteControl={async (opts) => {
                         await controllerRef.current?.sendRemoteControl(opts);
+                      }}
+                      onEnsureP2p={() => {
+                        void controllerRef.current?.ensureP2pDataChannel();
                       }}
                     />
                   )}

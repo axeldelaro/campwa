@@ -1172,6 +1172,8 @@ class SentinelAccessibilityService : AccessibilityService() {
         private var lastScreenshotAtMs: Long = 0L
 
         @Volatile
+        private var lastCachedFrameBytes: ByteArray? = null
+        @Volatile
         private var lastCachedFrameB64: String? = null
         @Volatile
         private var lastCachedFrameMime: String = "image/webp"
@@ -1184,9 +1186,11 @@ class SentinelAccessibilityService : AccessibilityService() {
         @Volatile
         private var lastCachedFrameAtMs: Long = 0L
         @Volatile
+        private var lastRemoteGestureAtMs: Long = 0L
+        @Volatile
         private var pendingRemoteCaptureRunnable: Runnable? = null
 
-        private const val OS_MIN_SCREENSHOT_INTERVAL_MS = 1_120L
+        private const val OS_MIN_SCREENSHOT_INTERVAL_MS = 1_035L
 
         private val captureInFlight = AtomicBoolean(false)
         private val captureExecutor = Executors.newSingleThreadExecutor { r ->
@@ -1437,7 +1441,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                                         val ratio = maxWidth.toFloat() / w.toFloat()
                                         val tw = (w * ratio).toInt().coerceAtLeast(160)
                                         val th = (h * ratio).toInt().coerceAtLeast(240)
-                                        finalBmp = Bitmap.createScaledBitmap(softBmp, tw, th, true)
+                                        finalBmp = Bitmap.createScaledBitmap(softBmp, tw, th, false)
                                         softBmp.recycle()
                                         softBmp = null
                                     } else {
@@ -1527,6 +1531,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
 
         data class RemoteFrameResult(
+            val rawBytes: ByteArray? = null,
             val base64: String? = null,
             val mimeType: String = "image/webp",
             val width: Int = 0,
@@ -1540,6 +1545,8 @@ class SentinelAccessibilityService : AccessibilityService() {
             maxWidth: Int = 640,
             quality: Int = 66,
             clientLastHash: Long = 0L,
+            forceFresh: Boolean = false,
+            needBase64: Boolean = true,
             retryDepth: Int = 0,
             onResult: (RemoteFrameResult) -> Unit
         ) {
@@ -1559,9 +1566,10 @@ class SentinelAccessibilityService : AccessibilityService() {
 
             val now = System.currentTimeMillis()
             val elapsed = now - lastScreenshotAtMs
+            val cacheInvalidatedByGesture = forceFresh || lastRemoteGestureAtMs > lastCachedFrameAtMs
             if (captureInFlight.get() || elapsed < OS_MIN_SCREENSHOT_INTERVAL_MS) {
-                val cached = lastCachedFrameB64
-                if (cached != null && now - lastCachedFrameAtMs < 2_500L && retryDepth == 0) {
+                val cachedBytes = lastCachedFrameBytes
+                if (!cacheInvalidatedByGesture && cachedBytes != null && now - lastCachedFrameAtMs < 2_200L && retryDepth == 0) {
                     if (clientLastHash != 0L && clientLastHash == lastCachedFrameHash) {
                         onResult(
                             RemoteFrameResult(
@@ -1573,9 +1581,13 @@ class SentinelAccessibilityService : AccessibilityService() {
                             )
                         )
                     } else {
+                        val b64 = if (needBase64) {
+                            lastCachedFrameB64 ?: Base64.encodeToString(cachedBytes, Base64.NO_WRAP).also { lastCachedFrameB64 = it }
+                        } else null
                         onResult(
                             RemoteFrameResult(
-                                base64 = cached,
+                                rawBytes = cachedBytes,
+                                base64 = b64,
                                 mimeType = lastCachedFrameMime,
                                 width = lastCachedFrameW,
                                 height = lastCachedFrameH,
@@ -1586,11 +1598,11 @@ class SentinelAccessibilityService : AccessibilityService() {
                     return
                 }
                 if (retryDepth == 0) {
-                    val waitMs = (OS_MIN_SCREENSHOT_INTERVAL_MS - elapsed).coerceIn(220L, 1_150L)
+                    val waitMs = (OS_MIN_SCREENSHOT_INTERVAL_MS - elapsed).coerceIn(80L, 1_060L)
                     pendingRemoteCaptureRunnable?.let { svc.mainHandler.removeCallbacks(it) }
                     val r = Runnable {
                         pendingRemoteCaptureRunnable = null
-                        captureRemotePreviewJpeg(maxWidth, quality, clientLastHash, 1, onResult)
+                        captureRemotePreviewJpeg(maxWidth, quality, clientLastHash, forceFresh, needBase64, 1, onResult)
                     }
                     pendingRemoteCaptureRunnable = r
                     svc.mainHandler.postDelayed(r, waitMs)
@@ -1604,8 +1616,8 @@ class SentinelAccessibilityService : AccessibilityService() {
             ) { bmp, errorCode, errMsg ->
                 if (bmp == null) {
                     if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                        val cached = lastCachedFrameB64
-                        if (cached != null) {
+                        val cachedBytes = lastCachedFrameBytes
+                        if (!cacheInvalidatedByGesture && cachedBytes != null) {
                             if (clientLastHash != 0L && clientLastHash == lastCachedFrameHash) {
                                 onResult(
                                     RemoteFrameResult(
@@ -1617,9 +1629,13 @@ class SentinelAccessibilityService : AccessibilityService() {
                                     )
                                 )
                             } else {
+                                val b64 = if (needBase64) {
+                                    lastCachedFrameB64 ?: Base64.encodeToString(cachedBytes, Base64.NO_WRAP).also { lastCachedFrameB64 = it }
+                                } else null
                                 onResult(
                                     RemoteFrameResult(
-                                        base64 = cached,
+                                        rawBytes = cachedBytes,
+                                        base64 = b64,
                                         mimeType = lastCachedFrameMime,
                                         width = lastCachedFrameW,
                                         height = lastCachedFrameH,
@@ -1629,8 +1645,8 @@ class SentinelAccessibilityService : AccessibilityService() {
                             }
                         } else if (retryDepth == 0) {
                             svc.mainHandler.postDelayed({
-                                captureRemotePreviewJpeg(maxWidth, quality, clientLastHash, 1, onResult)
-                            }, 1_150L)
+                                captureRemotePreviewJpeg(maxWidth, quality, clientLastHash, forceFresh, needBase64, 1, onResult)
+                            }, 1_050L)
                         } else {
                             onResult(RemoteFrameResult())
                         }
@@ -1643,7 +1659,8 @@ class SentinelAccessibilityService : AccessibilityService() {
                     val w = bmp.width
                     val h = bmp.height
                     val hash = computeFastFrameHash(bmp)
-                    if (clientLastHash != 0L && hash == clientLastHash) {
+                    if (!forceFresh && clientLastHash != 0L && hash == clientLastHash) {
+                        lastCachedFrameAtMs = System.currentTimeMillis()
                         onResult(
                             RemoteFrameResult(
                                 mimeType = lastCachedFrameMime,
@@ -1655,7 +1672,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                         )
                         return@captureScreenBitmapWithError
                     }
-                    val out = ByteArrayOutputStream()
+                    val out = ByteArrayOutputStream(28_000)
                     val qClamped = quality.coerceIn(42, 88)
                     val mime: String
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1665,7 +1682,9 @@ class SentinelAccessibilityService : AccessibilityService() {
                         bmp.compress(Bitmap.CompressFormat.JPEG, qClamped, out)
                         mime = "image/jpeg"
                     }
-                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    val raw = out.toByteArray()
+                    val b64 = if (needBase64) Base64.encodeToString(raw, Base64.NO_WRAP) else null
+                    lastCachedFrameBytes = raw
                     lastCachedFrameB64 = b64
                     lastCachedFrameMime = mime
                     lastCachedFrameHash = hash
@@ -1674,6 +1693,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                     lastCachedFrameAtMs = System.currentTimeMillis()
                     onResult(
                         RemoteFrameResult(
+                            rawBytes = raw,
                             base64 = b64,
                             mimeType = mime,
                             width = w,
@@ -1744,6 +1764,7 @@ class SentinelAccessibilityService : AccessibilityService() {
             val svc = activeInstance
                 ?: return Pair(false, "Activez le Service d’accessibilité sur l’appareil pour utiliser la télécommande.")
 
+            lastRemoteGestureAtMs = System.currentTimeMillis()
             when (action) {
                 "wake_screen" -> {
                     val ok = acquireRemoteScreenWake(svc, 90_000L)

@@ -254,7 +254,8 @@ class NativeWebRtcEngine(
         requestId: String,
         itemId: String,
         mimeType: String,
-        rawBytes: ByteArray
+        rawBytes: ByteArray,
+        extraMeta: JSONObject? = null
     ): Boolean {
         val dc = dataChannel ?: return false
         if (!isP2pDataOpen || dc.state() != DataChannel.State.OPEN) return false
@@ -282,6 +283,13 @@ class NativeWebRtcEngine(
                     put("mime", mimeType)
                     put("idx", idx)
                     put("tot", total)
+                    if (idx == 0 && extraMeta != null) {
+                        val keys = extraMeta.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            put(key, extraMeta.opt(key))
+                        }
+                    }
                 }.toString().toByteArray(Charsets.UTF_8)
                 val packet = ByteArray(4 + hdrJson.size + payloadLen)
                 packet[0] = 0x53 // 'S'
@@ -511,7 +519,7 @@ class NativeWebRtcEngine(
         )
 
         currentMediaMode = "screen"
-        launchSession(sessionId, screenCapturer, alignedW, alignedH, 24, enableAudio, allowIntercom)
+        launchSession(sessionId, screenCapturer, alignedW, alignedH, 30, enableAudio, allowIntercom)
     }
 
     private fun startIntercomOnlyOnWorker(sessionId: String) {
@@ -693,10 +701,10 @@ class NativeWebRtcEngine(
                         val params = sender.parameters
                         if (currentMediaMode == "screen") {
                             params.degradationPreference =
-                                RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                                RtpParameters.DegradationPreference.BALANCED
                             for (enc in params.encodings) {
-                                enc.maxBitrateBps = 1_600_000
-                                enc.maxFramerate = 24
+                                enc.maxBitrateBps = 2_800_000
+                                enc.maxFramerate = 30
                             }
                         } else {
                             // Smooth adaptive bitrate cap prevents weak 4G/5G uplinks from choking ICE!

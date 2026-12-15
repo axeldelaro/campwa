@@ -481,7 +481,7 @@ export interface AuthErrMsg {
 export interface CmdStartStreamMsg {
   type: 'CMD_START_STREAM';
   sessionId: string;
-  mediaMode?: MediaSourceMode;
+  mediaMode?: MediaSourceMode | 'data';
   cameraFacing: CameraFacingMode;
   enableAudio: boolean;
   quality: StreamQualityPreset;
@@ -1858,6 +1858,7 @@ export interface CmdRemoteControlMsg {
   maxWidth?: number;
   quality?: number;
   lastFrameHash?: string;
+  forceFresh?: boolean;
   ts: number;
 }
 
@@ -1865,6 +1866,7 @@ export interface DataRemoteScreenFrameMsg {
   type: 'DATA_REMOTE_SCREEN_FRAME';
   requestId: string;
   base64?: string;
+  blobUrl?: string;
   mimeType?: string;
   width: number;
   height: number;

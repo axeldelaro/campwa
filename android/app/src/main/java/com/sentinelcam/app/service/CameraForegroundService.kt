@@ -1145,6 +1145,14 @@ class CameraForegroundService : Service() {
         reqAudio: Boolean,
         quality: String
     ) {
+        if (mediaMode == "data") {
+            if (!isStreaming) {
+                activeStreamChannelId = channelId
+                ensureWebRtcInitialized().startDataOnlyStream(sessionId)
+            }
+            return
+        }
+
         if (mediaMode == "intercom") {
             if (!grant.allowIntercom) {
                 signalingEngine?.send(
@@ -2936,17 +2944,43 @@ class CameraForegroundService : Service() {
                                 val maxW = msg.optInt("maxWidth", 640).coerceIn(320, 960)
                                 val qual = msg.optInt("quality", 66).coerceIn(42, 88)
                                 val lastHash = msg.optString("lastFrameHash", "0").toLongOrNull() ?: 0L
+                                val forceFresh = msg.optBoolean("forceFresh", false)
+                                val useP2pBin = webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId
                                 SentinelAccessibilityService.captureRemotePreviewJpeg(
                                     maxWidth = maxW,
                                     quality = qual,
-                                    clientLastHash = lastHash
+                                    clientLastHash = lastHash,
+                                    forceFresh = forceFresh,
+                                    needBase64 = !useP2pBin
                                 ) { frameRes ->
+                                    val keyguard = SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext)
+                                    val rawBytes = frameRes.rawBytes
+                                    if (useP2pBin && rawBytes != null && !frameRes.unchanged && frameRes.error == null) {
+                                        val sentBin = webRtcEngine?.sendDataChannelBinary(
+                                            kind = "remote_frame",
+                                            requestId = reqId,
+                                            itemId = frameRes.frameHash.toString(),
+                                            mimeType = frameRes.mimeType,
+                                            rawBytes = rawBytes,
+                                            extraMeta = JSONObject().apply {
+                                                put("w", frameRes.width)
+                                                put("h", frameRes.height)
+                                                put("tm", ReadOnlyScreenOverlay.remoteControlTouchMuted)
+                                                put("cd", ReadOnlyScreenOverlay.remoteCurtainDimmed)
+                                                put("si", deviceScreenInteractive)
+                                                put("kl", keyguard)
+                                            }
+                                        ) == true
+                                        if (sentBin) return@captureRemotePreviewJpeg
+                                    }
+                                    val fallbackB64 = frameRes.base64
+                                        ?: rawBytes?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
                                     sendSessionPayload(
                                         channelId,
                                         JSONObject().apply {
                                             put("type", "DATA_REMOTE_SCREEN_FRAME")
                                             put("requestId", reqId)
-                                            if (frameRes.base64 != null) put("base64", frameRes.base64)
+                                            if (fallbackB64 != null) put("base64", fallbackB64)
                                             put("mimeType", frameRes.mimeType)
                                             put("width", frameRes.width)
                                             put("height", frameRes.height)
@@ -2956,7 +2990,7 @@ class CameraForegroundService : Service() {
                                             put("touchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
                                             put("curtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
                                             put("screenInteractive", deviceScreenInteractive)
-                                            put("keyguardLocked", SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext))
+                                            put("keyguardLocked", keyguard)
                                             put("ts", System.currentTimeMillis())
                                         }
                                     )

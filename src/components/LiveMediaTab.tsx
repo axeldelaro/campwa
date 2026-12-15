@@ -102,6 +102,7 @@ interface LiveMediaTabProps {
   onSendRemoteControl?: (
     opts: Omit<CmdRemoteControlMsg, 'type' | 'requestId' | 'ts'>
   ) => Promise<void>;
+  onEnsureP2p?: () => void;
 }
 
 interface TapRipple {
@@ -150,6 +151,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   onFullscreen,
   onToggleTalkie,
   onSendRemoteControl,
+  onEnsureP2p,
 }) => {
   const [view, setView] = useState<LiveInnerView>(activeView);
   const [silentLiveActive, setSilentLiveActive] = useState(false);
@@ -176,7 +178,9 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   const qualityPresetRef = useRef<RemoteQualityPreset>(qualityPreset);
   qualityPresetRef.current = qualityPreset;
   const lastFrameHashRef = useRef<string>('');
-  if (remoteFrame?.base64 && remoteFrame?.frameHash) {
+  const forceFreshNextRef = useRef<boolean>(false);
+  const userStoppedHdRef = useRef<boolean>(false);
+  if ((remoteFrame?.blobUrl || remoteFrame?.base64) && remoteFrame?.frameHash) {
     lastFrameHashRef.current = remoteFrame.frameHash;
   }
 
@@ -235,15 +239,32 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   const isScreenOff = screenInteractive === false;
   const isKeyguardLocked = Boolean(keyguardLocked);
 
+  // Auto-open LAN-direct P2P DataChannel (or 30 FPS HD when screen share consent is active!)
+  useEffect(() => {
+    if (view !== 'remote' || !canControlScreen) return;
+    if (canViewScreen && !isWebRtcScreen && !isStreaming && !userStoppedHdRef.current) {
+      setSilentLiveActive(false);
+      void onWakeMedia('screen');
+      return;
+    }
+    if (!p2pOpen && !isWebRtcScreen) {
+      onEnsureP2p?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, canControlScreen, canViewScreen, p2pOpen, isWebRtcScreen]);
+
   const fireGetFrameNow = (forceFull = false) => {
     if (!onSendRemoteControl) return;
     const preset = QUALITY_PRESETS[qualityPresetRef.current];
+    const wantFresh = forceFull || forceFreshNextRef.current;
+    forceFreshNextRef.current = false;
     lastFrameReqAtRef.current = Date.now();
     void onSendRemoteControl({
       action: 'get_frame',
       maxWidth: preset.maxWidth,
       quality: preset.quality,
       lastFrameHash: forceFull ? undefined : lastFrameHashRef.current || undefined,
+      forceFresh: wantFresh || undefined,
     });
   };
 
@@ -254,7 +275,8 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       nextFrameTimerRef.current = null;
     }
     const elapsed = Date.now() - lastFrameReqAtRef.current;
-    const waitMs = Math.max(minDelayMs, 1_180 - elapsed);
+    const targetIntervalMs = p2pOpen ? 1_045 : 1_120;
+    const waitMs = Math.max(minDelayMs, targetIntervalMs - elapsed);
     nextFrameTimerRef.current = window.setTimeout(() => {
       nextFrameTimerRef.current = null;
       if (document.hidden) return;
@@ -262,7 +284,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     }, waitMs);
   };
 
-  // Sequential Android 11+ Accessibility frame loop (>= 1180ms spacing so Android OS never rate-limits!)
+  // Sequential Android 11+ Accessibility frame loop (exact 1045ms pacing over LAN P2P binary!)
   useEffect(() => {
     if (view !== 'remote' || !silentLiveActive || isWebRtcScreen || !onSendRemoteControl) {
       if (nextFrameTimerRef.current !== null) {
@@ -274,10 +296,10 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     requestFreshFrameRespectingCooldown(0);
     const watchdog = window.setInterval(() => {
       if (document.hidden) return;
-      if (Date.now() - lastFrameReqAtRef.current >= 4_200) {
+      if (Date.now() - lastFrameReqAtRef.current >= 3_200) {
         fireGetFrameNow();
       }
-    }, 2_200);
+    }, 1_800);
     return () => {
       window.clearInterval(watchdog);
       if (nextFrameTimerRef.current !== null) {
@@ -286,9 +308,9 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, silentLiveActive, isWebRtcScreen, onSendRemoteControl]);
+  }, [view, silentLiveActive, isWebRtcScreen, onSendRemoteControl, p2pOpen]);
 
-  // Whenever a frame arrives, compute round-trip latency and schedule the next sequential frame
+  // Whenever a frame arrives, compute round-trip latency and pace next frame cleanly (no double-wait!)
   useEffect(() => {
     if (!remoteFrame?.ts) return;
     if (lastFrameReqAtRef.current > 0) {
@@ -296,12 +318,13 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       if (rtt > 0 && rtt < 10_000) setLastRttMs(rtt);
     }
     if (view !== 'remote' || !silentLiveActive || isWebRtcScreen) return;
-    requestFreshFrameRespectingCooldown(p2pOpen ? 1_160 : 1_320);
+    requestFreshFrameRespectingCooldown(25);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remoteFrame?.ts, view, silentLiveActive, isWebRtcScreen, p2pOpen]);
 
   const scheduleQuickFrameRefresh = () => {
-    requestFreshFrameRespectingCooldown(320);
+    forceFreshNextRef.current = true;
+    requestFreshFrameRespectingCooldown(120);
   };
 
   const computeNormalizedCoords = (
@@ -590,11 +613,11 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       onCaptureSnapshot();
       return;
     }
-    if (!remoteFrame?.base64) return;
+    if (!remoteFrame?.blobUrl && !remoteFrame?.base64) return;
     const mime = remoteFrame.mimeType || 'image/jpeg';
     const ext = mime.includes('webp') ? 'webp' : 'jpg';
     const link = document.createElement('a');
-    link.href = `data:${mime};base64,${remoteFrame.base64}`;
+    link.href = remoteFrame.blobUrl || `data:${mime};base64,${remoteFrame.base64}`;
     link.download = `ecran_distant_${Date.now()}.${ext}`;
     document.body.appendChild(link);
     link.click();
@@ -607,7 +630,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       ? videoDims.h >= videoDims.w
       : !remoteFrame?.width || !remoteFrame?.height || remoteFrame.height >= remoteFrame.width);
 
-  const hasRemoteVisual = isWebRtcScreen || Boolean(remoteFrame?.base64);
+  const hasRemoteVisual = isWebRtcScreen || Boolean(remoteFrame?.blobUrl || remoteFrame?.base64);
 
   return (
     <div className="space-y-3.5">
@@ -702,7 +725,11 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
               ) : (
                 <button
                   type="button"
-                  onClick={() => void onStopStream()}
+                  onClick={() => {
+                    userStoppedHdRef.current = true;
+                    void onStopStream();
+                    setSilentLiveActive(true);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white sc-solid-white"
                 >
                   <Power className="h-3.5 w-3.5" />
@@ -729,6 +756,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    userStoppedHdRef.current = false;
                     setSilentLiveActive(false);
                     void onWakeMedia('screen');
                   }}
@@ -964,11 +992,14 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
           }`}
         />
 
-        {/* Silent Android 11+ Accessibility WebP/JPEG Preview Frame */}
-        {view === 'remote' && !isWebRtcScreen && remoteFrame?.base64 && (
+        {/* Silent Android 11+ Accessibility Zero-Copy Binary WebP / Base64 Preview Frame */}
+        {view === 'remote' && !isWebRtcScreen && (remoteFrame?.blobUrl || remoteFrame?.base64) && (
           <img
             ref={imgRef}
-            src={`data:${remoteFrame.mimeType || 'image/jpeg'};base64,${remoteFrame.base64}`}
+            src={
+              remoteFrame.blobUrl ||
+              `data:${remoteFrame.mimeType || 'image/jpeg'};base64,${remoteFrame.base64}`
+            }
             alt="Écran distant"
             draggable={false}
             className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain"

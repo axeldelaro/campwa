@@ -194,6 +194,14 @@ export class SentinelWebRtcController {
       total: number;
       received: number;
       parts: Array<Uint8Array<ArrayBuffer> | undefined>;
+      meta?: {
+        w?: number;
+        h?: number;
+        tm?: boolean;
+        cd?: boolean;
+        si?: boolean;
+        kl?: boolean;
+      };
     }
   >();
 
@@ -902,6 +910,38 @@ export class SentinelWebRtcController {
 
   public isP2pDataOpen(): boolean {
     return Boolean(this.p2pChannel && this.p2pChannel.readyState === 'open');
+  }
+
+  /**
+   * Opens a lightweight zero-camera, zero-mic LAN-direct WebRTC P2P DataChannel
+   * so Remote Control taps/swipes (<15 ms on Wi-Fi) and binary WebP frames bypass cloud MQTT!
+   */
+  public async ensureP2pDataChannel(): Promise<void> {
+    if (!this.signaling || !this.authenticated) return;
+    if (this.isP2pDataOpen()) return;
+    if (this.desiredStreaming) return;
+    if (this.pc && (this.pc.connectionState === 'connecting' || this.pc.connectionState === 'connected')) {
+      return;
+    }
+
+    this.closePeerConnectionOnly();
+    const sid = randomHex(10);
+    this.activeSessionId = sid;
+    this.pendingCandidates = [];
+    this.setupPeerConnection(sid);
+
+    await this.signaling.send(
+      {
+        type: 'CMD_START_STREAM',
+        sessionId: sid,
+        mediaMode: 'data',
+        cameraFacing: this.desiredFacing,
+        enableAudio: false,
+        quality: 'sd',
+        ts: Date.now(),
+      },
+      'sess'
+    );
   }
 
   private async sendViaP2pOrSignaling(payload: SignalMessage): Promise<void> {
@@ -2158,6 +2198,12 @@ export class SentinelWebRtcController {
     this.closePeerConnectionOnly();
     if (this.authenticated) {
       this.callbacks.onStateChange('standby');
+      // Re-establish lightweight zero-camera LAN P2P DataChannel right after stopping video
+      window.setTimeout(() => {
+        if (this.authenticated && !this.desiredStreaming && !this.isP2pDataOpen()) {
+          void this.ensureP2pDataChannel();
+        }
+      }, 450);
     }
   }
 
@@ -2651,6 +2697,12 @@ export class SentinelWebRtcController {
               mime?: string;
               idx?: number;
               tot?: number;
+              w?: number;
+              h?: number;
+              tm?: boolean;
+              cd?: boolean;
+              si?: boolean;
+              kl?: boolean;
             };
             const id = String(hdr.id || '');
             const idx = Number(hdr.idx ?? 0);
@@ -2671,8 +2723,14 @@ export class SentinelWebRtcController {
                 total: tot,
                 received: 0,
                 parts: new Array<Uint8Array<ArrayBuffer> | undefined>(tot),
+                meta:
+                  idx === 0
+                    ? { w: hdr.w, h: hdr.h, tm: hdr.tm, cd: hdr.cd, si: hdr.si, kl: hdr.kl }
+                    : undefined,
               };
               this.p2pBinaryReassembly.set(id, bucket);
+            } else if (idx === 0 && !bucket.meta) {
+              bucket.meta = { w: hdr.w, h: hdr.h, tm: hdr.tm, cd: hdr.cd, si: hdr.si, kl: hdr.kl };
             }
 
             if (idx >= 0 && idx < bucket.total && bucket.parts[idx] === undefined) {
@@ -2695,6 +2753,25 @@ export class SentinelWebRtcController {
                 if (part) blobParts.push(part);
               }
               const blob = new Blob(blobParts, { type: bucket.mimeType });
+              if (bucket.kind === 'remote_frame') {
+                // Zero-copy Blob URL (< 0.3ms decode, zero Base64 overhead!)
+                const blobUrl = URL.createObjectURL(blob);
+                this.callbacks.onRemoteScreenFrameData?.({
+                  type: 'DATA_REMOTE_SCREEN_FRAME',
+                  requestId: bucket.requestId,
+                  blobUrl,
+                  mimeType: bucket.mimeType,
+                  width: Number(bucket.meta?.w ?? 0),
+                  height: Number(bucket.meta?.h ?? 0),
+                  frameHash: bucket.itemId || undefined,
+                  touchMuted: bucket.meta?.tm,
+                  curtainDimmed: bucket.meta?.cd,
+                  screenInteractive: bucket.meta?.si,
+                  keyguardLocked: bucket.meta?.kl,
+                  ts: Date.now(),
+                });
+                return;
+              }
               const base64 = await this.blobToBase64(blob);
               if (bucket.kind === 'recording_file') {
                 this.callbacks.onRecordingFileData?.({

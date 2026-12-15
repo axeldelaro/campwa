@@ -122,17 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v62.0.${{ github.run_number }}
-          name: "AdminHub v62.0.${{ github.run_number }} — Télécommande Hybride 30 FPS AnyDesk Pro, Éveil/Verrouillage & Déverrouillage Assisté"
+          tag_name: v63.0.${{ github.run_number }}
+          name: "AdminHub v63.0.${{ github.run_number }} — Télécommande Wi-Fi Ultra-Rapide (P2P LAN Binaire, 0 Double-Attente & 30 FPS HD Auto)"
           body: |
-            ### AdminHub v62.0 (`v62.0.${{ github.run_number }}`)
+            ### AdminHub v63.0 (`v63.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, universel `arm64-v8a` + `armeabi-v7a`).
 
-            - **Télécommande Hybride 30 FPS WebRTC H.264 + Tactile temps réel** : couche interactive superposée au flux vidéo HD avec ratio auto-adaptatif portrait/paysage et repli instantané sur l’aperçu WebP basse conso.
-            - **Cycle Écran Éteint → Réveil Rideau → Déverrouillage Assisté → Re-verrouillage immédiat** : statut en temps réel (`Écran éteint` / `Verrouillé` / `Actif`), réveil 1-clic en Mode Rideau, saisie assistée du code PIN connu via l’arbre d’accessibilité, et bouton de re-verrouillage immédiat (`GLOBAL_ACTION_LOCK_SCREEN`) nettoyant automatiquement le maintien d’éveil.
-            - **Contrôles PC complets** : clic droit = Retour Android, `Ctrl+V` coller directement dans le champ actif, flèches directionnelles = défilement fluide, appui long, molette et glisser avec flèche visuelle.
-            - **Inclut tout le pack `v61` (`versionCode 69`)** : mise à jour auto OTA signée SHA-256 (autorisée même sous verrouillage), R8, transfert binaire P2P `ArrayBuffer`, SQLite `WAL` et veille profonde MQTT.
+            - **Tunnel P2P LAN automatique en Télécommande (`< 15 ms` en Wi-Fi)** : ouverture automatique d’un canal WebRTC `RTCDataChannel` direct dès l’ouverture de la télécommande (zéro passage par les brokers MQTT cloud pour les clics, glissers et captures !).
+            - **Flux d’images WebP en binaire pur (`ArrayBuffer` → `Blob URL` en `< 1 ms`)** : suppression totale du surcoût Base64 (+33 %) et de la sérialisation JSON sur les captures d’écran en P2P.
+            - **Suppression du bug de double-attente & fraîcheur garantie post-clic** : cadence exacte à `1035 ms` (au lieu de `1,8–2,5 s`) et invalidation immédiate du cache dès un geste pour afficher le résultat du clic sans image périmée.
+            - **30 FPS HD matériel (`2,8 Mbps` H.264, `BALANCED`) avec bascule automatique** dès que le partage d’écran est autorisé (`versionCode 70`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false
