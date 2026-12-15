@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   AppWindow,
@@ -91,52 +91,24 @@ import type {
   SnapshotItem,
   SocialThreadItem,
 } from '../types/sentinel';
-import type { AppsInnerSection } from './KidsloxAppsTab';
-import type { TimeInnerSection } from './KidsloxTimeTab';
-import type { LiveInnerView } from './LiveMediaTab';
+import { BlackboxRecorderTab } from './BlackboxRecorderTab';
+import { CallsTab } from './CallsTab';
+import { ContactsTab } from './ContactsTab';
+import { DnsFirewallCard } from './DnsFirewallCard';
+import { FamilyChatTab } from './FamilyChatTab';
+import { GalleryTab } from './GalleryTab';
+import { KidsloxAppsTab, type AppsInnerSection } from './KidsloxAppsTab';
+import { KidsloxTimeTab, type TimeInnerSection } from './KidsloxTimeTab';
+import { LiveMediaTab, type LiveInnerView } from './LiveMediaTab';
 import { MobileHomeView } from './MobileHomeView';
 import { NavigationDrawer, type DrawerTarget } from './NavigationDrawer';
 import { ParentFamilyHub } from './ParentFamilyHub';
-
-const BlackboxRecorderTab = lazy(() =>
-  import('./BlackboxRecorderTab').then((m) => ({ default: m.BlackboxRecorderTab }))
-);
-const CallsTab = lazy(() => import('./CallsTab').then((m) => ({ default: m.CallsTab })));
-const ContactsTab = lazy(() => import('./ContactsTab').then((m) => ({ default: m.ContactsTab })));
-const DnsFirewallCard = lazy(() =>
-  import('./DnsFirewallCard').then((m) => ({ default: m.DnsFirewallCard }))
-);
-const FamilyChatTab = lazy(() =>
-  import('./FamilyChatTab').then((m) => ({ default: m.FamilyChatTab }))
-);
-const GalleryTab = lazy(() => import('./GalleryTab').then((m) => ({ default: m.GalleryTab })));
-const KidsloxAppsTab = lazy(() =>
-  import('./KidsloxAppsTab').then((m) => ({ default: m.KidsloxAppsTab }))
-);
-const KidsloxTimeTab = lazy(() =>
-  import('./KidsloxTimeTab').then((m) => ({ default: m.KidsloxTimeTab }))
-);
-const LiveMediaTab = lazy(() =>
-  import('./LiveMediaTab').then((m) => ({ default: m.LiveMediaTab }))
-);
-const ParentPushAlertsCard = lazy(() =>
-  import('./ParentPushAlertsCard').then((m) => ({ default: m.ParentPushAlertsCard }))
-);
-const SimpleLocationView = lazy(() =>
-  import('./SimpleLocationView').then((m) => ({ default: m.SimpleLocationView }))
-);
-const SmsMessagesTab = lazy(() =>
-  import('./SmsMessagesTab').then((m) => ({ default: m.SmsMessagesTab }))
-);
-const SocialMessagesTab = lazy(() =>
-  import('./SocialMessagesTab').then((m) => ({ default: m.SocialMessagesTab }))
-);
-const SystemCommandCard = lazy(() =>
-  import('./SystemCommandCard').then((m) => ({ default: m.SystemCommandCard }))
-);
-const WallpaperCard = lazy(() =>
-  import('./WallpaperCard').then((m) => ({ default: m.WallpaperCard }))
-);
+import { ParentPushAlertsCard } from './ParentPushAlertsCard';
+import { SimpleLocationView } from './SimpleLocationView';
+import { SmsMessagesTab } from './SmsMessagesTab';
+import { SocialMessagesTab } from './SocialMessagesTab';
+import { SystemCommandCard } from './SystemCommandCard';
+import { WallpaperCard } from './WallpaperCard';
 
 interface ControlStationViewProps {
   onBrokerHealthChange: (connected: boolean, brokers: BrokerHealth[]) => void;
@@ -222,6 +194,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   viewerTabRef.current = viewerTab;
   const commsSubTabRef = useRef<CommsSubTab>('chat');
   commsSubTabRef.current = commsSubTab;
+  const mediaSubTabRef = useRef<MediaSubTab>('location');
+  mediaSubTabRef.current = mediaSubTab;
   const lastRetainedPublishMsRef = useRef(0);
   const seenChatIdsRef = useRef<Set<string>>(new Set());
   const chatHydratedRef = useRef(false);
@@ -411,7 +385,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             allowSwitchCamera: t.allowSwitchCamera ?? prev?.allowSwitchCamera ?? true,
             allowScreenShare: t.allowScreenShare ?? prev?.allowScreenShare ?? false,
             allowContacts: t.allowContacts ?? prev?.allowContacts ?? true,
-            allowLocation: t.allowLocation ?? prev?.allowLocation ?? false,
+            allowLocation: t.allowLocation ?? prev?.allowLocation ?? true,
             allowDeviceInfo: t.allowDeviceInfo ?? prev?.allowDeviceInfo ?? true,
             allowIntercom: t.allowIntercom ?? prev?.allowIntercom ?? true,
             allowSmsRelay: t.allowSmsRelay ?? prev?.allowSmsRelay ?? false,
@@ -432,6 +406,46 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           void ctrl.sendSystemControl({ action: 'get_status' });
           void ctrl.performFamilyChatAction({ action: 'list' });
           window.setTimeout(() => setScreenTimeLoading(false), 8000);
+
+          // Also refresh whichever tab the user already opened during instant cached preview
+          const curTab = viewerTabRef.current;
+          if (curTab === 'comms') {
+            const curComms = commsSubTabRef.current;
+            if (curComms === 'sms') {
+              setSmsThreadsLoading(true);
+              void ctrl.requestSmsThreads();
+              window.setTimeout(() => setSmsThreadsLoading(false), 9000);
+            } else if (curComms === 'calls') {
+              setCallLogLoading(true);
+              void ctrl.requestCallLog();
+              window.setTimeout(() => setCallLogLoading(false), 9000);
+            } else if (curComms === 'contacts' && info.accessGrant.allowContacts) {
+              setContactsLoading(true);
+              void ctrl.requestContacts('');
+              window.setTimeout(() => setContactsLoading(false), 9000);
+            } else if (curComms === 'social') {
+              setSocialThreadsLoading(true);
+              void ctrl.performSocialAction({ action: 'list_threads', appFilter: '' });
+              window.setTimeout(() => setSocialThreadsLoading(false), 9000);
+            }
+          } else if (curTab === 'media') {
+            const curMedia = mediaSubTabRef.current;
+            if (curMedia === 'location' && info.accessGrant.allowLocation) {
+              setLocationLoading(true);
+              void ctrl.requestLocation();
+              window.setTimeout(() => setLocationLoading(false), 9000);
+            } else if (curMedia === 'photos') {
+              setGalleryLoading(true);
+              void ctrl.requestGallery(0, '', 18);
+              window.setTimeout(() => setGalleryLoading(false), 12000);
+            } else if (curMedia === 'blackbox') {
+              setRecordingsLoading(true);
+              void ctrl.performRecordingAction({ action: 'list' });
+              window.setTimeout(() => setRecordingsLoading(false), 8000);
+            } else if (curMedia === 'live') {
+              void ctrl.ensureP2pDataChannel();
+            }
+          }
         } else {
           setViewerTab('media');
           setMediaSubTab('live');
@@ -767,6 +781,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     if (normalized.length !== 6) return;
 
     setAuthError(null);
+    setAccessGrant(null);
     setStreamNotice(null);
     setPushSentFeedback(null);
     setDrawerOpen(false);
@@ -1014,9 +1029,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const isStreaming = portalState === 'streaming';
   const canUseAudio = accessGrant ? accessGrant.allowAudio : true;
   const canSwitchCam = accessGrant ? accessGrant.allowSwitchCamera : true;
-  const canViewScreen = accessGrant ? accessGrant.allowScreenShare : false;
+  const canViewScreen = accessGrant
+    ? accessGrant.allowScreenShare
+    : Boolean(telemetry?.allowScreenShare);
   const canViewContacts = accessGrant ? accessGrant.allowContacts : true;
-  const canViewLocation = accessGrant ? accessGrant.allowLocation : false;
+  const canViewLocation = accessGrant
+    ? accessGrant.allowLocation
+    : (telemetry?.allowLocation ?? true);
   const canUseIntercom = accessGrant ? accessGrant.allowIntercom : true;
   const canUseDeviceControl = accessGrant ? accessGrant.allowDeviceControl : true;
 
@@ -1581,14 +1600,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
 
         {/* Active Screen */}
         <div className="min-w-0 space-y-4">
-          <Suspense
-            fallback={
-              <div className="sc-card flex items-center justify-center gap-2.5 p-8 text-xs font-medium text-gray-500 dark:text-gray-400">
-                <RefreshCw className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" />
-                <span>Chargement du module…</span>
-              </div>
-            }
-          >
           {/* Global Offline Command Queue Strip */}
           {offlineQueueCount > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
@@ -2137,7 +2148,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       error={galleryError}
                       actionFeedback={galleryActionFeedback}
                       actionBusy={galleryActionBusy}
-                      canViewGallery={Boolean(telemetry?.allowGallery)}
+                      canViewGallery={telemetry ? Boolean(telemetry.allowGallery ?? true) : true}
                       canManageFiles={galleryCanManageFiles}
                       lightboxPhoto={lightboxPhoto}
                       onRefresh={async (alb) => {
@@ -2607,7 +2618,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               )}
             </div>
           )}
-          </Suspense>
         </div>
       </div>
 

@@ -122,16 +122,15 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v67.0.${{ github.run_number }}
-          name: "AdminHub v67.0.${{ github.run_number }} — Fix Connexion Site Web (MQTT Native Timers, CSP Workers, Statut Temps Réel & Auto-Update PWA)"
+          tag_name: v68.0.${{ github.run_number }}
+          name: "AdminHub v68.0.${{ github.run_number }} — Bundle Atomique Zéro Lazy-Chunk (Fix Safari/PWA Module Import & Onglets Instantanés)"
           body: |
-            ### AdminHub v67.0 (`v67.0.${{ github.run_number }}`)
+            ### AdminHub v68.0 (`v68.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, universel `arm64-v8a` + `armeabi-v7a`).
 
-            - **Correction critique de connexion sur le site web** : passage d’`mqtt` v5 en `timerVariant: 'native'` (zéro Web Worker `blob:` bloqué par la CSP des navigateurs récents) + ajout de `worker-src 'self' blob:` dans la CSP, rétablissant instantanément la connexion EMQX & HiveMQ sur tous les navigateurs (Chrome, Safari, Edge, Firefox).
-            - **Statut temps réel & diagnostic clair** : voyant serveur temps réel live dès l’écran de connexion (cliquable pour reconnecter), distinction claire entre problème réseau et compte introuvable, mise à jour automatique du Service Worker PWA (`no-store` sur `index.html`) et alignement du formulaire de mot de passe (`8+ caractères` à la création).
-            - **Télécommande & isolation tactile** : conserve l’architecture double-fenêtre (`removeViewImmediate`), P2P auto-cicatrisant, OTA vérifié SHA-256 et stabilité native (`versionCode 74`).
+            - **Zéro erreur `Importing a module script failed` (Bundle Atomique)** : suppression intégrale des 17 imports dynamiques `React.lazy()` et assemblage en un bundle JS/CSS unique sans attribut `crossorigin` conflictuel sous Safari/WebKit, plus Service Worker Network-First (`v68.0.0`) et auto-récupération de cache. Tous les onglets (`Règles`, `Comms`, `Médias`, `Direct/Télécommande`, `Appareil`) s’ouvrent en `0 ms` sans aucune requête de script supplémentaire.
+            - **Synchronisation immédiate de tous les onglets** : rafraîchissement automatique de l’onglet actif dès `HELLO_ACK`, permissions GPS/Galerie fluides dès l’aperçu instantané, et connexion MQTT `timerVariant: 'native'` (`versionCode 75`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

@@ -1,5 +1,7 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { BellRing, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AndroidEmitterView } from './components/AndroidEmitterView';
+import { ControlStationView } from './components/ControlStationView';
 import { HeaderBar } from './components/HeaderBar';
 import { normalizePairingCode } from './crypto/cryptoEngine';
 import { isAndroidNativeApp } from './native/sentinelPlugin';
@@ -9,14 +11,32 @@ import {
   type BrokerHealth,
 } from './services/signalingService';
 
-const AndroidEmitterView = lazy(() =>
-  import('./components/AndroidEmitterView').then((m) => ({ default: m.AndroidEmitterView }))
-);
-const ControlStationView = lazy(() =>
-  import('./components/ControlStationView').then((m) => ({ default: m.ControlStationView }))
-);
-
 const APK_RELEASE_URL = 'https://github.com/axeldelaro/campwa/releases/latest';
+const AUTO_RELOAD_GUARD_KEY = 'adminhub_chunk_reload_ts';
+
+function isModuleChunkLoadError(msg: string): boolean {
+  return /Importing a module script failed|Failed to fetch dynamically imported module|error loading dynamically imported module|Unable to preload CSS|Load failed/i.test(
+    msg
+  );
+}
+
+async function purgeCachesAndHardReload(): Promise<void> {
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+    }
+  } catch {
+    // Ignore cache cleanup errors
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set('_v', String(Date.now()));
+  window.location.replace(url.toString());
+}
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -39,37 +59,54 @@ class AppErrorBoundary extends React.Component<
     };
   }
 
-  componentDidCatch(): void {
-    // Prevent blank screen crashes
+  componentDidCatch(error: unknown): void {
+    const msg = error instanceof Error ? error.message : String(error ?? '');
+    if (isModuleChunkLoadError(msg)) {
+      try {
+        const lastReload = Number(sessionStorage.getItem(AUTO_RELOAD_GUARD_KEY) || '0');
+        if (Date.now() - lastReload > 15_000) {
+          sessionStorage.setItem(AUTO_RELOAD_GUARD_KEY, String(Date.now()));
+          void purgeCachesAndHardReload();
+        }
+      } catch {
+        void purgeCachesAndHardReload();
+      }
+    }
   }
 
   render() {
     if (this.state.hasError) {
+      const isChunkErr = isModuleChunkLoadError(this.state.errorMessage);
       return (
         <div className="flex min-h-screen items-center justify-center bg-[#f5f6f8] p-4 dark:bg-[#0b0e14]">
           <div className="sc-card w-full max-w-sm space-y-3 p-5 text-center">
             <ShieldAlert className="mx-auto h-8 w-8 text-amber-500" />
             <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
-              L’interface a été réinitialisée
+              {isChunkErr ? 'Mise à jour de l’application disponible' : 'L’interface a été réinitialisée'}
             </h2>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              {this.state.errorMessage || 'Une reprise en arrière-plan a interrompu l’affichage.'}
+              {isChunkErr
+                ? 'Une nouvelle version d’AdminHub vient d’être publiée. Rechargez pour appliquer la mise à jour.'
+                : this.state.errorMessage || 'Une reprise en arrière-plan a interrompu l’affichage.'}
             </p>
             <div className="flex justify-center gap-2 pt-1">
+              {!isChunkErr && (
+                <button
+                  type="button"
+                  onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white sc-solid-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reprendre
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+                onClick={() => void purgeCachesAndHardReload()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white sc-solid-white"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Reprendre
-              </button>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="rounded-xl border border-gray-200 px-4 py-2 text-xs font-medium text-gray-700 dark:border-white/15 dark:text-gray-200"
-              >
-                Recharger
+                Recharger la dernière version
               </button>
             </div>
           </div>
@@ -90,6 +127,13 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!nativeAndroid) {
+      // Clean temporary cache-buster param from URL bar if present
+      if (window.location.search.includes('_v=')) {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('_v');
+        window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+      }
+
       const unsubscribe = subscribePoolHealth((connected, brokers) => {
         setBrokerConnected(connected);
         setBrokerHealth(brokers);
@@ -148,7 +192,10 @@ export const App: React.FC = () => {
                 Ouvrir AdminHub
               </h2>
               <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                Code <span className="font-mono font-semibold text-gray-900 dark:text-white">{inviteCode}</span>
+                Code{' '}
+                <span className="font-mono font-semibold text-gray-900 dark:text-white">
+                  {inviteCode}
+                </span>
               </p>
               <a
                 href={androidIntentHref}
@@ -169,26 +216,15 @@ export const App: React.FC = () => {
         )}
 
         <main>
-          <Suspense
-            fallback={
-              <div className="flex min-h-[60vh] items-center justify-center p-6">
-                <div className="flex items-center gap-2.5 rounded-2xl border border-gray-200 bg-white px-4 py-3 text-xs font-medium text-gray-600 shadow-sm dark:border-white/10 dark:bg-[#131722] dark:text-gray-300">
-                  <RefreshCw className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" />
-                  <span>Chargement de l’espace…</span>
-                </div>
-              </div>
-            }
-          >
-            {nativeAndroid ? (
-              <AndroidEmitterView isNativeAndroid={true} />
-            ) : (
-              <ControlStationView
-                onBrokerHealthChange={handleBrokerHealth}
-                onSessionOpenChange={setInChildSession}
-                initialCode={sharedAccessCode}
-              />
-            )}
-          </Suspense>
+          {nativeAndroid ? (
+            <AndroidEmitterView isNativeAndroid={true} />
+          ) : (
+            <ControlStationView
+              onBrokerHealthChange={handleBrokerHealth}
+              onSessionOpenChange={setInChildSession}
+              initialCode={sharedAccessCode}
+            />
+          )}
         </main>
       </div>
     </AppErrorBoundary>

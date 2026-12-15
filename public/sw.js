@@ -1,4 +1,4 @@
-const CACHE_NAME = 'adminhub-pwa-v67.0.0';
+const CACHE_NAME = 'adminhub-pwa-v68.0.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -37,13 +37,14 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+  if (url.origin !== self.location.origin) return;
 
-  // Network-first (bypass HTTP cache) for HTML navigation so deploys never serve mismatched JS chunks
+  // Network-first (bypassing stale HTTP cache) for HTML navigation so deploys never serve mismatched JS
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request, { cache: 'no-store' })
         .then((response) => {
-          if (response && response.status === 200) {
+          if (response && response.status === 200 && !response.redirected) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone));
           }
@@ -54,38 +55,35 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for immutable Vite hashed JS/CSS chunks (0ms repeat open; index.html stays network-first)
+  // Network-first with offline fallback for JS/CSS assets:
+  // Avoids Safari/WebKit synthetic Service Worker CORS errors ("Importing a module script failed")
+  // while still leveraging fast browser HTTP caching + offline PWA resilience.
   if (url.pathname.includes('/assets/')) {
     event.respondWith(
-      caches.match(request).then((cached) => {
-        if (cached) return cached;
-        return fetch(request).then((response) => {
-          if (response && response.status === 200 && response.type === 'basic') {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        });
-      })
-    );
-    return;
-  }
-
-  // Stale-while-revalidate for icons/manifest
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
+      fetch(request)
         .then((response) => {
-          if (response && response.status === 200 && response.type === 'basic') {
+          if (response && response.status === 200 && response.type === 'basic' && !response.redirected) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }
           return response;
         })
-        .catch(() => cached);
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
 
-      return cached || networkFetch;
-    })
+  // Network-first with cache fallback for icons/manifest
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response && response.status === 200 && response.type === 'basic' && !response.redirected) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      })
+      .catch(() => caches.match(request))
   );
 });
 
