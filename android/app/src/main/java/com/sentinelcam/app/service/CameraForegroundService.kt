@@ -3752,6 +3752,11 @@ class CameraForegroundService : Service() {
                 put("gpsTodayPointsCount", gpsTodayPointsCount)
                 put("offlineRecordingActive", false)
                 put("offlineRecordingMode", "")
+                put("remoteTouchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
+                put("remoteCurtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
+                put("screenInteractive", deviceScreenInteractive)
+                put("keyguardLocked", SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext))
+                put("p2pDataOpen", webRtcEngine?.isP2pDataOpen == true)
                 put("permissionsHealth", buildPermissionsHealthJson())
                 put("ts", now)
             },

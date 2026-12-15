@@ -16,19 +16,26 @@ import android.widget.FrameLayout
 import android.widget.TextView
 
 /**
- * #31 & #1: Mode « Écran Congelé / Tactile Coupé Télécommande » (100% Hors-MDM):
- * - Transparent full-screen touch shield (`TYPE_ACCESSIBILITY_OVERLAY` or `TYPE_APPLICATION_OVERLAY`)
- *   that absorbs 100% of physical finger touches on the phone.
- * - Supports sub-millisecond `FLAG_NOT_TOUCHABLE` passthrough windows during remote `dispatchGesture`
- *   injection so the administrator controls the entire phone while physical touches remain blocked.
+ * #31 & #1: Mode « Écran Congelé / Tactile Coupé Télécommande » (Architecture Double-Fenêtre):
+ * - Fenêtre 1 (`pillRoot`, `FLAG_NOT_TOUCHABLE`): bandeau discret en haut, ne bloque JAMAIS aucun geste
+ *   et ne clignote jamais.
+ * - Fenêtre 2 (`shieldRoot`, transparent plein écran): absorbe 100 % des touches physiques de l’enfant.
+ *   Lors de chaque geste distant du parent (`runWithGesturePassthrough`), le bouclier est détaché de manière
+ *   synchrone via `wm.removeViewImmediate(shield)` (retrait garanti de l’InputChannel dans InputDispatcher
+ *   sur Xiaomi HyperOS, Samsung OneUI et Android 12+ anti-tapjacking), puis réattaché 60 ms après ACTION_UP.
  */
 object ReadOnlyScreenOverlay {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var attachedWm: WindowManager? = null
-    private var overlayRoot: FrameLayout? = null
-    private var overlayLp: WindowManager.LayoutParams? = null
+    private var shieldRoot: View? = null
+    private var shieldLp: WindowManager.LayoutParams? = null
+    private var shieldAttached: Boolean = false
+
+    private var pillRoot: FrameLayout? = null
     private var pillTv: TextView? = null
+    private var pillAttached: Boolean = false
+
     private var activeUntilMs: Long = 0L
 
     @Volatile
@@ -50,7 +57,7 @@ object ReadOnlyScreenOverlay {
 
     private val restoreTouchShieldRunnable = Runnable {
         activePassthroughCount = 0
-        setPassthroughInternal(false)
+        reattachShieldInternal()
     }
 
     private val tickRunnable = object : Runnable {
@@ -157,25 +164,24 @@ object ReadOnlyScreenOverlay {
     }
 
     /**
-     * Bulletproof VSync-synchronized passthrough for remote `dispatchGesture`:
-     * 1. Shrinks & hides the touch shield (`width=0, height=0, View.GONE, FLAG_NOT_TOUCHABLE`) so
-     *    Android `InputDispatcher` drops the touchable region completely (even on HyperOS/OneUI & Android 12+ anti-tapjacking).
-     * 2. Waits 55 ms (~2 VSync frames) so SurfaceFlinger/InputDispatcher commit before `ACTION_DOWN`.
-     * 3. Restores the full-screen physical touch shield 45 ms after `ACTION_UP` once all rapid gestures finish.
+     * Synchronous InputChannel detach/reattach for 100% reliable remote gestures while child touch stays blocked:
+     * 1. Synchronously removes the transparent fullscreen touch shield via `wm.removeViewImmediate(shield)`.
+     * 2. Waits 40 ms (1 VSync safety margin) so zero overlay exists in InputDispatcher during `ACTION_DOWN`.
+     * 3. Reattaches the touch shield 60 ms after `ACTION_UP` once all rapid parent gestures finish.
      */
     fun runWithGesturePassthrough(
         gestureDurationMs: Long,
         dispatch: (onDone: () -> Unit) -> Unit
     ) {
         mainHandler.post {
-            if (!isShowing || overlayRoot == null) {
+            if (!isShowing || shieldRoot == null) {
                 dispatch {}
                 return@post
             }
             activePassthroughCount++
-            setPassthroughInternal(true)
+            detachShieldTemporarilyInternal()
             mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-            val failsafeMs = (gestureDurationMs + 420L).coerceIn(500L, 2_400L)
+            val failsafeMs = (gestureDurationMs + 480L).coerceIn(550L, 2_500L)
             mainHandler.postDelayed(restoreTouchShieldRunnable, failsafeMs)
 
             var doneCalled = false
@@ -186,67 +192,50 @@ object ReadOnlyScreenOverlay {
                     activePassthroughCount = (activePassthroughCount - 1).coerceAtLeast(0)
                     if (activePassthroughCount == 0) {
                         mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-                        mainHandler.postDelayed(restoreTouchShieldRunnable, 45L)
+                        mainHandler.postDelayed(restoreTouchShieldRunnable, 60L)
                     }
                 }
             }
 
-            // Wait 55 ms (~2 VSync frames) so InputDispatcher commits the non-touchable state before ACTION_DOWN
             mainHandler.postDelayed({
                 dispatch(onDone)
-            }, 55L)
+            }, 40L)
         }
     }
 
-    fun beginGesturePassthrough(maxWindowMs: Long = 380L) {
-        if (!isShowing) return
-        mainHandler.post {
-            activePassthroughCount++
-            setPassthroughInternal(true)
-            mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-            mainHandler.postDelayed(restoreTouchShieldRunnable, maxWindowMs)
-        }
-    }
-
-    fun endGesturePassthrough() {
-        mainHandler.post {
-            activePassthroughCount = (activePassthroughCount - 1).coerceAtLeast(0)
-            if (activePassthroughCount == 0) {
-                mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-                mainHandler.postDelayed(restoreTouchShieldRunnable, 45L)
-            }
-        }
-    }
-
-    private fun setPassthroughInternal(passthrough: Boolean) {
-        val root = overlayRoot ?: return
+    private fun detachShieldTemporarilyInternal() {
+        val shield = shieldRoot ?: return
         val wm = attachedWm ?: return
-        val lp = overlayLp ?: return
-        val targetFlags = if (passthrough) {
-            lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        } else {
-            lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        if (!shieldAttached) return
+        shieldAttached = false
+        try {
+            wm.removeViewImmediate(shield)
+        } catch (_: Throwable) {
+            try { wm.removeView(shield) } catch (_: Throwable) {}
         }
-        val targetW = if (passthrough) 0 else WindowManager.LayoutParams.MATCH_PARENT
-        val targetH = if (passthrough) 0 else WindowManager.LayoutParams.MATCH_PARENT
-        val targetVis = if (passthrough) View.GONE else View.VISIBLE
+    }
 
-        if (targetFlags != lp.flags || lp.width != targetW || lp.height != targetH || root.visibility != targetVis) {
-            lp.flags = targetFlags
-            lp.width = targetW
-            lp.height = targetH
-            root.visibility = targetVis
-            try {
-                wm.updateViewLayout(root, lp)
-            } catch (_: Throwable) {
-            }
+    private fun reattachShieldInternal() {
+        if (!isShowing) return
+        val shield = shieldRoot ?: return
+        val wm = attachedWm ?: return
+        val lp = shieldLp ?: return
+        if (shieldAttached) return
+        try {
+            wm.addView(shield, lp)
+            shieldAttached = true
+        } catch (_: Throwable) {
+            shieldAttached = false
         }
     }
 
     fun show(context: Context, untilMs: Long) {
         activeUntilMs = untilMs
         mainHandler.post {
-            if (isShowing && overlayRoot != null) {
+            if (isShowing && shieldRoot != null) {
+                if (activePassthroughCount == 0 && !shieldAttached) {
+                    reattachShieldInternal()
+                }
                 updatePillText(System.currentTimeMillis())
                 return@post
             }
@@ -263,13 +252,35 @@ object ReadOnlyScreenOverlay {
             val wm = if (useA11y) a11yWm!! else appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val dp = uiCtx.resources.displayMetrics.density
 
-            val root = FrameLayout(uiCtx).apply {
-                setBackgroundColor(Color.argb(8, 37, 99, 235))
+            val winType = when {
+                useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            // Window 1: Pure transparent fullscreen child-touch absorber (0 visual flash when detaching for remote taps)
+            val shield = View(uiCtx).apply {
+                setBackgroundColor(Color.TRANSPARENT)
                 isClickable = true
                 isFocusable = false
                 setOnTouchListener { _, _ -> true }
             }
+            val lpShield = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                winType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
 
+            // Window 2: Non-touchable floating top status pill (never intercepts any touch, never flickers)
+            val pillContainer = FrameLayout(uiCtx)
             val pill = TextView(uiCtx).apply {
                 setTextColor(Color.WHITE)
                 textSize = 11.5f
@@ -285,45 +296,51 @@ object ReadOnlyScreenOverlay {
                 }
                 elevation = 6 * dp
             }
-            val lpPill = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            ).apply {
-                topMargin = (36 * dp).toInt()
-            }
-            root.addView(pill, lpPill)
-
-            val winType = when {
-                useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
-            }
-
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
+            pillContainer.addView(
+                pill,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+            val lpPill = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
                 winType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = (36 * dp).toInt()
             }
 
             try {
-                wm.addView(root, lp)
+                wm.addView(shield, lpShield)
+                shieldAttached = true
+                try {
+                    wm.addView(pillContainer, lpPill)
+                    pillAttached = true
+                } catch (_: Throwable) {
+                    pillAttached = false
+                }
                 attachedWm = wm
-                overlayRoot = root
-                overlayLp = lp
+                shieldRoot = shield
+                shieldLp = lpShield
+                pillRoot = pillContainer
                 pillTv = pill
+                activePassthroughCount = 0
                 isShowing = true
                 updatePillText(System.currentTimeMillis())
                 mainHandler.removeCallbacks(tickRunnable)
                 mainHandler.postDelayed(tickRunnable, 1_000L)
             } catch (_: Throwable) {
+                try { if (shieldAttached) wm.removeViewImmediate(shield) } catch (_: Throwable) {}
+                try { if (pillAttached) wm.removeViewImmediate(pillContainer) } catch (_: Throwable) {}
+                shieldAttached = false
+                pillAttached = false
                 isShowing = false
             }
         }
@@ -339,18 +356,34 @@ object ReadOnlyScreenOverlay {
         mainHandler.post {
             mainHandler.removeCallbacks(tickRunnable)
             mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-            val root = overlayRoot
+            val shield = shieldRoot
+            val pill = pillRoot
             val wm = attachedWm
-            overlayRoot = null
-            overlayLp = null
+            val wasShieldAttached = shieldAttached
+            val wasPillAttached = pillAttached
+            shieldRoot = null
+            shieldLp = null
+            shieldAttached = false
+            pillRoot = null
             pillTv = null
+            pillAttached = false
             attachedWm = null
+            activePassthroughCount = 0
             isShowing = false
-            if (root != null && wm != null) {
-                try {
-                    wm.removeViewImmediate(root)
-                } catch (_: Throwable) {
-                    try { wm.removeView(root) } catch (_: Throwable) {}
+            if (wm != null) {
+                if (shield != null && wasShieldAttached) {
+                    try {
+                        wm.removeViewImmediate(shield)
+                    } catch (_: Throwable) {
+                        try { wm.removeView(shield) } catch (_: Throwable) {}
+                    }
+                }
+                if (pill != null && wasPillAttached) {
+                    try {
+                        wm.removeViewImmediate(pill)
+                    } catch (_: Throwable) {
+                        try { wm.removeView(pill) } catch (_: Throwable) {}
+                    }
                 }
             }
         }
@@ -370,6 +403,6 @@ object ReadOnlyScreenOverlay {
         } else {
             ""
         }
-        tv.text = "Écran gelé (tactile bloqué)$suffix"
+        tv.text = "Écran verrouillé par l’administrateur$suffix"
     }
 }

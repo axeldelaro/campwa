@@ -2512,6 +2512,10 @@ export class SentinelWebRtcController {
     }
 
     if (msg.state === 'standby') {
+      // Ignore stale standby notices from an older session so a freshly opened P2P data channel is never closed!
+      if (msg.sessionId && this.activeSessionId && msg.sessionId !== this.activeSessionId) {
+        return;
+      }
       this.desiredStreaming = false;
       this.closePeerConnectionOnly();
       if (this.authenticated) {

@@ -240,6 +240,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   const isKeyguardLocked = Boolean(keyguardLocked);
 
   // Auto-open LAN-direct P2P DataChannel (or 30 FPS HD when screen share consent is active!)
+  // Includes clean 8s self-healing retry if P2P hasn't opened yet (never interrupts in-flight handshakes).
   useEffect(() => {
     if (view !== 'remote' || !canControlScreen) return;
     if (canViewScreen && !isWebRtcScreen && !isStreaming && !userStoppedHdRef.current) {
@@ -249,6 +250,12 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     }
     if (!p2pOpen && !isWebRtcScreen) {
       onEnsureP2p?.();
+      const retry = window.setInterval(() => {
+        if (!document.hidden) {
+          onEnsureP2p?.();
+        }
+      }, 8_000);
+      return () => window.clearInterval(retry);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, canControlScreen, canViewScreen, p2pOpen, isWebRtcScreen]);
