@@ -96,6 +96,16 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
 
   const [directCodeOpen, setDirectCodeOpen] = useState(false);
   const [directCode, setDirectCode] = useState('');
+  const [connectingSlow, setConnectingSlow] = useState(false);
+
+  useEffect(() => {
+    if (portalState !== 'connecting') {
+      setConnectingSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setConnectingSlow(true), 7000);
+    return () => window.clearTimeout(timer);
+  }, [portalState, connectingCode]);
 
   useEffect(() => {
     let alive = true;
@@ -126,8 +136,9 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
       setAuthFormError('Saisissez un e-mail ou identifiant valide.');
       return;
     }
-    if (password.length < 6) {
-      setAuthFormError('Mot de passe : 6 caractères minimum.');
+    const minPwdLen = authMode === 'register' ? 8 : 6;
+    if (password.length < minPwdLen) {
+      setAuthFormError(`Mot de passe : ${minPwdLen} caractères minimum.`);
       return;
     }
 
@@ -176,27 +187,35 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
 
   const renderConnectingBar = () =>
     portalState === 'connecting' ? (
-      <div className="sc-card flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
-        <span className="inline-flex min-w-0 items-center gap-2 truncate text-gray-700 dark:text-gray-200">
-          <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
-          <span className="truncate">Connexion à {connectingCode}…</span>
-        </span>
-        <div className="flex shrink-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={onSendWakePush}
-            className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
-          >
-            Réveiller
-          </button>
-          <button
-            type="button"
-            onClick={onCancelConnecting}
-            className="text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
-          >
-            Annuler
-          </button>
+      <div className="sc-card space-y-1.5 px-3.5 py-2.5 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex min-w-0 items-center gap-2 truncate text-gray-700 dark:text-gray-200">
+            <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
+            <span className="truncate">Connexion à {connectingCode}…</span>
+          </span>
+          <div className="flex shrink-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={onSendWakePush}
+              className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
+            >
+              Réveiller
+            </button>
+            <button
+              type="button"
+              onClick={onCancelConnecting}
+              className="text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+            >
+              Annuler
+            </button>
+          </div>
         </div>
+        {connectingSlow && (
+          <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+            L’appareil ne répond pas encore. Cliquez sur <strong>Réveiller</strong> ou vérifiez que
+            le téléphone dispose d’Internet et de la dernière version d’AdminHub (v66+).
+          </p>
+        )}
       </div>
     ) : null;
 
@@ -264,7 +283,9 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
                 autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mot de passe (6+ caractères)"
+                placeholder={
+                  authMode === 'register' ? 'Mot de passe (8+ caractères)' : 'Mot de passe'
+                }
                 className="sc-input pr-10"
               />
               <button

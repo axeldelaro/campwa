@@ -3,7 +3,11 @@ import { BellRing, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import { HeaderBar } from './components/HeaderBar';
 import { normalizePairingCode } from './crypto/cryptoEngine';
 import { isAndroidNativeApp } from './native/sentinelPlugin';
-import { warmUpSignalingPool, type BrokerHealth } from './services/signalingService';
+import {
+  forceReconnectSignalingPool,
+  subscribePoolHealth,
+  type BrokerHealth,
+} from './services/signalingService';
 
 const AndroidEmitterView = lazy(() =>
   import('./components/AndroidEmitterView').then((m) => ({ default: m.AndroidEmitterView }))
@@ -79,13 +83,17 @@ class AppErrorBoundary extends React.Component<
 export const App: React.FC = () => {
   const nativeAndroid = isAndroidNativeApp();
   const [brokerConnected, setBrokerConnected] = useState(false);
+  const [brokerHealth, setBrokerHealth] = useState<BrokerHealth[]>([]);
   const [inChildSession, setInChildSession] = useState(false);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [sharedAccessCode, setSharedAccessCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (!nativeAndroid) {
-      warmUpSignalingPool();
+      const unsubscribe = subscribePoolHealth((connected, brokers) => {
+        setBrokerConnected(connected);
+        setBrokerHealth(brokers);
+      });
 
       const params = new URLSearchParams(window.location.search);
       const rawInvite = params.get('invite');
@@ -104,11 +112,15 @@ export const App: React.FC = () => {
           setSharedAccessCode(clean);
         }
       }
+
+      return unsubscribe;
     }
+    return undefined;
   }, [nativeAndroid]);
 
-  const handleBrokerHealth = useCallback((connected: boolean, _health: BrokerHealth[]) => {
+  const handleBrokerHealth = useCallback((connected: boolean, health: BrokerHealth[]) => {
     setBrokerConnected(connected);
+    setBrokerHealth(health);
   }, []);
 
   const androidIntentHref = inviteCode
@@ -122,6 +134,8 @@ export const App: React.FC = () => {
           <HeaderBar
             isNativeAndroid={nativeAndroid}
             brokerConnected={brokerConnected}
+            brokers={brokerHealth}
+            onReconnectBrokers={forceReconnectSignalingPool}
             apkDownloadUrl={APK_RELEASE_URL}
           />
         )}

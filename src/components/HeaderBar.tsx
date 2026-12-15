@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Download, Moon, Sun } from 'lucide-react';
+import type { BrokerHealth } from '../services/signalingService';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -9,6 +10,8 @@ interface BeforeInstallPromptEvent extends Event {
 interface HeaderBarProps {
   isNativeAndroid: boolean;
   brokerConnected: boolean;
+  brokers?: BrokerHealth[];
+  onReconnectBrokers?: () => void;
   apkDownloadUrl: string;
 }
 
@@ -34,8 +37,21 @@ export const AdminHubLogoMark: React.FC<{ className?: string }> = ({ className =
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   isNativeAndroid,
   brokerConnected,
+  brokers = [],
+  onReconnectBrokers,
   apkDownloadUrl,
 }) => {
+  const connectedCount = brokers.filter((b) => b.connected).length;
+  const totalCount = brokers.length;
+  const connectedNames = brokers
+    .filter((b) => b.connected)
+    .map((b) => b.name)
+    .join(', ');
+  const statusTooltip = brokerConnected
+    ? totalCount > 0
+      ? `Serveurs temps réel connectés (${connectedCount}/${totalCount} : ${connectedNames})`
+      : 'Serveur temps réel connecté'
+    : 'Connexion au serveur temps réel… Cliquer pour relancer';
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -87,21 +103,27 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <span className="hidden rounded-md border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[11px] font-medium text-gray-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-300 sm:inline-block">
               {isNativeAndroid ? 'Appareil géré' : 'Console Admin'}
             </span>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            <button
+              type="button"
+              onClick={() => {
+                if (!brokerConnected && onReconnectBrokers) onReconnectBrokers();
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
                 brokerConnected
-                  ? 'text-emerald-700 dark:text-emerald-400'
-                  : 'text-gray-500 dark:text-gray-400'
+                  ? 'cursor-default text-emerald-700 dark:text-emerald-400'
+                  : 'cursor-pointer text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/10'
               }`}
-              title={brokerConnected ? 'Serveur temps réel connecté' : 'Reconnexion en cours'}
+              title={statusTooltip}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  brokerConnected ? 'bg-emerald-500' : 'bg-gray-400'
+                  brokerConnected ? 'bg-emerald-500' : 'animate-pulse bg-amber-500'
                 }`}
               />
-              <span className="hidden md:inline">{brokerConnected ? 'Connecté' : 'En attente'}</span>
-            </span>
+              <span className="hidden md:inline">
+                {brokerConnected ? 'Connecté' : 'Reconnexion…'}
+              </span>
+            </button>
           </div>
         </div>
 

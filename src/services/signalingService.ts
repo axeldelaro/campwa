@@ -31,6 +31,60 @@ interface PooledBrokerNode {
 }
 
 let sharedPool: PooledBrokerNode[] | null = null;
+const poolHealthListeners = new Set<(connected: boolean, brokers: BrokerHealth[]) => void>();
+
+function buildPoolHealth(): { connected: boolean; brokers: BrokerHealth[] } {
+  const brokers: BrokerHealth[] = (sharedPool ?? []).map((n) => ({
+    name: n.name,
+    url: n.url,
+    connected: n.connected,
+  }));
+  return {
+    connected: brokers.some((b) => b.connected),
+    brokers,
+  };
+}
+
+function notifyPoolHealthListeners(): void {
+  const snapshot = buildPoolHealth();
+  poolHealthListeners.forEach((fn) => {
+    try {
+      fn(snapshot.connected, snapshot.brokers);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function getPoolHealth(): { connected: boolean; brokers: BrokerHealth[] } {
+  return buildPoolHealth();
+}
+
+export function subscribePoolHealth(
+  listener: (connected: boolean, brokers: BrokerHealth[]) => void
+): () => void {
+  warmUpSignalingPool();
+  poolHealthListeners.add(listener);
+  const snapshot = buildPoolHealth();
+  listener(snapshot.connected, snapshot.brokers);
+  return () => {
+    poolHealthListeners.delete(listener);
+  };
+}
+
+export function forceReconnectSignalingPool(): void {
+  const pool = warmUpSignalingPool();
+  pool.forEach((n) => {
+    if (!n.connected) {
+      try {
+        n.client.reconnect();
+      } catch {
+        // Ignore
+      }
+    }
+  });
+  notifyPoolHealthListeners();
+}
 
 /**
  * Pre-warms TLS WebSocket connections as soon as the web app loads so that typing
@@ -47,6 +101,8 @@ export function warmUpSignalingPool(): PooledBrokerNode[] {
       reconnectPeriod: 1500,
       connectTimeout: 7000,
       protocolVersion: 4,
+      // Native browser timers avoid spawning blob: Web Workers (which strict CSP / Safari / WebViews can block)
+      timerVariant: 'native',
     });
 
     const node: PooledBrokerNode = {
@@ -60,6 +116,7 @@ export function warmUpSignalingPool(): PooledBrokerNode[] {
 
     const notifyStatus = () => {
       node.statusListeners.forEach((fn) => fn());
+      notifyPoolHealthListeners();
     };
 
     client.on('connect', () => {
@@ -341,10 +398,10 @@ export class EncryptedSignalingChannel {
 
       node.client.subscribe(this.subTopics, { qos: 1 }, (err) => {
         if (this.destroyed || err) return;
-        const wasEmpty = this.subscribedUrls.size === 0;
+        const newlyAdded = !this.subscribedUrls.has(node.url);
         this.subscribedUrls.add(node.url);
         this.emitHealth();
-        if (wasEmpty && this.onSubscribedReady) {
+        if (newlyAdded && this.onSubscribedReady) {
           this.onSubscribedReady();
         }
       });

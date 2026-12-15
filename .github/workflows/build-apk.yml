@@ -122,15 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v66.0.${{ github.run_number }}
-          name: "AdminHub v66.0.${{ github.run_number }} — Télécommande Parfaite (Double-Fenêtre Tactile Coupé, P2P Auto-Cicatrisation & Connexion Blindée)"
+          tag_name: v67.0.${{ github.run_number }}
+          name: "AdminHub v67.0.${{ github.run_number }} — Fix Connexion Site Web (MQTT Native Timers, CSP Workers, Statut Temps Réel & Auto-Update PWA)"
           body: |
-            ### AdminHub v66.0 (`v66.0.${{ github.run_number }}`)
+            ### AdminHub v67.0 (`v67.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, universel `arm64-v8a` + `armeabi-v7a`).
 
-            - **Isolation tactile parfaite (« Tactile coupé » enfant uniquement, parent 100 % libre)** : architecture double-fenêtre (`pill` non-tactile fixe sans clignotement + bouclier transparent détaché de façon synchrone via `removeViewImmediate` à chaque geste distant puis réattaché `60 ms` après `ACTION_UP`). Fonctionne sur Xiaomi HyperOS, Samsung OneUI et Android 12–15 sans jamais absorber un clic du parent.
-            - **Connexion & P2P blindés** : ignore les messages `standby` périmés d’anciennes sessions, auto-cicatrisation du tunnel P2P LAN toutes les `8 s`, télémétrie écran/verrouillage dès `HELLO_ACK`, CSP Capacitor rétablie, MQTT NAT-safe (`keepAlive 75 s`, ping max `50 s`) et stabilité native sans R8 agressif (`versionCode 73`).
+            - **Correction critique de connexion sur le site web** : passage d’`mqtt` v5 en `timerVariant: 'native'` (zéro Web Worker `blob:` bloqué par la CSP des navigateurs récents) + ajout de `worker-src 'self' blob:` dans la CSP, rétablissant instantanément la connexion EMQX & HiveMQ sur tous les navigateurs (Chrome, Safari, Edge, Firefox).
+            - **Statut temps réel & diagnostic clair** : voyant serveur temps réel live dès l’écran de connexion (cliquable pour reconnecter), distinction claire entre problème réseau et compte introuvable, mise à jour automatique du Service Worker PWA (`no-store` sur `index.html`) et alignement du formulaire de mot de passe (`8+ caractères` à la création).
+            - **Télécommande & isolation tactile** : conserve l’architecture double-fenêtre (`removeViewImmediate`), P2P auto-cicatrisant, OTA vérifié SHA-256 et stabilité native (`versionCode 74`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

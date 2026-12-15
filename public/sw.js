@@ -1,4 +1,4 @@
-const CACHE_NAME = 'adminhub-pwa-v66.0.0';
+const CACHE_NAME = 'adminhub-pwa-v67.0.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -38,10 +38,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  // Network-first for HTML navigation so deploys never serve mismatched JS chunks
+  // Network-first (bypass HTTP cache) for HTML navigation so deploys never serve mismatched JS chunks
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
           if (response && response.status === 200) {
             const clone = response.clone();

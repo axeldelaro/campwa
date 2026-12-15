@@ -16,7 +16,11 @@ import {
   setFamilyKey,
 } from './deviceVault';
 import { discoverFamilyDevices } from './parentPairingService';
-import { publishRetainedRecord, readRetainedRecord } from './signalingService';
+import {
+  getPoolHealth,
+  publishRetainedRecord,
+  readRetainedRecord,
+} from './signalingService';
 
 const ACCOUNT_SESSION_KEY = 'sentinelcam.parent.account.v18';
 const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -405,7 +409,7 @@ export async function registerParentAccount(options: {
   const derived = await deriveParentAccountKeys(options.email, options.password);
 
   // Check if an account already exists for this identifier on the broker pool
-  const existingMarkers = await readRetainedRecord(derived.acctTopic, 1700);
+  const existingMarkers = await readRetainedRecord(derived.acctTopic, 2200);
   if (existingMarkers.some((m) => parseAccountMarker(m) !== null)) {
     throw new Error('Un compte existe déjà avec cet identifiant. Connectez-vous.');
   }
@@ -457,8 +461,8 @@ export async function loginParentAccount(options: {
 
   // Read Account Marker + Encrypted Vault in parallel
   const [rawMarkers, rawVaults] = await Promise.all([
-    readRetainedRecord(derived.acctTopic, 1900),
-    readRetainedRecord(derived.vaultTopic, 1900),
+    readRetainedRecord(derived.acctTopic, 2400),
+    readRetainedRecord(derived.vaultTopic, 2400),
   ]);
 
   const parsedMarkers = rawMarkers
@@ -533,12 +537,19 @@ export async function loginParentAccount(options: {
   }
 
   if (!markerVerified && !latestVault && liveDiscovered.length === 0) {
+    if (!getPoolHealth().connected) {
+      throw new Error(
+        'Impossible de joindre les serveurs temps réel. Vérifiez votre connexion Internet (Wi-Fi/4G) et réessayez.'
+      );
+    }
     failedLoginCount += 1;
     if (failedLoginCount >= 3) {
       const backoffMs = Math.min(30_000, 3_000 * (1 << Math.min(4, failedLoginCount - 3)));
       loginLockoutUntilMs = Date.now() + backoffMs;
     }
-    throw new Error('Compte introuvable. Vérifiez vos identifiants ou créez un compte.');
+    throw new Error(
+      'Compte introuvable (ou appareil enfant hors ligne). Vérifiez vos identifiants ou créez un compte.'
+    );
   }
   failedLoginCount = 0;
   loginLockoutUntilMs = 0;
