@@ -63,9 +63,9 @@ const QUALITY_PRESETS: Record<
   RemoteQualityPreset,
   { label: string; maxWidth: number; quality: number }
 > = {
-  eco: { label: 'Éco', maxWidth: 480, quality: 52 },
-  balanced: { label: 'Std', maxWidth: 640, quality: 66 },
-  sharp: { label: 'Net', maxWidth: 900, quality: 82 },
+  eco: { label: 'Éco', maxWidth: 440, quality: 48 },
+  balanced: { label: 'Std', maxWidth: 580, quality: 60 },
+  sharp: { label: 'Net', maxWidth: 860, quality: 78 },
 };
 
 interface LiveMediaTabProps {
@@ -275,7 +275,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       nextFrameTimerRef.current = null;
     }
     const elapsed = Date.now() - lastFrameReqAtRef.current;
-    const targetIntervalMs = p2pOpen ? 1_045 : 1_120;
+    const targetIntervalMs = p2pOpen ? 1_030 : 1_100;
     const waitMs = Math.max(minDelayMs, targetIntervalMs - elapsed);
     nextFrameTimerRef.current = window.setTimeout(() => {
       nextFrameTimerRef.current = null;
@@ -324,7 +324,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
 
   const scheduleQuickFrameRefresh = () => {
     forceFreshNextRef.current = true;
-    requestFreshFrameRespectingCooldown(120);
+    requestFreshFrameRespectingCooldown(90);
   };
 
   const computeNormalizedCoords = (

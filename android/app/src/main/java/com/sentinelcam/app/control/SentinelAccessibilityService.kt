@@ -2063,17 +2063,16 @@ class SentinelAccessibilityService : AccessibilityService() {
                 } catch (t: Throwable) {
                     return Pair(false, t.message)
                 }
-                ReadOnlyScreenOverlay.beginGesturePassthrough(pinchDuration + 180L)
-                svc.mainHandler.post {
+                ReadOnlyScreenOverlay.runWithGesturePassthrough(pinchDuration) { onDone ->
                     val ok = try {
                         svc.dispatchGesture(
                             pinchGesture,
                             object : GestureResultCallback() {
                                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                                    ReadOnlyScreenOverlay.endGesturePassthrough()
+                                    onDone()
                                 }
                                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                                    ReadOnlyScreenOverlay.endGesturePassthrough()
+                                    onDone()
                                 }
                             },
                             null
@@ -2081,7 +2080,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                     } catch (_: Throwable) {
                         false
                     }
-                    if (!ok) ReadOnlyScreenOverlay.endGesturePassthrough()
+                    if (!ok) onDone()
                 }
                 return Pair(true, null)
             }
@@ -2113,19 +2112,18 @@ class SentinelAccessibilityService : AccessibilityService() {
                 return Pair(false, t.message)
             }
 
-            // Open micro-passthrough window so gesture penetrates touch-freeze overlay cleanly!
-            ReadOnlyScreenOverlay.beginGesturePassthrough(strokeDuration + 160L)
-            svc.mainHandler.post {
+            // VSync-synchronized passthrough so remote gesture NEVER gets eaten by the physical touch-freeze overlay!
+            ReadOnlyScreenOverlay.runWithGesturePassthrough(strokeDuration) { onDone ->
                 val dispatched = try {
                     svc.dispatchGesture(
                         gesture,
                         object : GestureResultCallback() {
                             override fun onCompleted(gestureDescription: GestureDescription?) {
-                                ReadOnlyScreenOverlay.endGesturePassthrough()
+                                onDone()
                             }
 
                             override fun onCancelled(gestureDescription: GestureDescription?) {
-                                ReadOnlyScreenOverlay.endGesturePassthrough()
+                                onDone()
                             }
                         },
                         null
@@ -2134,7 +2132,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                     false
                 }
                 if (!dispatched) {
-                    ReadOnlyScreenOverlay.endGesturePassthrough()
+                    onDone()
                 }
             }
             return Pair(true, null)

@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -45,7 +46,10 @@ object ReadOnlyScreenOverlay {
     var isShowing: Boolean = false
         private set
 
+    private var activePassthroughCount: Int = 0
+
     private val restoreTouchShieldRunnable = Runnable {
+        activePassthroughCount = 0
         setPassthroughInternal(false)
     }
 
@@ -152,27 +156,65 @@ object ReadOnlyScreenOverlay {
         }
     }
 
+    /**
+     * Bulletproof VSync-synchronized passthrough for remote `dispatchGesture`:
+     * 1. Shrinks & hides the touch shield (`width=0, height=0, View.GONE, FLAG_NOT_TOUCHABLE`) so
+     *    Android `InputDispatcher` drops the touchable region completely (even on HyperOS/OneUI & Android 12+ anti-tapjacking).
+     * 2. Waits 55 ms (~2 VSync frames) so SurfaceFlinger/InputDispatcher commit before `ACTION_DOWN`.
+     * 3. Restores the full-screen physical touch shield 45 ms after `ACTION_UP` once all rapid gestures finish.
+     */
+    fun runWithGesturePassthrough(
+        gestureDurationMs: Long,
+        dispatch: (onDone: () -> Unit) -> Unit
+    ) {
+        mainHandler.post {
+            if (!isShowing || overlayRoot == null) {
+                dispatch {}
+                return@post
+            }
+            activePassthroughCount++
+            setPassthroughInternal(true)
+            mainHandler.removeCallbacks(restoreTouchShieldRunnable)
+            val failsafeMs = (gestureDurationMs + 420L).coerceIn(500L, 2_400L)
+            mainHandler.postDelayed(restoreTouchShieldRunnable, failsafeMs)
+
+            var doneCalled = false
+            val onDone = {
+                mainHandler.post innerDone@{
+                    if (doneCalled) return@innerDone
+                    doneCalled = true
+                    activePassthroughCount = (activePassthroughCount - 1).coerceAtLeast(0)
+                    if (activePassthroughCount == 0) {
+                        mainHandler.removeCallbacks(restoreTouchShieldRunnable)
+                        mainHandler.postDelayed(restoreTouchShieldRunnable, 45L)
+                    }
+                }
+            }
+
+            // Wait 55 ms (~2 VSync frames) so InputDispatcher commits the non-touchable state before ACTION_DOWN
+            mainHandler.postDelayed({
+                dispatch(onDone)
+            }, 55L)
+        }
+    }
+
     fun beginGesturePassthrough(maxWindowMs: Long = 380L) {
         if (!isShowing) return
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        mainHandler.post {
+            activePassthroughCount++
             setPassthroughInternal(true)
             mainHandler.removeCallbacks(restoreTouchShieldRunnable)
             mainHandler.postDelayed(restoreTouchShieldRunnable, maxWindowMs)
-        } else {
-            mainHandler.post {
-                setPassthroughInternal(true)
-                mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-                mainHandler.postDelayed(restoreTouchShieldRunnable, maxWindowMs)
-            }
         }
     }
 
     fun endGesturePassthrough() {
-        mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            setPassthroughInternal(false)
-        } else {
-            mainHandler.post { setPassthroughInternal(false) }
+        mainHandler.post {
+            activePassthroughCount = (activePassthroughCount - 1).coerceAtLeast(0)
+            if (activePassthroughCount == 0) {
+                mainHandler.removeCallbacks(restoreTouchShieldRunnable)
+                mainHandler.postDelayed(restoreTouchShieldRunnable, 45L)
+            }
         }
     }
 
@@ -180,13 +222,20 @@ object ReadOnlyScreenOverlay {
         val root = overlayRoot ?: return
         val wm = attachedWm ?: return
         val lp = overlayLp ?: return
-        val newFlags = if (passthrough) {
+        val targetFlags = if (passthrough) {
             lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         } else {
             lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
-        if (newFlags != lp.flags) {
-            lp.flags = newFlags
+        val targetW = if (passthrough) 0 else WindowManager.LayoutParams.MATCH_PARENT
+        val targetH = if (passthrough) 0 else WindowManager.LayoutParams.MATCH_PARENT
+        val targetVis = if (passthrough) View.GONE else View.VISIBLE
+
+        if (targetFlags != lp.flags || lp.width != targetW || lp.height != targetH || root.visibility != targetVis) {
+            lp.flags = targetFlags
+            lp.width = targetW
+            lp.height = targetH
+            root.visibility = targetVis
             try {
                 wm.updateViewLayout(root, lp)
             } catch (_: Throwable) {

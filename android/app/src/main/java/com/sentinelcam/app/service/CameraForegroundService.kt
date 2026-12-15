@@ -743,6 +743,9 @@ class CameraForegroundService : Service() {
                     ReadOnlyScreenOverlay.releaseAllRemoteAssistSafety(applicationContext)
                     SentinelAccessibilityService.releaseRemoteScreenWake()
                 }
+                if (!isStreaming && (now - lastViewerSeenMs) > 45_000L && (wakeLock?.isHeld == true || wifiLock?.isHeld == true)) {
+                    releaseStreamingLocks()
+                }
                 if (prefs.parentFreeModeUntilMs > 0L && prefs.getEffectiveFreeModeUntilMs(now) <= 0L) {
                     prefs.clearTimedFreeMode()
                     appLockMonitor?.refreshSchedule()
@@ -1148,6 +1151,7 @@ class CameraForegroundService : Service() {
         if (mediaMode == "data") {
             if (!isStreaming) {
                 activeStreamChannelId = channelId
+                acquireStreamingLocks()
                 ensureWebRtcInitialized().startDataOnlyStream(sessionId)
             }
             return
@@ -2921,6 +2925,7 @@ class CameraForegroundService : Service() {
                     if (!grant.allowDeviceControl) {
                         sendControlResult(channelId, reqId, "remote_control", false, "Contrôle non autorisé.")
                     } else {
+                        acquireStreamingLocks()
                         when (action) {
                             "set_touch_mute" -> {
                                 val muted = msg.optBoolean("muted", false)

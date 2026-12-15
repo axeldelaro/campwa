@@ -1,4 +1,4 @@
-const CACHE_NAME = 'adminhub-pwa-v63.0.0';
+const CACHE_NAME = 'adminhub-pwa-v64.0.0';
 const CORE_ASSETS = [
   './',
   './index.html',
