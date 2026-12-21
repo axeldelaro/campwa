@@ -31,7 +31,9 @@ import type {
   DataQuarantineListMsg,
   DataRecordingFileMsg,
   DataRecordingsMsg,
+  DataRemoteClipboardMsg,
   DataRemoteScreenFrameMsg,
+  DataRemoteUiTreeMsg,
   DataScreenTimeMsg,
   DataSmsMessagesMsg,
   DataSmsResultMsg,
@@ -105,6 +107,8 @@ export interface ControllerCallbacks {
     error?: string;
   }) => void;
   onRemoteScreenFrameData?: (data: DataRemoteScreenFrameMsg) => void;
+  onRemoteUiTreeData?: (data: DataRemoteUiTreeMsg) => void;
+  onRemoteClipboardData?: (data: DataRemoteClipboardMsg) => void;
   onFamilyChatData?: (messages: FamilyChatMessageItem[]) => void;
   onP2pStateChange?: (open: boolean) => void;
   onCallLogData?: (data: DataCallLogMsg) => void;
@@ -198,10 +202,16 @@ export class SentinelWebRtcController {
       meta?: {
         w?: number;
         h?: number;
+        sz?: number;
         tm?: boolean;
         cd?: boolean;
         si?: boolean;
         kl?: boolean;
+        ka?: boolean;
+        br?: number;
+        rot?: 'auto' | 'portrait' | 'landscape';
+        app?: string;
+        pkg?: string;
       };
     }
   >();
@@ -1617,6 +1627,14 @@ export class SentinelWebRtcController {
         this.callbacks.onRemoteScreenFrameData?.(msg);
         break;
 
+      case 'DATA_REMOTE_UI_TREE':
+        this.callbacks.onRemoteUiTreeData?.(msg);
+        break;
+
+      case 'DATA_REMOTE_CLIPBOARD':
+        this.callbacks.onRemoteClipboardData?.(msg);
+        break;
+
       case 'DATA_FAMILY_CHAT':
         this.callbacks.onFamilyChatData?.(msg.messages || []);
         break;
@@ -2712,10 +2730,16 @@ export class SentinelWebRtcController {
               tot?: number;
               w?: number;
               h?: number;
+              sz?: number;
               tm?: boolean;
               cd?: boolean;
               si?: boolean;
               kl?: boolean;
+              ka?: boolean;
+              br?: number;
+              rot?: 'auto' | 'portrait' | 'landscape';
+              app?: string;
+              pkg?: string;
             };
             const id = String(hdr.id || '');
             const idx = Number(hdr.idx ?? 0);
@@ -2738,12 +2762,38 @@ export class SentinelWebRtcController {
                 parts: new Array<Uint8Array<ArrayBuffer> | undefined>(tot),
                 meta:
                   idx === 0
-                    ? { w: hdr.w, h: hdr.h, tm: hdr.tm, cd: hdr.cd, si: hdr.si, kl: hdr.kl }
+                    ? {
+                        w: hdr.w,
+                        h: hdr.h,
+                        sz: hdr.sz,
+                        tm: hdr.tm,
+                        cd: hdr.cd,
+                        si: hdr.si,
+                        kl: hdr.kl,
+                        ka: hdr.ka,
+                        br: hdr.br,
+                        rot: hdr.rot,
+                        app: hdr.app,
+                        pkg: hdr.pkg,
+                      }
                     : undefined,
               };
               this.p2pBinaryReassembly.set(id, bucket);
             } else if (idx === 0 && !bucket.meta) {
-              bucket.meta = { w: hdr.w, h: hdr.h, tm: hdr.tm, cd: hdr.cd, si: hdr.si, kl: hdr.kl };
+              bucket.meta = {
+                w: hdr.w,
+                h: hdr.h,
+                sz: hdr.sz,
+                tm: hdr.tm,
+                cd: hdr.cd,
+                si: hdr.si,
+                kl: hdr.kl,
+                ka: hdr.ka,
+                br: hdr.br,
+                rot: hdr.rot,
+                app: hdr.app,
+                pkg: hdr.pkg,
+              };
             }
 
             if (idx >= 0 && idx < bucket.total && bucket.parts[idx] === undefined) {
@@ -2776,11 +2826,17 @@ export class SentinelWebRtcController {
                   mimeType: bucket.mimeType,
                   width: Number(bucket.meta?.w ?? 0),
                   height: Number(bucket.meta?.h ?? 0),
+                  frameBytes: bucket.meta?.sz ?? blob.size,
                   frameHash: bucket.itemId || undefined,
                   touchMuted: bucket.meta?.tm,
                   curtainDimmed: bucket.meta?.cd,
                   screenInteractive: bucket.meta?.si,
                   keyguardLocked: bucket.meta?.kl,
+                  keepAwake: bucket.meta?.ka,
+                  brightnessPct: bucket.meta?.br,
+                  rotationMode: bucket.meta?.rot,
+                  activeAppName: bucket.meta?.app,
+                  activeAppPackage: bucket.meta?.pkg,
                   ts: Date.now(),
                 });
                 return;

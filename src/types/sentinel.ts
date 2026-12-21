@@ -1817,9 +1817,12 @@ export interface CmdRemoteControlMsg {
   requestId: string;
   action:
     | 'tap'
+    | 'double_tap'
     | 'long_press'
     | 'swipe'
     | 'swipe_unlock'
+    | 'path_gesture'
+    | 'hold_drag'
     | 'pinch_in'
     | 'pinch_out'
     | 'back'
@@ -1827,18 +1830,29 @@ export interface CmdRemoteControlMsg {
     | 'recents'
     | 'notifications'
     | 'quick_settings'
+    | 'dismiss_shade'
+    | 'power_dialog'
+    | 'split_screen'
+    | 'take_system_screenshot'
     | 'lock'
     | 'wake_screen'
     | 'wake_and_curtain'
     | 'unlock_pin'
+    | 'unlock_pattern'
     | 'input_text'
     | 'input_append'
     | 'key_enter'
     | 'key_backspace'
     | 'key_clear'
+    | 'key_select_all'
+    | 'key_copy'
+    | 'key_cut'
+    | 'key_paste'
+    | 'key_tab'
     | 'set_clipboard'
     | 'get_clipboard'
     | 'open_url'
+    | 'launch_app'
     | 'media_play_pause'
     | 'media_next'
     | 'media_prev'
@@ -1847,18 +1861,61 @@ export interface CmdRemoteControlMsg {
     | 'volume_mute'
     | 'set_touch_mute'
     | 'set_curtain_dim'
+    | 'set_keep_awake'
+    | 'set_brightness'
+    | 'set_rotation'
+    | 'set_stream_push'
+    | 'set_hd_quality'
+    | 'show_pointer'
+    | 'inspect_ui_tree'
     | 'get_frame';
   x?: number;
   y?: number;
   x2?: number;
   y2?: number;
+  points?: Array<[number, number]>;
+  scale?: number;
   durationMs?: number;
   text?: string;
+  packageName?: string;
   muted?: boolean;
+  enabled?: boolean;
+  value?: number;
+  mode?: string;
+  sharpText?: boolean;
   maxWidth?: number;
   quality?: number;
   lastFrameHash?: string;
   forceFresh?: boolean;
+  ts: number;
+}
+
+export interface RemoteUiNodeItem {
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  clickable?: boolean;
+  editable?: boolean;
+  scrollable?: boolean;
+  checked?: boolean;
+}
+
+export interface DataRemoteUiTreeMsg {
+  type: 'DATA_REMOTE_UI_TREE';
+  requestId: string;
+  activeAppName?: string;
+  activeAppPackage?: string;
+  nodes: RemoteUiNodeItem[];
+  ts: number;
+}
+
+export interface DataRemoteClipboardMsg {
+  type: 'DATA_REMOTE_CLIPBOARD';
+  requestId: string;
+  text: string;
+  error?: string;
   ts: number;
 }
 
@@ -1870,12 +1927,18 @@ export interface DataRemoteScreenFrameMsg {
   mimeType?: string;
   width: number;
   height: number;
+  frameBytes?: number;
   frameHash?: string;
   unchanged?: boolean;
   touchMuted?: boolean;
   curtainDimmed?: boolean;
   screenInteractive?: boolean;
   keyguardLocked?: boolean;
+  keepAwake?: boolean;
+  brightnessPct?: number;
+  rotationMode?: 'auto' | 'portrait' | 'landscape';
+  activeAppName?: string;
+  activeAppPackage?: string;
   error?: string;
   ts: number;
 }
@@ -1993,6 +2056,8 @@ export type SignalMessage =
   | StreamStateMsg
   | CmdRemoteControlMsg
   | DataRemoteScreenFrameMsg
+  | DataRemoteUiTreeMsg
+  | DataRemoteClipboardMsg
   | CmdFamilyChatMsg
   | DataFamilyChatMsg;
 

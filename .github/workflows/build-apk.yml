@@ -122,15 +122,15 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v68.0.${{ github.run_number }}
-          name: "AdminHub v68.0.${{ github.run_number }} — Bundle Atomique Zéro Lazy-Chunk (Fix Safari/PWA Module Import & Onglets Instantanés)"
+          tag_name: v69.0.${{ github.run_number }}
+          name: "AdminHub v69.0.${{ github.run_number }} — Contrôle Écran Pro MAX & Interface Épurée"
           body: |
-            ### AdminHub v68.0 (`v68.0.${{ github.run_number }}`)
+            ### AdminHub v69.0 (`v69.0.${{ github.run_number }}`)
 
             Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, universel `arm64-v8a` + `armeabi-v7a`).
 
-            - **Zéro erreur `Importing a module script failed` (Bundle Atomique)** : suppression intégrale des 17 imports dynamiques `React.lazy()` et assemblage en un bundle JS/CSS unique sans attribut `crossorigin` conflictuel sous Safari/WebKit, plus Service Worker Network-First (`v68.0.0`) et auto-récupération de cache. Tous les onglets (`Règles`, `Comms`, `Médias`, `Direct/Télécommande`, `Appareil`) s’ouvrent en `0 ms` sans aucune requête de script supplémentaire.
-            - **Synchronisation immédiate de tous les onglets** : rafraîchissement automatique de l’onglet actif dès `HELLO_ACK`, permissions GPS/Galerie fluides dès l’aperçu instantané, et connexion MQTT `timerVariant: 'native'` (`versionCode 75`).
+            - **Contrôle Écran à Distance Pro MAX** : cockpit plein écran interactif, flux push natif sans polling (texte bilinéaire ultra-net jusqu’en `1080p`), flux WebRTC HD auto-rotatif Portrait/Paysage + mode `Texte Net`, gestes multi-points (`double_tap`, `hold_drag`, tracé libre, pincement zoom ciblé Ctrl+Molette / 2 doigts), déverrouillage assisté **Code PIN & Schéma 3×3**, mode **Trackpad précision**, **Pointeur Laser**, **Cibles UI Accessibilité** (fonctionne même sur écrans `FLAG_SECURE`), lanceur d’applis à distance, luminosité & rotation live, maintien éveillé et presse-papiers bidirectionnel.
+            - **Confidentialité renforcée** : retrait complet de l’accès au Répertoire Contacts et à la Galerie Photos de l’interface parent et appareil (`versionCode 76`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

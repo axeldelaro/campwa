@@ -36,6 +36,13 @@ object ReadOnlyScreenOverlay {
     private var pillTv: TextView? = null
     private var pillAttached: Boolean = false
 
+    private var pointerView: View? = null
+    private var pointerWm: WindowManager? = null
+    private var pointerAttached: Boolean = false
+    private val hidePointerRunnable = Runnable {
+        hidePointerInternal()
+    }
+
     private var activeUntilMs: Long = 0L
 
     @Volatile
@@ -192,14 +199,14 @@ object ReadOnlyScreenOverlay {
                     activePassthroughCount = (activePassthroughCount - 1).coerceAtLeast(0)
                     if (activePassthroughCount == 0) {
                         mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-                        mainHandler.postDelayed(restoreTouchShieldRunnable, 60L)
+                        mainHandler.postDelayed(restoreTouchShieldRunnable, 50L)
                     }
                 }
             }
 
             mainHandler.postDelayed({
                 dispatch(onDone)
-            }, 40L)
+            }, 32L)
         }
     }
 
@@ -404,5 +411,96 @@ object ReadOnlyScreenOverlay {
             ""
         }
         tv.text = "Écran verrouillé par l’administrateur$suffix"
+    }
+
+    /**
+     * Non-touchable glowing remote laser pointer ring for live co-assistance pointing
+     * (never intercepts touch, auto-hides after 950 ms).
+     */
+    fun showRemoteLaserPointer(context: Context, normX: Float, normY: Float) {
+        mainHandler.post {
+            hidePointerInternal()
+            val a11yCtx = SentinelAccessibilityService.getServiceContext()
+            val a11yWm = SentinelAccessibilityService.getOverlayWindowManager()
+            val useA11y = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 && a11yCtx != null && a11yWm != null
+            val appCtx = context.applicationContext
+            if (!useA11y && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(appCtx)) {
+                return@post
+            }
+            val uiCtx = a11yCtx ?: appCtx
+            val wm = if (useA11y) a11yWm!! else appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val dm = uiCtx.resources.displayMetrics
+            val dp = dm.density
+            val screenW: Int
+            val screenH: Int
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val b = wm.maximumWindowMetrics.bounds
+                screenW = b.width().coerceAtLeast(360)
+                screenH = b.height().coerceAtLeast(640)
+            } else {
+                val realDm = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(realDm)
+                screenW = realDm.widthPixels.coerceAtLeast(360)
+                screenH = realDm.heightPixels.coerceAtLeast(640)
+            }
+
+            val sizePx = (44 * dp).toInt().coerceAtLeast(36)
+            val ring = View(uiCtx).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.argb(72, 56, 189, 248))
+                    setStroke((3.5f * dp).toInt().coerceAtLeast(3), Color.argb(245, 56, 189, 248))
+                }
+            }
+            val winType = when {
+                useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+            }
+            val lp = WindowManager.LayoutParams(
+                sizePx,
+                sizePx,
+                winType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = (normX.coerceIn(0.01f, 0.99f) * screenW - sizePx / 2f).toInt()
+                y = (normY.coerceIn(0.01f, 0.99f) * screenH - sizePx / 2f).toInt()
+            }
+            try {
+                wm.addView(ring, lp)
+                pointerView = ring
+                pointerWm = wm
+                pointerAttached = true
+                mainHandler.removeCallbacks(hidePointerRunnable)
+                mainHandler.postDelayed(hidePointerRunnable, 950L)
+            } catch (_: Throwable) {
+                pointerView = null
+                pointerWm = null
+                pointerAttached = false
+            }
+        }
+    }
+
+    private fun hidePointerInternal() {
+        mainHandler.removeCallbacks(hidePointerRunnable)
+        val v = pointerView
+        val wm = pointerWm
+        val wasAttached = pointerAttached
+        pointerView = null
+        pointerWm = null
+        pointerAttached = false
+        if (v != null && wm != null && wasAttached) {
+            try {
+                wm.removeViewImmediate(v)
+            } catch (_: Throwable) {
+                try { wm.removeView(v) } catch (_: Throwable) {}
+            }
+        }
     }
 }

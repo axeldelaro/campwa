@@ -6,14 +6,12 @@ import {
   BatteryCharging,
   Bell,
   BellRing,
-  BookUser,
   Camera,
   Clock,
   Disc,
   Globe,
   Hand,
   Home,
-  Image as ImageIcon,
   KeyRound,
   Layers,
   MapPin,
@@ -257,11 +255,14 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
             <button
               type="button"
               onClick={() => go({ tab: 'media', sub: 'live', innerSub: 'remote' })}
-              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-gray-700 transition hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-white/[0.04]"
+              className="flex w-full items-center justify-between rounded-xl bg-blue-50/80 px-2.5 py-2 font-semibold text-blue-700 transition hover:bg-blue-100 dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/20"
             >
               <span className="inline-flex items-center gap-2.5">
                 <Hand className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                <span>Télécommande Écran (Tactile coupé)</span>
+                <span>Télécommande Écran Pro</span>
+              </span>
+              <span className="rounded-md bg-blue-600 px-1.5 py-0.5 text-[9px] font-bold text-white sc-solid-white">
+                MAX
               </span>
             </button>
             <button
@@ -279,14 +280,6 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
             >
               <MapPin className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
               <span>Position GPS, Trajets & Zones</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => go({ tab: 'media', sub: 'photos' })}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-gray-700 transition hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-white/[0.04]"
-            >
-              <ImageIcon className="h-4 w-4 shrink-0 text-indigo-500" />
-              <span>Galerie Photos, Vidéos & Quarantaine</span>
             </button>
             <button
               type="button"
@@ -341,14 +334,6 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
             >
               <Phone className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <span>Journal & Filtrage d’appels</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => go({ tab: 'comms', sub: 'contacts' })}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-gray-700 transition hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-white/[0.04]"
-            >
-              <BookUser className="h-4 w-4 shrink-0 text-slate-500" />
-              <span>Répertoire Contacts</span>
             </button>
             <button
               type="button"

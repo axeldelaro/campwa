@@ -6,6 +6,7 @@ import {
   Check,
   CloudOff,
   Gift,
+  Hand,
   Image as ImageIcon,
   Lock,
   Power,
@@ -51,6 +52,7 @@ interface MobileHomeViewProps {
     clearMandatoryMessage?: boolean;
   }) => Promise<void>;
   onNavigateTab: (tab: 'time' | 'apps') => void;
+  onOpenRemoteScreen?: () => void;
 }
 
 function formatDuration(totalSec: number): string {
@@ -98,6 +100,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   onRespondUnpair,
   onUpdateAdvanced,
   onNavigateTab,
+  onOpenRemoteScreen,
 }) => {
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'freeze' | 'overlay'>('none');
   const [modeDurationMin, setModeDurationMin] = useState<number>(60);
@@ -454,9 +457,32 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
         </div>
       </div>
 
-      {/* ==================== CARD 3: 4 DIRECT ACTIONS ==================== */}
+      {/* ==================== CARD 3: DIRECT ACTIONS + REMOTE SCREEN ==================== */}
       <div className="sc-card space-y-3 p-4">
         <span className="sc-section-label">Actions directes</span>
+
+        {onOpenRemoteScreen && (
+          <button
+            type="button"
+            onClick={onOpenRemoteScreen}
+            className="flex w-full items-center justify-between gap-3 rounded-xl bg-blue-600 px-4 py-3 text-left text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-blue-700 active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15">
+                <Hand className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold">Contrôler l’écran à distance</div>
+                <div className="text-[11px] font-normal text-blue-100">
+                  Tactile direct, clavier, gestes, plein écran & Mode Rideau
+                </div>
+              </div>
+            </div>
+            <span className="shrink-0 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold">
+              Ouvrir →
+            </span>
+          </button>
+        )}
 
         <div className="grid grid-cols-2 gap-2.5">
           <button

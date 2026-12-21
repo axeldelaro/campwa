@@ -2,12 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BatteryCharging,
-  BookUser,
   Camera,
   CheckCircle2,
   Clock,
   Globe,
-  Image as ImageIcon,
   LayoutDashboard,
   Lock,
   MapPin,
@@ -479,22 +477,6 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
       action: () => runAction(() => SentinelNative.requestBackgroundLocationPermission()),
     });
   }
-  if (!p.gallery) {
-    missingOsSteps.push({
-      key: 'gallery',
-      label: 'Accès médias & photos',
-      icon: ImageIcon,
-      action: () => runAction(() => SentinelNative.requestGalleryPermission()),
-    });
-  }
-  if (!p.storageManage) {
-    missingOsSteps.push({
-      key: 'storage-manage',
-      label: 'Gestion des fichiers médias',
-      icon: Lock,
-      action: () => runAction(() => SentinelNative.requestStorageManagePermission()),
-    });
-  }
   if (!p.camera || !p.microphone) {
     missingOsSteps.push({
       key: 'cam',
@@ -505,14 +487,6 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           await SentinelNative.requestAllPermissions();
           return SentinelNative.completeOnboardingAndStart({ autoStartOnBoot: true });
         }),
-    });
-  }
-  if (!p.contacts) {
-    missingOsSteps.push({
-      key: 'contacts',
-      label: 'Répertoire Contacts',
-      icon: BookUser,
-      action: () => runAction(() => SentinelNative.requestContactsPermission()),
     });
   }
   if (!p.readSms) {

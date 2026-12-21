@@ -26,3 +26,26 @@ android/local.properties
 *.iml
 .DS_Store
 Thumbs.db
+.pytest_cache/
+
+# Local companion projects & binaries (never part of AdminHub parental control repo)
+*.zip
+*.ipa
+aigallery-android/
+argent-android/
+argent-github/
+blurshield-android/
+cartel-vcard-android/
+demonpet-android/
+epure-cleaner-android/
+facadevault-android/
+gazelock-android/
+Marvin/
+Sillon/
+sillon-android/
+sillon-github/
+sillon-ios/
+sillon-windows/
+transmute-converter-android/
+vif-capture-android/
+xmarks-android/

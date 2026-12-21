@@ -126,11 +126,26 @@ class CameraForegroundService : Service() {
     private var deviceScreenInteractive: Boolean = true
     private var screenStateReceiverRegistered: Boolean = false
 
+    private var remoteScreenPushJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var remoteScreenPushLeaseUntilMs: Long = 0L
+    @Volatile
+    private var remoteScreenPushChannelId: String = OWNER_CHANNEL_ID
+    @Volatile
+    private var remoteScreenPushMaxW: Int = 640
+    @Volatile
+    private var remoteScreenPushQuality: Int = 64
+    @Volatile
+    private var remoteScreenPushLastHash: Long = 0L
+    @Volatile
+    private var remoteScreenPushForceNext: Boolean = false
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     deviceScreenInteractive = false
+                    stopRemoteScreenPush()
                     val viewerActive = isStreaming || (System.currentTimeMillis() - lastViewerSeenMs) < 40_000L
                     signalingEngine?.setDeepIdleMode(!viewerActive)
                     if ((System.currentTimeMillis() - lastViewerSeenMs) < 90_000L) {
@@ -1474,37 +1489,18 @@ class CameraForegroundService : Service() {
 
                 "CMD_GET_CONTACTS" -> {
                     val reqId = msg.optString("requestId", "")
-                    val query = msg.optString("query", "")
-                    if (!grant.allowContacts) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_CONTACTS")
-                                put("requestId", reqId)
-                                put("contacts", org.json.JSONArray())
-                                put("totalCount", 0)
-                                put("error", "Le propriétaire n’a pas autorisé le partage de ses contacts.")
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val res = DeviceDataHelper.readContacts(applicationContext, query, 200)
-                            signalingEngine?.send(
-                                channelId = channelId,
-                                payload = JSONObject().apply {
-                                    put("type", "DATA_CONTACTS")
-                                    put("requestId", reqId)
-                                    put("contacts", res.contactsArray)
-                                    put("totalCount", res.totalMatched)
-                                    if (res.error != null) put("error", res.error)
-                                    put("ts", System.currentTimeMillis())
-                                },
-                                mode = "sess"
-                            )
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_CONTACTS")
+                            put("requestId", reqId)
+                            put("contacts", org.json.JSONArray())
+                            put("totalCount", 0)
+                            put("error", "Accès au répertoire Contacts retiré dans cette version.")
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_GET_LOCATION" -> {
@@ -2292,109 +2288,39 @@ class CameraForegroundService : Service() {
 
                 "CMD_GET_GALLERY" -> {
                     val reqId = msg.optString("requestId", "")
-                    val page = msg.optInt("page", 0)
-                    val pageSize = msg.optInt("pageSize", 18)
-                    val album = msg.optString("album", "")
-                    if (!grant.allowDeviceControl || (!prefs.parentManaged && !prefs.globalAllowGallery)) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_GALLERY")
-                                put("requestId", reqId)
-                                put("error", "Accès Galerie désactivé.")
-                                put("items", org.json.JSONArray())
-                                put("albums", org.json.JSONArray())
-                                put("totalCount", 0)
-                                put("hasMore", false)
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = GalleryHelper.listGalleryPage(applicationContext, page, pageSize, album)
-                            resp.put("type", "DATA_GALLERY")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_GALLERY")
+                            put("requestId", reqId)
+                            put("error", "Accès Galerie retiré dans cette version.")
+                            put("items", org.json.JSONArray())
+                            put("albums", org.json.JSONArray())
+                            put("totalCount", 0)
+                            put("hasMore", false)
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_GET_GALLERY_PHOTO" -> {
                     val reqId = msg.optString("requestId", "")
                     val mediaId = msg.optString("mediaId", "")
-                    if (!grant.allowDeviceControl || (!prefs.parentManaged && !prefs.globalAllowGallery)) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_GALLERY_PHOTO")
-                                put("requestId", reqId)
-                                put("mediaId", mediaId)
-                                put("chunkIndex", 0)
-                                put("totalChunks", 1)
-                                put("data", "")
-                                put("error", "Accès Galerie désactivé.")
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val (rawBytes, mime, err) = GalleryHelper.loadHighResMediaBytes(applicationContext, mediaId)
-                            if (rawBytes == null) {
-                                sendSessionPayload(
-                                    channelId = channelId,
-                                    payload = JSONObject().apply {
-                                        put("type", "DATA_GALLERY_PHOTO")
-                                        put("requestId", reqId)
-                                        put("mediaId", mediaId)
-                                        put("mimeType", mime)
-                                        put("chunkIndex", 0)
-                                        put("totalChunks", 1)
-                                        put("data", "")
-                                        put("error", err ?: "Média indisponible.")
-                                        put("ts", System.currentTimeMillis())
-                                    }
-                                )
-                            } else {
-                                val sentBinary = if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
-                                    webRtcEngine?.sendDataChannelBinary(
-                                        kind = "gallery_media",
-                                        requestId = reqId,
-                                        itemId = mediaId,
-                                        mimeType = mime,
-                                        rawBytes = rawBytes
-                                    ) == true
-                                } else {
-                                    false
-                                }
-                                if (!sentBinary) {
-                                    val b64 = android.util.Base64.encodeToString(rawBytes, android.util.Base64.NO_WRAP)
-                                    val chunkSize = 48_000
-                                    val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
-                                    for (i in 0 until totalChunks) {
-                                        val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
-                                        signalingEngine?.send(
-                                            channelId = channelId,
-                                            payload = JSONObject().apply {
-                                                put("type", "DATA_GALLERY_PHOTO")
-                                                put("requestId", reqId)
-                                                put("mediaId", mediaId)
-                                                put("mimeType", mime)
-                                                put("chunkIndex", i)
-                                                put("totalChunks", totalChunks)
-                                                put("data", slice)
-                                                put("ts", System.currentTimeMillis())
-                                            },
-                                            mode = "sess"
-                                        )
-                                        if (totalChunks > 1) delay(35L)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_GALLERY_PHOTO")
+                            put("requestId", reqId)
+                            put("mediaId", mediaId)
+                            put("chunkIndex", 0)
+                            put("totalChunks", 1)
+                            put("data", "")
+                            put("error", "Accès Galerie retiré dans cette version.")
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_SET_AI_SHIELD" -> {
@@ -2549,97 +2475,7 @@ class CameraForegroundService : Service() {
                 "CMD_GALLERY_ACTION" -> {
                     val reqId = msg.optString("requestId", "")
                     val action = msg.optString("action", "")
-                    val mediaId = msg.optString("mediaId", "")
-                    if (!grant.allowDeviceControl || (!prefs.parentManaged && !prefs.globalAllowGallery)) {
-                        sendControlResult(channelId, reqId, "gallery_$action", false, "Accès Galerie désactivé.")
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            when (action) {
-                                "delete" -> {
-                                    val (ok, err) = GalleryHelper.deletePublicPhoto(applicationContext, mediaId)
-                                    sendControlResult(channelId, reqId, "gallery_delete", ok, err ?: "Photo supprimée.")
-                                }
-
-                                "quarantine" -> {
-                                    val (ok, err) = GalleryHelper.quarantinePhoto(applicationContext, mediaId)
-                                    sendControlResult(channelId, reqId, "gallery_quarantine", ok, err ?: "Photo placée en quarantaine verrouillée.")
-                                }
-
-                                "list_quarantine" -> {
-                                    val resp = GalleryHelper.listQuarantineItems(applicationContext)
-                                    resp.put("type", "DATA_QUARANTINE_LIST")
-                                    resp.put("requestId", reqId)
-                                    resp.put("ts", System.currentTimeMillis())
-                                    signalingEngine?.send(channelId, resp, mode = "sess")
-                                }
-
-                                "get_quarantine_photo" -> {
-                                    val (rawBytes, mime, err) = GalleryHelper.loadQuarantineMediaBytes(applicationContext, mediaId)
-                                    if (rawBytes == null) {
-                                        sendSessionPayload(
-                                            channelId = channelId,
-                                            payload = JSONObject().apply {
-                                                put("type", "DATA_GALLERY_PHOTO")
-                                                put("requestId", reqId)
-                                                put("mediaId", mediaId)
-                                                put("mimeType", mime)
-                                                put("chunkIndex", 0)
-                                                put("totalChunks", 1)
-                                                put("data", "")
-                                                put("error", err ?: "Média introuvable.")
-                                                put("ts", System.currentTimeMillis())
-                                            }
-                                        )
-                                    } else {
-                                        val sentBinary = if (webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId) {
-                                            webRtcEngine?.sendDataChannelBinary(
-                                                kind = "gallery_media",
-                                                requestId = reqId,
-                                                itemId = mediaId,
-                                                mimeType = mime,
-                                                rawBytes = rawBytes
-                                            ) == true
-                                        } else {
-                                            false
-                                        }
-                                        if (!sentBinary) {
-                                            val b64 = android.util.Base64.encodeToString(rawBytes, android.util.Base64.NO_WRAP)
-                                            val chunkSize = 48_000
-                                            val totalChunks = ((b64.length + chunkSize - 1) / chunkSize).coerceAtLeast(1)
-                                            for (i in 0 until totalChunks) {
-                                                val slice = b64.substring(i * chunkSize, minOf(b64.length, (i + 1) * chunkSize))
-                                                signalingEngine?.send(
-                                                    channelId = channelId,
-                                                    payload = JSONObject().apply {
-                                                        put("type", "DATA_GALLERY_PHOTO")
-                                                        put("requestId", reqId)
-                                                        put("mediaId", mediaId)
-                                                        put("mimeType", mime)
-                                                        put("chunkIndex", i)
-                                                        put("totalChunks", totalChunks)
-                                                        put("data", slice)
-                                                        put("ts", System.currentTimeMillis())
-                                                    },
-                                                    mode = "sess"
-                                                )
-                                                if (totalChunks > 1) delay(35L)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                "restore_quarantine" -> {
-                                    val (ok, err) = GalleryHelper.restoreQuarantinedPhoto(applicationContext, mediaId)
-                                    sendControlResult(channelId, reqId, "gallery_restore", ok, err ?: "Photo restaurée dans la galerie.")
-                                }
-
-                                "delete_quarantine" -> {
-                                    val (ok, err) = GalleryHelper.deleteQuarantinedPhoto(applicationContext, mediaId)
-                                    sendControlResult(channelId, reqId, "gallery_delete_quarantine", ok, err ?: "Photo supprimée définitivement.")
-                                }
-                            }
-                        }
-                    }
+                    sendControlResult(channelId, reqId, "gallery_$action", false, "Accès Galerie retiré dans cette version.")
                 }
 
                 "CMD_FLASH_SCREEN" -> {
@@ -2945,63 +2781,96 @@ class CameraForegroundService : Service() {
                                 broadcastPresenceNow(channelId)
                                 sendControlResult(channelId, reqId, "remote_control", ok, infoMsg)
                             }
-                            "get_frame" -> {
-                                val maxW = msg.optInt("maxWidth", 640).coerceIn(320, 960)
+                            "set_stream_push" -> {
+                                val enabled = msg.optBoolean("enabled", false)
+                                val maxW = msg.optInt("maxWidth", 640).coerceIn(320, 1080)
                                 val qual = msg.optInt("quality", 66).coerceIn(42, 88)
-                                val lastHash = msg.optString("lastFrameHash", "0").toLongOrNull() ?: 0L
                                 val forceFresh = msg.optBoolean("forceFresh", false)
-                                val useP2pBin = webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId
-                                SentinelAccessibilityService.captureRemotePreviewJpeg(
-                                    maxWidth = maxW,
-                                    quality = qual,
-                                    clientLastHash = lastHash,
-                                    forceFresh = forceFresh,
-                                    needBase64 = !useP2pBin
-                                ) { frameRes ->
-                                    val keyguard = SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext)
-                                    val rawBytes = frameRes.rawBytes
-                                    if (useP2pBin && rawBytes != null && !frameRes.unchanged && frameRes.error == null) {
-                                        val sentBin = webRtcEngine?.sendDataChannelBinary(
-                                            kind = "remote_frame",
-                                            requestId = reqId,
-                                            itemId = frameRes.frameHash.toString(),
-                                            mimeType = frameRes.mimeType,
-                                            rawBytes = rawBytes,
-                                            extraMeta = JSONObject().apply {
-                                                put("w", frameRes.width)
-                                                put("h", frameRes.height)
-                                                put("tm", ReadOnlyScreenOverlay.remoteControlTouchMuted)
-                                                put("cd", ReadOnlyScreenOverlay.remoteCurtainDimmed)
-                                                put("si", deviceScreenInteractive)
-                                                put("kl", keyguard)
-                                            }
-                                        ) == true
-                                        if (sentBin) return@captureRemotePreviewJpeg
-                                    }
-                                    val fallbackB64 = frameRes.base64
-                                        ?: rawBytes?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
+                                if (enabled) {
+                                    startOrRefreshRemoteScreenPush(
+                                        channelId = channelId,
+                                        maxWidth = maxW,
+                                        quality = qual,
+                                        forceFresh = forceFresh
+                                    )
+                                } else {
+                                    stopRemoteScreenPush()
+                                }
+                            }
+                            "set_hd_quality" -> {
+                                val mode = msg.optString("mode", "hd")
+                                val sharpText = msg.optBoolean("sharpText", false)
+                                webRtcEngine?.updateScreenCaptureConfig(mode, sharpText)
+                                sendControlResult(
+                                    channelId,
+                                    reqId,
+                                    "remote_control",
+                                    true,
+                                    "Flux HD ajusté (${mode.uppercase()}${if (sharpText) " · Texte Net" else ""})."
+                                )
+                            }
+                            "inspect_ui_tree" -> {
+                                serviceScope.launch(Dispatchers.IO) {
+                                    val (appName, appPkg, nodes) = SentinelAccessibilityService.inspectVisibleUiTree()
                                     sendSessionPayload(
                                         channelId,
                                         JSONObject().apply {
-                                            put("type", "DATA_REMOTE_SCREEN_FRAME")
+                                            put("type", "DATA_REMOTE_UI_TREE")
                                             put("requestId", reqId)
-                                            if (fallbackB64 != null) put("base64", fallbackB64)
-                                            put("mimeType", frameRes.mimeType)
-                                            put("width", frameRes.width)
-                                            put("height", frameRes.height)
-                                            if (frameRes.frameHash != 0L) put("frameHash", frameRes.frameHash.toString())
-                                            if (frameRes.unchanged) put("unchanged", true)
-                                            if (frameRes.error != null) put("error", frameRes.error)
-                                            put("touchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
-                                            put("curtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
-                                            put("screenInteractive", deviceScreenInteractive)
-                                            put("keyguardLocked", keyguard)
+                                            put("activeAppName", appName)
+                                            put("activeAppPackage", appPkg)
+                                            put("nodes", nodes)
                                             put("ts", System.currentTimeMillis())
                                         }
                                     )
                                 }
                             }
+                            "get_clipboard" -> {
+                                val (clipText, err) = SentinelAccessibilityService.readClipboardDirect()
+                                sendSessionPayload(
+                                    channelId,
+                                    JSONObject().apply {
+                                        put("type", "DATA_REMOTE_CLIPBOARD")
+                                        put("requestId", reqId)
+                                        put("text", clipText)
+                                        if (err != null) put("error", err)
+                                        put("ts", System.currentTimeMillis())
+                                    }
+                                )
+                                sendControlResult(
+                                    channelId,
+                                    reqId,
+                                    "remote_control",
+                                    err == null,
+                                    err ?: "Presse-papiers lu (${clipText.length} car.)."
+                                )
+                            }
+                            "get_frame" -> {
+                                val maxW = msg.optInt("maxWidth", 640).coerceIn(320, 1080)
+                                val qual = msg.optInt("quality", 66).coerceIn(42, 88)
+                                val lastHash = msg.optString("lastFrameHash", "0").toLongOrNull() ?: 0L
+                                val forceFresh = msg.optBoolean("forceFresh", false)
+                                captureAndSendRemoteFrame(
+                                    channelId = channelId,
+                                    reqId = reqId,
+                                    maxWidth = maxW,
+                                    quality = qual,
+                                    lastHash = lastHash,
+                                    forceFresh = forceFresh
+                                )
+                            }
                             else -> {
+                                val ptsList = ArrayList<Pair<Float, Float>>()
+                                val ptsArr = msg.optJSONArray("points")
+                                if (ptsArr != null) {
+                                    val lim = ptsArr.length().coerceAtMost(32)
+                                    for (i in 0 until lim) {
+                                        val p = ptsArr.optJSONArray(i)
+                                        if (p != null && p.length() >= 2) {
+                                            ptsList.add(Pair(p.optDouble(0, 0.5).toFloat(), p.optDouble(1, 0.5).toFloat()))
+                                        }
+                                    }
+                                }
                                 val (ok, err) = SentinelAccessibilityService.performRemoteControlAction(
                                     action = action,
                                     normX = msg.optDouble("x", 0.5).toFloat(),
@@ -3009,11 +2878,21 @@ class CameraForegroundService : Service() {
                                     normX2 = msg.optDouble("x2", 0.5).toFloat(),
                                     normY2 = msg.optDouble("y2", 0.5).toFloat(),
                                     durationMs = msg.optLong("durationMs", 60L),
-                                    text = msg.optString("text", "")
+                                    text = msg.optString("text", ""),
+                                    points = ptsList,
+                                    scale = msg.optDouble("scale", 0.34).toFloat(),
+                                    enabled = msg.optBoolean("enabled", false),
+                                    value = msg.optInt("value", 50),
+                                    mode = msg.optString("mode", ""),
+                                    packageName = msg.optString("packageName", "")
                                 )
-                                if (action == "wake_screen" || action == "wake_and_curtain" || action == "lock" || action == "unlock_pin") {
+                                remoteScreenPushForceNext = true
+                                if (action == "lock") {
+                                    stopRemoteScreenPush()
+                                }
+                                if (action == "wake_screen" || action == "wake_and_curtain" || action == "lock" || action == "unlock_pin" || action == "unlock_pattern") {
                                     serviceScope.launch(Dispatchers.IO) {
-                                        delay(if (action == "unlock_pin") 1_800L else 550L)
+                                        delay(if (action == "unlock_pin" || action == "unlock_pattern") 1_800L else 550L)
                                         if (isRunning) broadcastPresenceNow(channelId)
                                     }
                                 }
@@ -4053,6 +3932,152 @@ class CameraForegroundService : Service() {
                 }
             }
         }
+    }
+
+    private fun captureAndSendRemoteFrame(
+        channelId: String,
+        reqId: String,
+        maxWidth: Int,
+        quality: Int,
+        lastHash: Long,
+        forceFresh: Boolean,
+        onComplete: ((Long) -> Unit)? = null
+    ) {
+        val useP2pBin = webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId
+        SentinelAccessibilityService.captureRemotePreviewJpeg(
+            maxWidth = maxWidth,
+            quality = quality,
+            clientLastHash = lastHash,
+            forceFresh = forceFresh,
+            needBase64 = !useP2pBin
+        ) { frameRes ->
+            val keyguard = SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext)
+            val activePkg = SentinelAccessibilityService.lastWindowPackage.orEmpty()
+            val activeApp = if (activePkg.isNotEmpty()) {
+                try { ScreenTimeHelper.resolveAppName(packageManager, activePkg) } catch (_: Throwable) { activePkg }
+            } else {
+                ""
+            }
+            val brPct = SentinelAccessibilityService.getCurrentBrightnessPct(applicationContext)
+            val rotMode = SentinelAccessibilityService.getCurrentRotationMode(applicationContext)
+            val keepAwake = SentinelAccessibilityService.remoteKeepAwakeEnabled
+            val rawBytes = frameRes.rawBytes
+            val nextHash = if (frameRes.frameHash != 0L) frameRes.frameHash else lastHash
+            if (useP2pBin && rawBytes != null && !frameRes.unchanged && frameRes.error == null) {
+                val sentBin = webRtcEngine?.sendDataChannelBinary(
+                    kind = "remote_frame",
+                    requestId = reqId,
+                    itemId = frameRes.frameHash.toString(),
+                    mimeType = frameRes.mimeType,
+                    rawBytes = rawBytes,
+                    extraMeta = JSONObject().apply {
+                        put("w", frameRes.width)
+                        put("h", frameRes.height)
+                        put("sz", rawBytes.size)
+                        put("tm", ReadOnlyScreenOverlay.remoteControlTouchMuted)
+                        put("cd", ReadOnlyScreenOverlay.remoteCurtainDimmed)
+                        put("si", deviceScreenInteractive)
+                        put("kl", keyguard)
+                        put("ka", keepAwake)
+                        put("br", brPct)
+                        put("rot", rotMode)
+                        if (activeApp.isNotEmpty()) put("app", activeApp)
+                        if (activePkg.isNotEmpty()) put("pkg", activePkg)
+                    }
+                ) == true
+                if (sentBin) {
+                    onComplete?.invoke(nextHash)
+                    return@captureRemotePreviewJpeg
+                }
+            }
+            val fallbackB64 = frameRes.base64
+                ?: rawBytes?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
+            sendSessionPayload(
+                channelId,
+                JSONObject().apply {
+                    put("type", "DATA_REMOTE_SCREEN_FRAME")
+                    put("requestId", reqId)
+                    if (fallbackB64 != null) put("base64", fallbackB64)
+                    put("mimeType", frameRes.mimeType)
+                    put("width", frameRes.width)
+                    put("height", frameRes.height)
+                    if (rawBytes != null) put("frameBytes", rawBytes.size)
+                    if (frameRes.frameHash != 0L) put("frameHash", frameRes.frameHash.toString())
+                    if (frameRes.unchanged) put("unchanged", true)
+                    if (frameRes.error != null) put("error", frameRes.error)
+                    put("touchMuted", ReadOnlyScreenOverlay.remoteControlTouchMuted)
+                    put("curtainDimmed", ReadOnlyScreenOverlay.remoteCurtainDimmed)
+                    put("screenInteractive", deviceScreenInteractive)
+                    put("keyguardLocked", keyguard)
+                    put("keepAwake", keepAwake)
+                    put("brightnessPct", brPct)
+                    put("rotationMode", rotMode)
+                    if (activeApp.isNotEmpty()) put("activeAppName", activeApp)
+                    if (activePkg.isNotEmpty()) put("activeAppPackage", activePkg)
+                    put("ts", System.currentTimeMillis())
+                }
+            )
+            onComplete?.invoke(nextHash)
+        }
+    }
+
+    private fun startOrRefreshRemoteScreenPush(
+        channelId: String,
+        maxWidth: Int,
+        quality: Int,
+        forceFresh: Boolean
+    ) {
+        val prevW = remoteScreenPushMaxW
+        val prevQ = remoteScreenPushQuality
+        remoteScreenPushChannelId = channelId
+        remoteScreenPushMaxW = maxWidth
+        remoteScreenPushQuality = quality
+        remoteScreenPushLeaseUntilMs = System.currentTimeMillis() + 8_000L
+        if (forceFresh || prevW != maxWidth || prevQ != quality) {
+            remoteScreenPushLastHash = 0L
+            remoteScreenPushForceNext = true
+        }
+        if (remoteScreenPushJob?.isActive == true) return
+        remoteScreenPushJob = serviceScope.launch(Dispatchers.IO) {
+            while (isRunning && System.currentTimeMillis() < remoteScreenPushLeaseUntilMs) {
+                if (isStreaming && currentMediaMode == "screen") {
+                    delay(400L)
+                    continue
+                }
+                if (!deviceScreenInteractive) {
+                    delay(700L)
+                    continue
+                }
+                val force = remoteScreenPushForceNext
+                remoteScreenPushForceNext = false
+                val doneSignal = kotlinx.coroutines.CompletableDeferred<Long>()
+                captureAndSendRemoteFrame(
+                    channelId = remoteScreenPushChannelId,
+                    reqId = "push_${System.currentTimeMillis()}",
+                    maxWidth = remoteScreenPushMaxW,
+                    quality = remoteScreenPushQuality,
+                    lastHash = if (force) 0L else remoteScreenPushLastHash,
+                    forceFresh = force
+                ) { nextH ->
+                    doneSignal.complete(nextH)
+                }
+                val newHash = try {
+                    kotlinx.coroutines.withTimeoutOrNull(2_500L) { doneSignal.await() }
+                } catch (_: Throwable) {
+                    null
+                }
+                if (newHash != null && newHash != 0L) {
+                    remoteScreenPushLastHash = newHash
+                }
+                delay(1_015L)
+            }
+        }
+    }
+
+    private fun stopRemoteScreenPush() {
+        remoteScreenPushLeaseUntilMs = 0L
+        remoteScreenPushJob?.cancel()
+        remoteScreenPushJob = null
     }
 
     private fun readBatteryInfo(): Pair<Int, Boolean> {

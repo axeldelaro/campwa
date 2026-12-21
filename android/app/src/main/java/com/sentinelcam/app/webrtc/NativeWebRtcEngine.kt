@@ -114,12 +114,16 @@ class NativeWebRtcEngine(
     }
 
     private var frameWatchdogTask: ScheduledFuture<*>? = null
+    private var screenOrientationTask: ScheduledFuture<*>? = null
     private var iceDisconnectedGraceTask: ScheduledFuture<*>? = null
     @Volatile
     private var lastCameraFrameMs: Long = 0L
     @Volatile
     private var cameraSelfHealing: Boolean = false
     private var lastQualityPreset: String = "hd"
+    private var lastScreenSharpText: Boolean = false
+    private var lastScreenCapW: Int = 0
+    private var lastScreenCapH: Int = 0
 
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
@@ -479,6 +483,46 @@ class NativeWebRtcEngine(
         launchSession(sessionId, capturer, lastCamWidth, lastCamHeight, lastCamFps, enableAudio, allowIntercom)
     }
 
+    private fun computeScreenCaptureDims(quality: String): Pair<Int, Int> {
+        var rawW = appContext.resources.displayMetrics.widthPixels
+        var rawH = appContext.resources.displayMetrics.heightPixels
+        try {
+            val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val b = wm.maximumWindowMetrics.bounds
+                rawW = b.width()
+                rawH = b.height()
+            } else {
+                val realDm = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(realDm)
+                rawW = realDm.widthPixels
+                rawH = realDm.heightPixels
+            }
+        } catch (_: Throwable) {
+        }
+        rawW = rawW.coerceAtLeast(360)
+        rawH = rawH.coerceAtLeast(360)
+        val isLandscape = rawW > rawH
+
+        // Hardware H.264/VP8 encoders on Samsung/Xiaomi/Pixel require 16-pixel aligned dimensions
+        val maxShortEdge = when (quality) {
+            "sd" -> 544
+            "uhd" -> 1080
+            else -> 720
+        }
+        val maxLongEdge = if (quality == "uhd") 2400 else 1600
+        val scale = if (isLandscape) {
+            (maxShortEdge.toFloat() / rawH.toFloat()).coerceAtMost(1.0f)
+        } else {
+            (maxShortEdge.toFloat() / rawW.toFloat()).coerceAtMost(1.0f)
+        }
+
+        val alignedW = (((rawW * scale).toInt() / 16) * 16).coerceIn(320, if (isLandscape) maxLongEdge else maxShortEdge)
+        val alignedH = (((rawH * scale).toInt() / 16) * 16).coerceIn(320, if (isLandscape) maxShortEdge else maxLongEdge)
+        return Pair(alignedW, alignedH)
+    }
+
     private fun startScreenStreamOnWorker(
         sessionId: String,
         projectionIntent: Intent,
@@ -488,21 +532,10 @@ class NativeWebRtcEngine(
     ) {
         stopStreamOnWorker()
 
-        val metrics = appContext.resources.displayMetrics
-        val rawW = metrics.widthPixels.coerceAtLeast(360)
-        val rawH = metrics.heightPixels.coerceAtLeast(640)
-        val isLandscape = rawW > rawH
-
-        // Hardware H.264/VP8 encoders on Samsung/Xiaomi/Pixel require 16-pixel aligned dimensions
-        val maxShortEdge = if (quality == "sd") 544 else 720
-        val scale = if (isLandscape) {
-            (maxShortEdge.toFloat() / rawH.toFloat()).coerceAtMost(1.0f)
-        } else {
-            (maxShortEdge.toFloat() / rawW.toFloat()).coerceAtMost(1.0f)
-        }
-
-        val alignedW = (((rawW * scale).toInt() / 16) * 16).coerceIn(320, 1280)
-        val alignedH = (((rawH * scale).toInt() / 16) * 16).coerceIn(320, 1600)
+        lastQualityPreset = quality
+        val (alignedW, alignedH) = computeScreenCaptureDims(quality)
+        lastScreenCapW = alignedW
+        lastScreenCapH = alignedH
 
         val screenCapturer = ScreenCapturerAndroid(
             projectionIntent,
@@ -520,6 +553,71 @@ class NativeWebRtcEngine(
 
         currentMediaMode = "screen"
         launchSession(sessionId, screenCapturer, alignedW, alignedH, 30, enableAudio, allowIntercom)
+    }
+
+    /**
+     * Dynamically upgrades/adjusts live WebRTC screen capture resolution, bitrate and degradation mode
+     * (e.g. 720p Fluid <-> 1080p Ultra-Net Text) without interrupting the active session!
+     */
+    fun updateScreenCaptureConfig(quality: String, sharpText: Boolean = false) {
+        rtcExecutor.execute {
+            if (!isStreamingActive || currentMediaMode != "screen") return@execute
+            lastQualityPreset = quality
+            lastScreenSharpText = sharpText
+            try {
+                val (newW, newH) = computeScreenCaptureDims(quality)
+                if (newW != lastScreenCapW || newH != lastScreenCapH) {
+                    videoCapturer?.changeCaptureFormat(newW, newH, if (sharpText) 24 else 30)
+                    lastScreenCapW = newW
+                    lastScreenCapH = newH
+                }
+            } catch (_: Throwable) {
+            }
+            applyScreenEncoderParams()
+        }
+    }
+
+    private fun applyScreenEncoderParams() {
+        val pc = peerConnection ?: return
+        try {
+            val sender = pc.senders.firstOrNull { it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND } ?: return
+            val params = sender.parameters
+            params.degradationPreference = if (lastScreenSharpText) {
+                RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            } else {
+                RtpParameters.DegradationPreference.BALANCED
+            }
+            val bitrateBps = when {
+                lastQualityPreset == "uhd" -> 4_500_000
+                lastQualityPreset == "sd" -> 1_200_000
+                else -> 2_800_000
+            }
+            val maxFps = if (lastScreenSharpText) 24 else 30
+            for (enc in params.encodings) {
+                enc.maxBitrateBps = bitrateBps
+                enc.maxFramerate = maxFps
+            }
+            sender.parameters = params
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun startScreenOrientationWatcher(sessionId: String) {
+        screenOrientationTask?.cancel(false)
+        screenOrientationTask = rtcExecutor.scheduleWithFixedDelay({
+            if (shuttingDown || !isStreamingActive || currentSessionId != sessionId || currentMediaMode != "screen") {
+                return@scheduleWithFixedDelay
+            }
+            try {
+                val (newW, newH) = computeScreenCaptureDims(lastQualityPreset)
+                if (newW != lastScreenCapW || newH != lastScreenCapH) {
+                    videoCapturer?.changeCaptureFormat(newW, newH, if (lastScreenSharpText) 24 else 30)
+                    lastScreenCapW = newW
+                    lastScreenCapH = newH
+                }
+            } catch (_: Throwable) {
+            }
+        }, 900L, 900L, TimeUnit.MILLISECONDS)
     }
 
     private fun startIntercomOnlyOnWorker(sessionId: String) {
@@ -700,11 +798,19 @@ class NativeWebRtcEngine(
                     try {
                         val params = sender.parameters
                         if (currentMediaMode == "screen") {
-                            params.degradationPreference =
+                            params.degradationPreference = if (lastScreenSharpText) {
+                                RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                            } else {
                                 RtpParameters.DegradationPreference.BALANCED
+                            }
+                            val bitrateBps = when (lastQualityPreset) {
+                                "uhd" -> 4_500_000
+                                "sd" -> 1_200_000
+                                else -> 2_800_000
+                            }
                             for (enc in params.encodings) {
-                                enc.maxBitrateBps = 2_800_000
-                                enc.maxFramerate = 30
+                                enc.maxBitrateBps = bitrateBps
+                                enc.maxFramerate = if (lastScreenSharpText) 24 else 30
                             }
                         } else {
                             // Smooth adaptive bitrate cap prevents weak 4G/5G uplinks from choking ICE!
@@ -748,6 +854,8 @@ class NativeWebRtcEngine(
 
             if (currentMediaMode == "camera") {
                 startCameraFrameWatchdog(sessionId)
+            } else if (currentMediaMode == "screen") {
+                startScreenOrientationWatcher(sessionId)
             }
 
             val offerConstraints = MediaConstraints().apply {
@@ -902,6 +1010,8 @@ class NativeWebRtcEngine(
 
         frameWatchdogTask?.cancel(false)
         frameWatchdogTask = null
+        screenOrientationTask?.cancel(false)
+        screenOrientationTask = null
         iceDisconnectedGraceTask?.cancel(false)
         iceDisconnectedGraceTask = null
 

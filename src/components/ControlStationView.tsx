@@ -6,7 +6,6 @@ import {
   Battery,
   BatteryCharging,
   Bell,
-  BookUser,
   Camera,
   CheckCircle2,
   Clock,
@@ -14,8 +13,8 @@ import {
   Disc,
   EyeOff,
   Globe,
+  Hand,
   Home,
-  Image as ImageIcon,
   KeyRound,
   MapPin,
   Menu,
@@ -30,7 +29,6 @@ import {
   Smartphone,
   Sun,
   Trash2,
-  Video,
   X,
   Zap,
 } from 'lucide-react';
@@ -71,20 +69,19 @@ import type {
   CameraFacingMode,
   DataCallLogMsg,
   DataRecordingsMsg,
+  DataRemoteClipboardMsg,
   DataRemoteScreenFrameMsg,
+  DataRemoteUiTreeMsg,
   DataScreenTimeMsg,
   DataSocialMessagesMsg,
   DataSocialThreadsMsg,
   DataSystemStatusMsg,
   DeviceTelemetry,
   FamilyChatMessageItem,
-  GalleryAlbumItem,
-  GalleryPhotoItem,
   LocationHistoryBundle,
   MediaSourceMode,
   OfflineRecordingItem,
   PortalOperationalState,
-  SharedContactItem,
   SharedLocationData,
   SmsMessageItem,
   SmsThreadItem,
@@ -93,10 +90,8 @@ import type {
 } from '../types/sentinel';
 import { BlackboxRecorderTab } from './BlackboxRecorderTab';
 import { CallsTab } from './CallsTab';
-import { ContactsTab } from './ContactsTab';
 import { DnsFirewallCard } from './DnsFirewallCard';
 import { FamilyChatTab } from './FamilyChatTab';
-import { GalleryTab } from './GalleryTab';
 import { KidsloxAppsTab, type AppsInnerSection } from './KidsloxAppsTab';
 import { KidsloxTimeTab, type TimeInnerSection } from './KidsloxTimeTab';
 import { LiveMediaTab, type LiveInnerView } from './LiveMediaTab';
@@ -118,8 +113,8 @@ interface ControlStationViewProps {
 
 type ViewerTab = 'home' | 'rules' | 'comms' | 'media' | 'device';
 type RulesSubTab = 'time' | 'apps' | 'web';
-type CommsSubTab = 'chat' | 'sms' | 'calls' | 'contacts' | 'social';
-type MediaSubTab = 'location' | 'photos' | 'live' | 'blackbox' | 'wallpaper';
+type CommsSubTab = 'chat' | 'sms' | 'calls' | 'social';
+type MediaSubTab = 'live' | 'location' | 'blackbox' | 'wallpaper';
 type DeviceSubTab = 'controls' | 'security' | 'emergency' | 'logs';
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
@@ -155,8 +150,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [timeInnerSub, setTimeInnerSub] = useState<TimeInnerSection>('limit');
   const [appsInnerSub, setAppsInnerSub] = useState<AppsInnerSection>('list');
   const [commsSubTab, setCommsSubTab] = useState<CommsSubTab>('chat');
-  const [mediaSubTab, setMediaSubTab] = useState<MediaSubTab>('location');
-  const [liveInnerView, setLiveInnerView] = useState<LiveInnerView>('camera');
+  const [mediaSubTab, setMediaSubTab] = useState<MediaSubTab>('live');
+  const [liveInnerView, setLiveInnerView] = useState<LiveInnerView>('remote');
   const [deviceSubTab, setDeviceSubTab] = useState<DeviceSubTab>('controls');
   const [newPinInput, setNewPinInput] = useState('');
 
@@ -168,8 +163,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     loadPwaNotificationsEnabled()
   );
 
-  // Remote Interactive Screen Control (#1)
+  // Remote Interactive Screen Control Pro MAX
   const [remoteScreenFrame, setRemoteScreenFrame] = useState<DataRemoteScreenFrameMsg | null>(null);
+  const [remoteUiTree, setRemoteUiTree] = useState<DataRemoteUiTreeMsg | null>(null);
+  const [remoteClipboard, setRemoteClipboard] = useState<DataRemoteClipboardMsg | null>(null);
 
   // Encrypted Family Chat & SOS (#28)
   const [familyChatMessages, setFamilyChatMessages] = useState<FamilyChatMessageItem[]>([]);
@@ -194,7 +191,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   viewerTabRef.current = viewerTab;
   const commsSubTabRef = useRef<CommsSubTab>('chat');
   commsSubTabRef.current = commsSubTab;
-  const mediaSubTabRef = useRef<MediaSubTab>('location');
+  const mediaSubTabRef = useRef<MediaSubTab>('live');
   mediaSubTabRef.current = mediaSubTab;
   const lastRetainedPublishMsRef = useRef(0);
   const seenChatIdsRef = useRef<Set<string>>(new Set());
@@ -206,10 +203,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [systemStatus, setSystemStatus] = useState<DataSystemStatusMsg | null>(null);
   const [systemStatusLoading, setSystemStatusLoading] = useState(false);
 
-  // Contacts, SMS, Call Log & Social State
-  const [contacts, setContacts] = useState<SharedContactItem[]>([]);
-  const [contactsLoading, setContactsLoading] = useState(false);
-  const [contactsError, setContactsError] = useState<string | null>(null);
+  // SMS, Call Log & Social State
   const [smsThreads, setSmsThreads] = useState<SmsThreadItem[]>([]);
   const [smsThreadsLoading, setSmsThreadsLoading] = useState(false);
   const [smsThreadsError, setSmsThreadsError] = useState<string | null>(null);
@@ -242,33 +236,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [pairingActiveCode, setPairingActiveCode] = useState<string | null>(null);
   const [pairingStatus, setPairingStatus] = useState<string | null>(null);
   const pairingSessionRef = useRef<ParentPairingSession | null>(null);
-
-  // Photo Gallery + Quarantine Vault
-  const [galleryItems, setGalleryItems] = useState<GalleryPhotoItem[]>([]);
-  const [quarantineItems, setQuarantineItems] = useState<GalleryPhotoItem[]>([]);
-  const [galleryAlbums, setGalleryAlbums] = useState<GalleryAlbumItem[]>([]);
-  const [galleryAlbum, setGalleryAlbum] = useState('');
-  const [galleryPage, setGalleryPage] = useState(0);
-  const [galleryTotal, setGalleryTotal] = useState(0);
-  const [quarantineCount, setQuarantineCount] = useState(0);
-  const [galleryHasMore, setGalleryHasMore] = useState(false);
-  const [galleryLoading, setGalleryLoading] = useState(false);
-  const [quarantineLoading, setQuarantineLoading] = useState(false);
-  const [galleryError, setGalleryError] = useState<string | null>(null);
-  const [galleryCanManageFiles, setGalleryCanManageFiles] = useState(true);
-  const [galleryActionBusy, setGalleryActionBusy] = useState(false);
-  const [galleryActionFeedback, setGalleryActionFeedback] = useState<{
-    ok: boolean;
-    text: string;
-  } | null>(null);
-  const pendingGalleryTargetIdRef = useRef<string | null>(null);
-  const [lightboxPhoto, setLightboxPhoto] = useState<{
-    item: GalleryPhotoItem;
-    base64?: string;
-    mimeType?: string;
-    loading: boolean;
-    error?: string;
-  } | null>(null);
 
   // Location Ping, Offline Trails & Lost Mode Form State
   const [locationData, setLocationData] = useState<SharedLocationData | null>(null);
@@ -419,10 +386,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               setCallLogLoading(true);
               void ctrl.requestCallLog();
               window.setTimeout(() => setCallLogLoading(false), 9000);
-            } else if (curComms === 'contacts' && info.accessGrant.allowContacts) {
-              setContactsLoading(true);
-              void ctrl.requestContacts('');
-              window.setTimeout(() => setContactsLoading(false), 9000);
             } else if (curComms === 'social') {
               setSocialThreadsLoading(true);
               void ctrl.performSocialAction({ action: 'list_threads', appFilter: '' });
@@ -434,10 +397,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               setLocationLoading(true);
               void ctrl.requestLocation();
               window.setTimeout(() => setLocationLoading(false), 9000);
-            } else if (curMedia === 'photos') {
-              setGalleryLoading(true);
-              void ctrl.requestGallery(0, '', 18);
-              window.setTimeout(() => setGalleryLoading(false), 12000);
             } else if (curMedia === 'blackbox') {
               setRecordingsLoading(true);
               void ctrl.performRecordingAction({ action: 'list' });
@@ -470,15 +429,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         }
       },
       onStatsUpdate: () => {},
-      onContactsData: (data) => {
-        setContactsLoading(false);
-        if (data.error) {
-          setContactsError(data.error);
-        } else {
-          setContactsError(null);
-          setContacts(data.contacts || []);
-        }
-      },
       onLocationData: (data) => {
         setLocationLoading(false);
         if (data.error || !data.location) {
@@ -564,6 +514,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               curtainDimmed: frame.curtainDimmed ?? prev.curtainDimmed,
               screenInteractive: frame.screenInteractive ?? prev.screenInteractive,
               keyguardLocked: frame.keyguardLocked ?? prev.keyguardLocked,
+              keepAwake: frame.keepAwake ?? prev.keepAwake,
+              brightnessPct: frame.brightnessPct ?? prev.brightnessPct,
+              rotationMode: frame.rotationMode ?? prev.rotationMode,
+              activeAppName: frame.activeAppName ?? prev.activeAppName,
+              activeAppPackage: frame.activeAppPackage ?? prev.activeAppPackage,
               error: undefined,
             };
           }
@@ -575,11 +530,22 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
               keyguardLocked: frame.keyguardLocked ?? prev.keyguardLocked,
               touchMuted: frame.touchMuted ?? prev.touchMuted,
               curtainDimmed: frame.curtainDimmed ?? prev.curtainDimmed,
+              keepAwake: frame.keepAwake ?? prev.keepAwake,
+              brightnessPct: frame.brightnessPct ?? prev.brightnessPct,
+              rotationMode: frame.rotationMode ?? prev.rotationMode,
+              activeAppName: frame.activeAppName ?? prev.activeAppName,
+              activeAppPackage: frame.activeAppPackage ?? prev.activeAppPackage,
               error: frame.error,
             };
           }
           return frame;
         });
+      },
+      onRemoteUiTreeData: (tree) => {
+        setRemoteUiTree(tree);
+      },
+      onRemoteClipboardData: (clip) => {
+        setRemoteClipboard(clip);
       },
       onFamilyChatData: (messages) => {
         setFamilyChatLoading(false);
@@ -631,25 +597,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         });
       },
       onControlResult: (res) => {
-        if (res.action.startsWith('gallery_')) {
-          setGalleryActionBusy(false);
-          setGalleryActionFeedback({
-            ok: res.success,
-            text: res.error || (res.success ? 'Action appliquée.' : 'Action impossible.'),
-          });
-          if (res.success) {
-            const targetId = pendingGalleryTargetIdRef.current;
-            pendingGalleryTargetIdRef.current = null;
-            if (targetId) {
-              setGalleryItems((prev) => prev.filter((p) => p.id !== targetId));
-              setQuarantineItems((prev) => prev.filter((p) => p.id !== targetId));
-            }
-            setLightboxPhoto(null);
-            void ctrl.requestGallery(0, '', 18);
-            void ctrl.performGalleryAction('list_quarantine');
-          }
-          return;
-        }
         if (res.action === 'social_reply') {
           setSocialReplyFeedback({
             ok: res.success,
@@ -688,43 +635,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         } else {
           setControlFeedback({ ok: false, text: res.error || 'Action refusée.' });
         }
-      },
-      onGalleryData: (data) => {
-        setGalleryLoading(false);
-        if (data.error) {
-          setGalleryError(data.error);
-        } else {
-          setGalleryError(null);
-          setGalleryAlbums(data.albums || []);
-          setGalleryTotal(data.totalCount ?? 0);
-          if (data.quarantineCount !== undefined) setQuarantineCount(data.quarantineCount);
-          if (data.canManageFiles !== undefined)
-            setGalleryCanManageFiles(Boolean(data.canManageFiles));
-          setGalleryHasMore(Boolean(data.hasMore));
-          setGalleryPage(data.page ?? 0);
-          setGalleryItems((prev) =>
-            data.page > 0 ? [...prev, ...(data.items || [])] : data.items || []
-          );
-        }
-      },
-      onQuarantineListData: (data) => {
-        setQuarantineLoading(false);
-        if (!data.error) {
-          setQuarantineItems(data.items || []);
-          setQuarantineCount(data.totalCount ?? data.items?.length ?? 0);
-        }
-      },
-      onGalleryPhotoData: (info) => {
-        setLightboxPhoto((prev) => {
-          if (!prev || prev.item.id !== info.mediaId) return prev;
-          return {
-            ...prev,
-            loading: false,
-            base64: info.base64,
-            mimeType: info.mimeType,
-            error: info.error,
-          };
-        });
       },
       onStreamError: (msg) => setStreamNotice(msg),
       onTalkieStateChange: (active) => {
@@ -791,11 +701,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setTimeInnerSub('limit');
     setAppsInnerSub('list');
     setCommsSubTab('chat');
-    setMediaSubTab('location');
-    setLiveInnerView('camera');
+    setMediaSubTab('live');
+    setLiveInnerView('remote');
     setDeviceSubTab('controls');
-    setContacts([]);
-    setContactsError(null);
     setSmsThreads([]);
     setSmsThreadsError(null);
     setActiveSmsThread(null);
@@ -805,15 +713,12 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setSocialThreadsData(null);
     setSocialMessagesData(null);
     setSocialReplyFeedback(null);
-    setGalleryItems([]);
-    setQuarantineItems([]);
-    setGalleryCanManageFiles(true);
-    setGalleryActionBusy(false);
-    setGalleryActionFeedback(null);
     setLocationError(null);
     setLocationHistory(null);
     setLocationHistoryLoading(false);
     setRemoteScreenFrame(null);
+    setRemoteUiTree(null);
+    setRemoteClipboard(null);
     setRecordingsData(null);
     setActiveClipMedia(null);
     setSosUnreadCount(0);
@@ -895,6 +800,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setAccessGrant(null);
     setStreamNotice(null);
     setRemoteScreenFrame(null);
+    setRemoteUiTree(null);
+    setRemoteClipboard(null);
     setActiveCode('');
     if (prevCode && !accountRef.current) {
       removePairedDevice(prevCode);
@@ -1032,7 +939,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const canViewScreen = accessGrant
     ? accessGrant.allowScreenShare
     : Boolean(telemetry?.allowScreenShare);
-  const canViewContacts = accessGrant ? accessGrant.allowContacts : true;
   const canViewLocation = accessGrant
     ? accessGrant.allowLocation
     : (telemetry?.allowLocation ?? true);
@@ -1044,13 +950,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setControlFeedback(null);
     await controllerRef.current?.requestScreenTime();
     window.setTimeout(() => setScreenTimeLoading(false), 8000);
-  };
-
-  const handleFetchContacts = async (query = '') => {
-    setContactsLoading(true);
-    setContactsError(null);
-    await controllerRef.current?.requestContacts(query);
-    window.setTimeout(() => setContactsLoading(false), 9000);
   };
 
   const handleFetchSmsThreads = async () => {
@@ -1104,29 +1003,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     }
     await controllerRef.current?.requestLocation();
     window.setTimeout(() => setLocationLoading(false), 9000);
-  };
-
-  const handleFetchGallery = async (page = 0, album = galleryAlbum) => {
-    setGalleryAlbum(album);
-    setGalleryLoading(true);
-    setGalleryError(null);
-    await controllerRef.current?.requestGallery(page, album, 18);
-    window.setTimeout(() => setGalleryLoading(false), 12000);
-  };
-
-  const handleFetchQuarantine = async () => {
-    setQuarantineLoading(true);
-    await controllerRef.current?.performGalleryAction('list_quarantine');
-    window.setTimeout(() => setQuarantineLoading(false), 10000);
-  };
-
-  const handleSelectGalleryPhoto = async (item: GalleryPhotoItem) => {
-    setLightboxPhoto({ item, loading: true });
-    if (item.quarantined) {
-      await controllerRef.current?.performGalleryAction('get_quarantine_photo', item.id);
-    } else {
-      await controllerRef.current?.requestGalleryPhoto(item.id);
-    }
   };
 
   const handleWakeMedia = async (mode: MediaSourceMode) => {
@@ -1249,8 +1125,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       void handleFetchSmsThreads();
     } else if (sub === 'calls' && !callLogData && !callLogLoading) {
       void handleFetchCallLog();
-    } else if (sub === 'contacts' && contacts.length === 0 && canViewContacts && !contactsLoading) {
-      void handleFetchContacts();
     } else if (sub === 'social' && !socialThreadsData && !socialThreadsLoading) {
       void handleFetchSocialThreads();
     }
@@ -1260,8 +1134,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setMediaSubTab(sub);
     if (sub === 'location' && !locationData && canViewLocation && !locationLoading) {
       void handlePingLocation();
-    } else if (sub === 'photos' && galleryItems.length === 0 && !galleryLoading) {
-      void handleFetchGallery(0, '');
     } else if (sub === 'blackbox' && !recordingsData && !recordingsLoading) {
       void handleFetchRecordings();
     }
@@ -1314,7 +1186,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         target.sub === 'chat' ||
         target.sub === 'sms' ||
         target.sub === 'calls' ||
-        target.sub === 'contacts' ||
         target.sub === 'social'
           ? target.sub
           : 'chat';
@@ -1324,13 +1195,12 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         setLiveInnerView(target.innerSub);
       }
       const nextSub: MediaSubTab =
-        target.sub === 'location' ||
-        target.sub === 'photos' ||
         target.sub === 'live' ||
+        target.sub === 'location' ||
         target.sub === 'blackbox' ||
         target.sub === 'wallpaper'
           ? target.sub
-          : 'location';
+          : 'live';
       openMediaSubTab(nextSub);
     } else if (target.tab === 'device') {
       if (
@@ -1401,11 +1271,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       if (commsSubTab === 'chat') void handleFetchFamilyChat();
       else if (commsSubTab === 'sms') void handleFetchSmsThreads();
       else if (commsSubTab === 'calls') void handleFetchCallLog();
-      else if (commsSubTab === 'contacts') void handleFetchContacts();
       else void handleFetchSocialThreads();
     } else if (viewerTab === 'media') {
       if (mediaSubTab === 'location') void handlePingLocation();
-      else if (mediaSubTab === 'photos') void handleFetchGallery(0, galleryAlbum);
       else if (mediaSubTab === 'blackbox') void handleFetchRecordings();
       else void handleFetchScreenTime();
     } else {
@@ -1525,6 +1393,25 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {canUseDeviceControl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setViewerTab('media');
+                  setMediaSubTab('live');
+                  setLiveInnerView('remote');
+                }}
+                className={`inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold transition ${
+                  viewerTab === 'media' && mediaSubTab === 'live' && liveInnerView === 'remote'
+                    ? 'bg-blue-600 text-white sc-solid-white'
+                    : 'bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-500/15 dark:text-blue-300'
+                }`}
+                title="Prendre le contrôle de l’écran à distance"
+              >
+                <Hand className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Écran</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDisconnect}
@@ -1543,7 +1430,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                 className={`h-4 w-4 ${
                   screenTimeLoading ||
                   locationLoading ||
-                  galleryLoading ||
                   recordingsLoading ||
                   familyChatLoading
                     ? 'animate-spin'
@@ -1737,6 +1623,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   void handleFetchScreenTime();
                 }
               }}
+              onOpenRemoteScreen={() => {
+                setViewerTab('media');
+                setMediaSubTab('live');
+                setLiveInnerView('remote');
+              }}
             />
           )}
 
@@ -1920,10 +1811,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 3: COMMS (CHAT & SOS | SMS | APPELS | CONTACTS | RÉSEAUX) */}
+          {/* TAB 3: COMMS (CHAT & SOS | SMS | APPELS | RÉSEAUX) */}
           {viewerTab === 'comms' && (
             <div className="space-y-3.5">
-                  <div className="sc-segment grid-cols-5">
+                  <div className="sc-segment grid-cols-4">
                     {[
                       {
                         id: 'chat' as const,
@@ -1933,7 +1824,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       },
                       { id: 'sms' as const, label: 'SMS', Icon: MessageSquare, badge: 0 },
                       { id: 'calls' as const, label: 'Appels', Icon: Phone, badge: 0 },
-                      { id: 'contacts' as const, label: 'Contacts', Icon: BookUser, badge: 0 },
                       { id: 'social' as const, label: 'Réseaux', Icon: Bell, badge: 0 },
                     ].map(({ id, label, Icon, badge }) => (
                       <button
@@ -2030,15 +1920,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                     />
                   )}
 
-                  {commsSubTab === 'contacts' && (
-                    <ContactsTab
-                      contacts={contacts}
-                      loading={contactsLoading}
-                      error={contactsError}
-                      onRefresh={handleFetchContacts}
-                    />
-                  )}
-
                   {commsSubTab === 'social' && (
                     <SocialMessagesTab
                       threadsData={socialThreadsData}
@@ -2071,14 +1952,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 4: MÉDIAS (POSITION | GALERIE | DIRECT | BOÎTE NOIRE | FOND) */}
+          {/* TAB 4: MÉDIAS (DIRECT | POSITION | BOÎTE NOIRE | FOND) */}
           {viewerTab === 'media' && (
             <div className="space-y-3.5">
-              <div className="sc-segment grid-cols-5">
+              <div className="sc-segment grid-cols-4">
                 {[
+                  { id: 'live' as const, label: 'Écran & Direct', Icon: Hand },
                   { id: 'location' as const, label: 'Position', Icon: MapPin },
-                  { id: 'photos' as const, label: 'Galerie', Icon: ImageIcon },
-                  { id: 'live' as const, label: 'Direct', Icon: Video },
                   { id: 'blackbox' as const, label: 'Boîte noire', Icon: Disc },
                   { id: 'wallpaper' as const, label: 'Fond', Icon: Smartphone },
                 ].map(({ id, label, Icon }) => (
@@ -2133,71 +2013,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                         setControlFeedback(null);
                         await controllerRef.current?.setRemoteWallpaper(base64Jpeg, target);
                       }}
-                    />
-                  ) : mediaSubTab === 'photos' ? (
-                    <GalleryTab
-                      items={galleryItems}
-                      quarantineItems={quarantineItems}
-                      albums={galleryAlbums}
-                      activeAlbum={galleryAlbum}
-                      totalCount={galleryTotal}
-                      quarantineCount={quarantineCount}
-                      hasMore={galleryHasMore}
-                      loading={galleryLoading}
-                      quarantineLoading={quarantineLoading}
-                      error={galleryError}
-                      actionFeedback={galleryActionFeedback}
-                      actionBusy={galleryActionBusy}
-                      canViewGallery={telemetry ? Boolean(telemetry.allowGallery ?? true) : true}
-                      canManageFiles={galleryCanManageFiles}
-                      lightboxPhoto={lightboxPhoto}
-                      onRefresh={async (alb) => {
-                        await handleFetchGallery(0, alb !== undefined ? alb : galleryAlbum);
-                      }}
-                      onLoadMore={async () => {
-                        await handleFetchGallery(galleryPage + 1, galleryAlbum);
-                      }}
-                      onRefreshQuarantine={handleFetchQuarantine}
-                      onSelectPhoto={handleSelectGalleryPhoto}
-                      onQuarantinePhoto={async (item) => {
-                        setGalleryActionFeedback(null);
-                        setGalleryActionBusy(true);
-                        pendingGalleryTargetIdRef.current = item.id;
-                        await controllerRef.current?.performGalleryAction('quarantine', item.id);
-                        window.setTimeout(() => setGalleryActionBusy(false), 12000);
-                      }}
-                      onDeletePhoto={async (item) => {
-                        setGalleryActionFeedback(null);
-                        setGalleryActionBusy(true);
-                        pendingGalleryTargetIdRef.current = item.id;
-                        await controllerRef.current?.performGalleryAction('delete', item.id);
-                        window.setTimeout(() => setGalleryActionBusy(false), 12000);
-                      }}
-                      onRestoreQuarantine={async (item) => {
-                        setGalleryActionFeedback(null);
-                        setGalleryActionBusy(true);
-                        pendingGalleryTargetIdRef.current = item.id;
-                        await controllerRef.current?.performGalleryAction(
-                          'restore_quarantine',
-                          item.id
-                        );
-                        window.setTimeout(() => setGalleryActionBusy(false), 12000);
-                      }}
-                      onDeleteQuarantine={async (item) => {
-                        setGalleryActionFeedback(null);
-                        setGalleryActionBusy(true);
-                        pendingGalleryTargetIdRef.current = item.id;
-                        await controllerRef.current?.performGalleryAction(
-                          'delete_quarantine',
-                          item.id
-                        );
-                        window.setTimeout(() => setGalleryActionBusy(false), 12000);
-                      }}
-                      onCloseLightbox={() => {
-                        setLightboxPhoto(null);
-                        setGalleryActionBusy(false);
-                      }}
-                      onDismissFeedback={() => setGalleryActionFeedback(null)}
                     />
                   ) : mediaSubTab === 'blackbox' ? (
                     <BlackboxRecorderTab
@@ -2261,6 +2076,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       talkieLocked={talkieLocked}
                       telemetry={telemetry}
                       remoteFrame={remoteScreenFrame}
+                      remoteUiTree={remoteUiTree}
+                      remoteClipboard={remoteClipboard}
+                      installedApps={screenTime?.apps ?? []}
                       snapshots={snapshots}
                       onWakeMedia={handleWakeMedia}
                       onStopStream={async () => {

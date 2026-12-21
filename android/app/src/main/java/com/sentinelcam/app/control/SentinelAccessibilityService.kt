@@ -1189,8 +1189,11 @@ class SentinelAccessibilityService : AccessibilityService() {
         private var lastRemoteGestureAtMs: Long = 0L
         @Volatile
         private var pendingRemoteCaptureRunnable: Runnable? = null
+        @Volatile
+        var remoteKeepAwakeEnabled: Boolean = false
+            private set
 
-        private const val OS_MIN_SCREENSHOT_INTERVAL_MS = 1_035L
+        private const val OS_MIN_SCREENSHOT_INTERVAL_MS = 1_010L
 
         private val captureInFlight = AtomicBoolean(false)
         private val captureExecutor = Executors.newSingleThreadExecutor { r ->
@@ -1441,7 +1444,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                                         val ratio = maxWidth.toFloat() / w.toFloat()
                                         val tw = (w * ratio).toInt().coerceAtLeast(160)
                                         val th = (h * ratio).toInt().coerceAtLeast(240)
-                                        finalBmp = Bitmap.createScaledBitmap(softBmp, tw, th, false)
+                                        finalBmp = Bitmap.createScaledBitmap(softBmp, tw, th, true)
                                         softBmp.recycle()
                                         softBmp = null
                                     } else {
@@ -1507,7 +1510,7 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
         }
 
-        /** Fast 8x8 pixel-grid FNV-1a perceptual hash (~0.04 ms) to skip encoding unchanged frames. */
+        /** Fast 14x14 pixel-grid FNV-1a perceptual hash (~0.08 ms) catches tiny UI/typing/toggle changes while skipping truly static frames. */
         private fun computeFastFrameHash(bmp: Bitmap): Long {
             val w = bmp.width
             val h = bmp.height
@@ -1515,11 +1518,12 @@ class SentinelAccessibilityService : AccessibilityService() {
             var hash = -3750763034362895579L // FNV offset basis
             hash = (hash xor w.toLong()) * 1099511628211L
             hash = (hash xor h.toLong()) * 1099511628211L
-            val stepX = (w / 9).coerceAtLeast(1)
-            val stepY = (h / 9).coerceAtLeast(1)
-            for (gy in 1..8) {
+            val grid = 14
+            val stepX = (w / (grid + 1)).coerceAtLeast(1)
+            val stepY = (h / (grid + 1)).coerceAtLeast(1)
+            for (gy in 1..grid) {
                 val py = (gy * stepY).coerceAtMost(h - 1)
-                for (gx in 1..8) {
+                for (gx in 1..grid) {
                     val px = (gx * stepX).coerceAtMost(w - 1)
                     val argb = bmp.getPixel(px, py)
                     // Quantize 5-bit per channel so minor compression jitter doesn't break match
@@ -1742,6 +1746,7 @@ class SentinelAccessibilityService : AccessibilityService() {
         }
 
         fun releaseRemoteScreenWake() {
+            remoteKeepAwakeEnabled = false
             try {
                 val wl = remoteWakeLock
                 remoteWakeLock = null
@@ -1752,6 +1757,225 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
         }
 
+        fun getCurrentBrightnessPct(context: Context): Int {
+            return try {
+                val v = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                ((v.coerceIn(1, 255) * 100) / 255).coerceIn(1, 100)
+            } catch (_: Throwable) {
+                50
+            }
+        }
+
+        fun getCurrentRotationMode(context: Context): String {
+            return try {
+                val auto = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
+                if (auto == 1) {
+                    "auto"
+                } else {
+                    val rot = Settings.System.getInt(context.contentResolver, Settings.System.USER_ROTATION, 0)
+                    if (rot == 1 || rot == 3) "landscape" else "portrait"
+                }
+            } catch (_: Throwable) {
+                "auto"
+            }
+        }
+
+        fun readClipboardDirect(): Pair<String, String?> {
+            val svc = activeInstance ?: return Pair("", "Service d’accessibilité inactif.")
+            return try {
+                val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = cm?.primaryClip
+                val clipText = if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0)?.coerceToText(svc)?.toString()?.trim().orEmpty()
+                } else {
+                    ""
+                }
+                if (clipText.isEmpty()) {
+                    Pair("", "Presse-papiers vide ou protégé en arrière-plan par Android.")
+                } else {
+                    Pair(clipText.take(2_000), null)
+                }
+            } catch (t: Throwable) {
+                Pair("", "Lecture presse-papiers bloquée : ${t.message}")
+            }
+        }
+
+        /**
+         * Inspects visible interactive Accessibility nodes (clickable, editable, scrollable) with normalized [0..1]
+         * screen coordinates. Works EVEN on FLAG_SECURE windows (redacting all password fields for safety).
+         */
+        fun inspectVisibleUiTree(): Triple<String, String, org.json.JSONArray> {
+            val svc = activeInstance ?: return Triple("", "", org.json.JSONArray())
+            val (screenW, screenH) = readRealDisplaySize(svc)
+            val arr = org.json.JSONArray()
+            val seenBounds = HashSet<String>()
+            val pkg = lastWindowPackage.orEmpty()
+            val appName = if (pkg.isNotEmpty()) {
+                try { ScreenTimeHelper.resolveAppName(svc.packageManager, pkg) } catch (_: Throwable) { pkg }
+            } else {
+                ""
+            }
+            val roots = ArrayList<AccessibilityNodeInfo>()
+            try {
+                svc.windows?.forEach { w ->
+                    if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION ||
+                        w.type == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                        w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                    ) {
+                        w.root?.let { roots.add(it) }
+                    }
+                }
+                if (roots.isEmpty()) svc.rootInActiveWindow?.let { roots.add(it) }
+
+                val rect = android.graphics.Rect()
+                for (r in roots) {
+                    val queue = ArrayDeque<AccessibilityNodeInfo>()
+                    queue.add(r)
+                    var visited = 0
+                    while (queue.isNotEmpty() && visited < 260 && arr.length() < 48) {
+                        val n = queue.removeFirst()
+                        visited++
+                        try {
+                            if (n.isVisibleToUser) {
+                                val interactive = n.isClickable || n.isEditable || n.isCheckable || n.isLongClickable
+                                val rawText = if (n.isPassword) {
+                                    "•••"
+                                } else {
+                                    val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) n.hintText?.toString().orEmpty() else ""
+                                    val txt = n.text?.toString()?.trim().orEmpty()
+                                    val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                                    when {
+                                        txt.isNotEmpty() -> txt
+                                        desc.isNotEmpty() -> desc
+                                        hint.isNotEmpty() -> hint
+                                        else -> ""
+                                    }
+                                }
+                                if (interactive || (rawText.isNotEmpty() && rawText.length <= 42)) {
+                                    n.getBoundsInScreen(rect)
+                                    val rw = rect.width()
+                                    val rh = rect.height()
+                                    if (rw >= 24 && rh >= 24 && rect.right > 0 && rect.bottom > 0 &&
+                                        rect.left < screenW && rect.top < screenH &&
+                                        !(rw > screenW * 0.96f && rh > screenH * 0.92f)
+                                    ) {
+                                        val nx = (rect.left.toFloat() / screenW.toFloat()).coerceIn(0f, 1f)
+                                        val ny = (rect.top.toFloat() / screenH.toFloat()).coerceIn(0f, 1f)
+                                        val nw = (rw.toFloat() / screenW.toFloat()).coerceIn(0.02f, 1f - nx)
+                                        val nh = (rh.toFloat() / screenH.toFloat()).coerceIn(0.015f, 1f - ny)
+                                        val bKey = "${(nx * 25).toInt()}_${(ny * 25).toInt()}_${(nw * 20).toInt()}_${(nh * 20).toInt()}"
+                                        if (interactive && seenBounds.add(bKey)) {
+                                            val lbl = rawText.ifEmpty {
+                                                n.viewIdResourceName?.substringAfterLast('/')?.replace('_', ' ')?.take(22) ?: ""
+                                            }
+                                            if (lbl.isNotEmpty() || n.isEditable) {
+                                                arr.put(org.json.JSONObject().apply {
+                                                    put("label", lbl.ifEmpty { "Champ" }.take(38))
+                                                    put("x", (nx * 1000).toInt() / 1000.0)
+                                                    put("y", (ny * 1000).toInt() / 1000.0)
+                                                    put("w", (nw * 1000).toInt() / 1000.0)
+                                                    put("h", (nh * 1000).toInt() / 1000.0)
+                                                    if (n.isClickable) put("clickable", true)
+                                                    if (n.isEditable) put("editable", true)
+                                                    if (n.isScrollable) put("scrollable", true)
+                                                    if (n.isCheckable && n.isChecked) put("checked", true)
+                                                })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            val cc = n.childCount.coerceAtMost(28)
+                            for (i in 0 until cc) {
+                                n.getChild(i)?.let { queue.addLast(it) }
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            if (n !== r) try { @Suppress("DEPRECATION") n.recycle() } catch (_: Throwable) {}
+                        }
+                    }
+                    while (queue.isNotEmpty()) {
+                        val rem = queue.removeFirst()
+                        if (rem !== r) try { @Suppress("DEPRECATION") rem.recycle() } catch (_: Throwable) {}
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                for (r in roots) {
+                    try { @Suppress("DEPRECATION") r.recycle() } catch (_: Throwable) {}
+                }
+            }
+            return Triple(appName, pkg, arr)
+        }
+
+        private fun readEditableRealText(node: AccessibilityNodeInfo): String {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) {
+                return ""
+            }
+            return node.text?.toString().orEmpty()
+        }
+
+        private fun dispatchGestureWithPassthrough(
+            svc: SentinelAccessibilityService,
+            gesture: GestureDescription,
+            totalDurationMs: Long
+        ) {
+            ReadOnlyScreenOverlay.runWithGesturePassthrough(totalDurationMs) { onDone ->
+                val dispatched = try {
+                    svc.dispatchGesture(
+                        gesture,
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                onDone()
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                onDone()
+                            }
+                        },
+                        null
+                    )
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!dispatched) {
+                    onDone()
+                }
+            }
+        }
+
+        private fun locateLockPatternBounds(svc: SentinelAccessibilityService): android.graphics.Rect? {
+            val roots = ArrayList<AccessibilityNodeInfo>()
+            try {
+                svc.windows?.forEach { w -> w.root?.let { roots.add(it) } }
+                if (roots.isEmpty()) svc.rootInActiveWindow?.let { roots.add(it) }
+                for (r in roots) {
+                    val found = findNodeMatchingPredicate(r) { node ->
+                        if (!node.isVisibleToUser) return@findNodeMatchingPredicate false
+                        val cls = node.className?.toString()?.lowercase(Locale.US).orEmpty()
+                        val resId = node.viewIdResourceName?.lowercase(Locale.US).orEmpty()
+                        cls.contains("lockpatternview") ||
+                            resId.contains("lockpatternview") ||
+                            resId.contains("lock_pattern") ||
+                            resId.contains("pattern_view")
+                    }
+                    if (found != null) {
+                        val rect = android.graphics.Rect()
+                        found.getBoundsInScreen(rect)
+                        try { @Suppress("DEPRECATION") found.recycle() } catch (_: Throwable) {}
+                        if (rect.width() >= 180 && rect.height() >= 180) {
+                            return rect
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                for (r in roots) {
+                    try { @Suppress("DEPRECATION") r.recycle() } catch (_: Throwable) {}
+                }
+            }
+            return null
+        }
+
         fun performRemoteControlAction(
             action: String,
             normX: Float = 0.5f,
@@ -1759,19 +1983,38 @@ class SentinelAccessibilityService : AccessibilityService() {
             normX2: Float = 0.5f,
             normY2: Float = 0.5f,
             durationMs: Long = 60L,
-            text: String = ""
+            text: String = "",
+            points: List<Pair<Float, Float>> = emptyList(),
+            scale: Float = 0.34f,
+            enabled: Boolean = false,
+            value: Int = 50,
+            mode: String = "",
+            packageName: String = ""
         ): Pair<Boolean, String?> {
             val svc = activeInstance
                 ?: return Pair(false, "Activez le Service d’accessibilité sur l’appareil pour utiliser la télécommande.")
 
             lastRemoteGestureAtMs = System.currentTimeMillis()
+            if (remoteKeepAwakeEnabled && action != "lock" && action != "set_keep_awake") {
+                acquireRemoteScreenWake(svc, 120_000L)
+            }
             when (action) {
+                "set_keep_awake" -> {
+                    remoteKeepAwakeEnabled = enabled
+                    if (enabled) {
+                        acquireRemoteScreenWake(svc, 120_000L)
+                        return Pair(true, "Écran maintenu éveillé pendant le contrôle.")
+                    } else {
+                        releaseRemoteScreenWake()
+                        return Pair(true, "Veille écran normale rétablie.")
+                    }
+                }
                 "wake_screen" -> {
-                    val ok = acquireRemoteScreenWake(svc, 90_000L)
+                    val ok = acquireRemoteScreenWake(svc, 120_000L)
                     return if (ok) Pair(true, null) else Pair(false, "Réveil écran impossible.")
                 }
                 "wake_and_curtain" -> {
-                    val ok = acquireRemoteScreenWake(svc, 90_000L)
+                    val ok = acquireRemoteScreenWake(svc, 120_000L)
                     ReadOnlyScreenOverlay.setRemoteCurtainDimmed(svc.applicationContext, true)
                     return if (ok) {
                         Pair(true, "Écran réveillé en Mode Rideau (luminosité minimale).")
@@ -1779,12 +2022,111 @@ class SentinelAccessibilityService : AccessibilityService() {
                         Pair(false, "Réveil écran impossible.")
                     }
                 }
+                "set_brightness" -> {
+                    val appCtx = svc.applicationContext
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(appCtx)) {
+                        return Pair(false, "Autorisez « Luminosité & paramètres système » sur l’appareil.")
+                    }
+                    return try {
+                        val pct = value.coerceIn(1, 100)
+                        val raw = ((pct * 255) / 100).coerceIn(1, 255)
+                        val cr = appCtx.contentResolver
+                        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, raw)
+                        Pair(true, "Luminosité réglée à $pct %.")
+                    } catch (t: Throwable) {
+                        Pair(false, "Réglage luminosité impossible : ${t.message}")
+                    }
+                }
+                "set_rotation" -> {
+                    val appCtx = svc.applicationContext
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(appCtx)) {
+                        return Pair(false, "Autorisez « Luminosité & paramètres système » pour contrôler la rotation.")
+                    }
+                    return try {
+                        val cr = appCtx.contentResolver
+                        when (mode.lowercase(Locale.US)) {
+                            "portrait" -> {
+                                Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0)
+                                Settings.System.putInt(cr, Settings.System.USER_ROTATION, 0)
+                                Pair(true, "Orientation verrouillée en Portrait.")
+                            }
+                            "landscape" -> {
+                                Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0)
+                                Settings.System.putInt(cr, Settings.System.USER_ROTATION, 1)
+                                Pair(true, "Orientation verrouillée en Paysage.")
+                            }
+                            else -> {
+                                Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, 1)
+                                Pair(true, "Rotation automatique activée.")
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        Pair(false, "Rotation impossible : ${t.message}")
+                    }
+                }
+                "launch_app" -> {
+                    val pkg = packageName.trim().ifEmpty { text.trim() }
+                    if (pkg.isEmpty()) return Pair(false, "Application non précisée.")
+                    return try {
+                        val intent = svc.packageManager.getLaunchIntentForPackage(pkg)
+                            ?: return Pair(false, "Application introuvable ($pkg).")
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                        svc.startActivity(intent)
+                        val appLabel = ScreenTimeHelper.resolveAppName(svc.packageManager, pkg)
+                        Pair(true, "Ouverture de $appLabel…")
+                    } catch (t: Throwable) {
+                        Pair(false, "Lancement impossible : ${t.message}")
+                    }
+                }
+                "show_pointer" -> {
+                    ReadOnlyScreenOverlay.showRemoteLaserPointer(svc.applicationContext, normX, normY)
+                    return Pair(true, null)
+                }
+                "unlock_pattern" -> {
+                    val seq = text.filter { it in '1'..'9' }.toList().distinct()
+                    if (seq.size < 4) {
+                        return Pair(false, "Schéma invalide (4 points minimum entre 1 et 9).")
+                    }
+                    acquireRemoteScreenWake(svc, 120_000L)
+                    if (!isDeviceKeyguardLocked(svc)) {
+                        return Pair(true, "Écran déjà déverrouillé.")
+                    }
+                    Thread {
+                        try {
+                            Thread.sleep(280L)
+                            performRemoteControlAction(action = "swipe_unlock")
+                            Thread.sleep(580L)
+                            val (sw, sh) = readRealDisplaySize(svc)
+                            val bounds = locateLockPatternBounds(svc)
+                            val left = bounds?.left?.toFloat() ?: (sw * 0.14f)
+                            val top = bounds?.top?.toFloat() ?: (sh * 0.48f)
+                            val width = bounds?.width()?.toFloat() ?: (sw * 0.72f)
+                            val height = bounds?.height()?.toFloat() ?: (sw * 0.72f)
+                            val patPts = seq.map { ch ->
+                                val idx = ch - '1'
+                                val col = idx % 3
+                                val row = idx / 3
+                                val px = left + width * ((col + 0.5f) / 3f)
+                                val py = top + height * ((row + 0.5f) / 3f)
+                                Pair((px / sw.toFloat()).coerceIn(0.02f, 0.98f), (py / sh.toFloat()).coerceIn(0.02f, 0.98f))
+                            }
+                            performRemoteControlAction(
+                                action = "path_gesture",
+                                points = patPts,
+                                durationMs = (seq.size * 115L).coerceIn(420L, 1_150L)
+                            )
+                        } catch (_: Throwable) {
+                        }
+                    }.start()
+                    return Pair(true, "Tracé du schéma de déverrouillage en cours…")
+                }
                 "unlock_pin" -> {
                     val pinDigits = text.filter { it.isDigit() }.take(12)
                     if (pinDigits.length < 4) {
                         return Pair(false, "Code PIN de déverrouillage invalide (4 chiffres minimum).")
                     }
-                    acquireRemoteScreenWake(svc, 90_000L)
+                    acquireRemoteScreenWake(svc, 120_000L)
                     if (!isDeviceKeyguardLocked(svc)) {
                         return Pair(true, "Écran déjà déverrouillé.")
                     }
@@ -1828,6 +2170,30 @@ class SentinelAccessibilityService : AccessibilityService() {
                 "quick_settings" -> {
                     svc.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
                     return Pair(true, null)
+                }
+                "dismiss_shade" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        svc.performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                    } else {
+                        svc.performGlobalAction(GLOBAL_ACTION_BACK)
+                    }
+                    return Pair(true, null)
+                }
+                "power_dialog" -> {
+                    svc.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+                    return Pair(true, null)
+                }
+                "split_screen" -> {
+                    svc.performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+                    return Pair(true, null)
+                }
+                "take_system_screenshot" -> {
+                    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        svc.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                        Pair(true, "Capture d’écran enregistrée sur l’appareil.")
+                    } else {
+                        Pair(false, "Capture système requiert Android 9+.")
+                    }
                 }
                 "lock" -> {
                     releaseRemoteScreenWake()
@@ -1944,7 +2310,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                                     return Pair(true, null)
                                 }
                             }
-                            val existing = focused.text?.toString().orEmpty()
+                            val existing = readEditableRealText(focused)
                             val args = Bundle().apply {
                                 putCharSequence(
                                     AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
@@ -1959,6 +2325,49 @@ class SentinelAccessibilityService : AccessibilityService() {
                     }
                     return Pair(false, "Aucun champ texte actif.")
                 }
+                "key_select_all", "key_copy", "key_cut", "key_paste", "key_tab" -> {
+                    val focused = try {
+                        svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                            ?: findFirstEditableNode(svc.rootInActiveWindow)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (focused != null) {
+                        try {
+                            val ok = when (action) {
+                                "key_select_all" -> {
+                                    val len = readEditableRealText(focused).length
+                                    val args = Bundle().apply {
+                                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                                    }
+                                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+                                }
+                                "key_copy" -> focused.performAction(AccessibilityNodeInfo.ACTION_COPY)
+                                "key_cut" -> focused.performAction(AccessibilityNodeInfo.ACTION_CUT)
+                                "key_paste" -> focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                                "key_tab" -> {
+                                    val next = focused.focusSearch(android.view.View.FOCUS_FORWARD)
+                                    if (next != null) {
+                                        try {
+                                            next.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
+                                                next.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                                        } finally {
+                                            try { @Suppress("DEPRECATION") next.recycle() } catch (_: Throwable) {}
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
+                                else -> false
+                            }
+                            return if (ok) Pair(true, null) else Pair(false, "Action clavier indisponible sur ce champ.")
+                        } finally {
+                            try { @Suppress("DEPRECATION") focused.recycle() } catch (_: Throwable) {}
+                        }
+                    }
+                    return Pair(false, "Touchez d’abord un champ texte à l’écran.")
+                }
                 "key_backspace", "key_clear", "input_append" -> {
                     val focused = try {
                         svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -1968,7 +2377,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                     }
                     if (focused != null) {
                         try {
-                            val existing = focused.text?.toString().orEmpty()
+                            val existing = readEditableRealText(focused)
                             val nextText = when (action) {
                                 "key_clear" -> ""
                                 "key_backspace" -> if (existing.isNotEmpty()) existing.dropLast(1) else ""
@@ -2027,14 +2436,138 @@ class SentinelAccessibilityService : AccessibilityService() {
 
             val (screenW, screenH) = readRealDisplaySize(svc)
 
-            // Simultaneous 2-finger Pinch-to-Zoom (Zoom + / Zoom -)
+            // Native single-command Double-Tap (zero inter-tap network jitter!)
+            if (action == "double_tap") {
+                val tx = normX.coerceIn(0.005f, 0.995f) * screenW
+                val ty = normY.coerceIn(0.005f, 0.995f) * screenH
+                val p1 = Path().apply { moveTo(tx, ty) }
+                val p2 = Path().apply { moveTo(tx, ty) }
+                val dtGesture = try {
+                    GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(p1, 0L, 45L))
+                        .addStroke(GestureDescription.StrokeDescription(p2, 115L, 45L))
+                        .build()
+                } catch (t: Throwable) {
+                    return Pair(false, t.message)
+                }
+                dispatchGestureWithPassthrough(svc, dtGesture, 180L)
+                return Pair(true, null)
+            }
+
+            // Arbitrary Multi-Point Curved Path Gesture (freehand drag, scrub, drawing, unlock pattern)
+            if (action == "path_gesture" && points.size >= 2) {
+                val poly = Path()
+                val first = points.first()
+                poly.moveTo(
+                    first.first.coerceIn(0.005f, 0.995f) * screenW,
+                    first.second.coerceIn(0.005f, 0.995f) * screenH
+                )
+                for (i in 1 until points.size) {
+                    val pt = points[i]
+                    poly.lineTo(
+                        pt.first.coerceIn(0.005f, 0.995f) * screenW,
+                        pt.second.coerceIn(0.005f, 0.995f) * screenH
+                    )
+                }
+                val polyDur = durationMs.coerceIn(140L, 1_400L)
+                val polyGesture = try {
+                    GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(poly, 0L, polyDur))
+                        .build()
+                } catch (t: Throwable) {
+                    return Pair(false, t.message)
+                }
+                dispatchGestureWithPassthrough(svc, polyGesture, polyDur)
+                return Pair(true, null)
+            }
+
+            // Native Hold-and-Drag (520 ms long-press followed seamlessly by drag along path — move icons, select text!)
+            if (action == "hold_drag") {
+                val pathPts = if (points.size >= 2) {
+                    points
+                } else {
+                    listOf(Pair(normX, normY), Pair(normX2, normY2))
+                }
+                val sx = pathPts.first().first.coerceIn(0.005f, 0.995f) * screenW
+                val sy = pathPts.first().second.coerceIn(0.005f, 0.995f) * screenH
+                val dragPath = Path().apply {
+                    moveTo(sx, sy)
+                    for (i in 1 until pathPts.size) {
+                        lineTo(
+                            pathPts[i].first.coerceIn(0.005f, 0.995f) * screenW,
+                            pathPts[i].second.coerceIn(0.005f, 0.995f) * screenH
+                        )
+                    }
+                }
+                val holdMs = 520L
+                val dragMs = durationMs.coerceIn(220L, 1_200L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val holdPath = Path().apply { moveTo(sx, sy) }
+                    val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, holdMs, true)
+                    val dragStroke = holdStroke.continueStroke(dragPath, 0L, dragMs, false)
+                    val holdGesture = try {
+                        GestureDescription.Builder().addStroke(holdStroke).build()
+                    } catch (t: Throwable) {
+                        return Pair(false, t.message)
+                    }
+                    val dragGesture = try {
+                        GestureDescription.Builder().addStroke(dragStroke).build()
+                    } catch (t: Throwable) {
+                        return Pair(false, t.message)
+                    }
+                    ReadOnlyScreenOverlay.runWithGesturePassthrough(holdMs + dragMs + 120L) { onDone ->
+                        val ok1 = try {
+                            svc.dispatchGesture(
+                                holdGesture,
+                                object : GestureResultCallback() {
+                                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                                        val ok2 = try {
+                                            svc.dispatchGesture(
+                                                dragGesture,
+                                                object : GestureResultCallback() {
+                                                    override fun onCompleted(g: GestureDescription?) { onDone() }
+                                                    override fun onCancelled(g: GestureDescription?) { onDone() }
+                                                },
+                                                null
+                                            )
+                                        } catch (_: Throwable) {
+                                            false
+                                        }
+                                        if (!ok2) onDone()
+                                    }
+                                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                                        onDone()
+                                    }
+                                },
+                                null
+                            )
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (!ok1) onDone()
+                    }
+                    return Pair(true, null)
+                }
+                val fallback = try {
+                    GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(dragPath, 0L, holdMs + dragMs))
+                        .build()
+                } catch (t: Throwable) {
+                    return Pair(false, t.message)
+                }
+                dispatchGestureWithPassthrough(svc, fallback, holdMs + dragMs)
+                return Pair(true, null)
+            }
+
+            // Simultaneous 2-finger Pinch-to-Zoom centered at exact target (normX, normY)!
             if (action == "pinch_out" || action == "pinch_in") {
-                val cx = screenW * 0.5f
-                val cy = screenH * 0.5f
-                val nearDx = screenW * 0.08f
-                val farDx = screenW * 0.34f
-                val nearDy = screenH * 0.05f
-                val farDy = screenH * 0.18f
+                val cx = normX.coerceIn(0.15f, 0.85f) * screenW
+                val cy = normY.coerceIn(0.15f, 0.85f) * screenH
+                val spreadFactor = scale.coerceIn(0.16f, 0.44f)
+                val nearDx = screenW * 0.06f
+                val farDx = (screenW * spreadFactor).coerceAtMost(minOf(cx - 12f, screenW - cx - 12f)).coerceAtLeast(nearDx + 24f)
+                val nearDy = screenH * 0.04f
+                val farDy = (screenH * (spreadFactor * 0.55f)).coerceAtMost(minOf(cy - 12f, screenH - cy - 12f)).coerceAtLeast(nearDy + 24f)
 
                 val p1 = Path().apply {
                     if (action == "pinch_out") {
@@ -2054,7 +2587,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                         lineTo(cx + nearDx, cy + nearDy)
                     }
                 }
-                val pinchDuration = 320L
+                val pinchDuration = durationMs.coerceIn(220L, 480L)
                 val pinchGesture = try {
                     GestureDescription.Builder()
                         .addStroke(GestureDescription.StrokeDescription(p1, 0L, pinchDuration))
@@ -2063,25 +2596,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                 } catch (t: Throwable) {
                     return Pair(false, t.message)
                 }
-                ReadOnlyScreenOverlay.runWithGesturePassthrough(pinchDuration) { onDone ->
-                    val ok = try {
-                        svc.dispatchGesture(
-                            pinchGesture,
-                            object : GestureResultCallback() {
-                                override fun onCompleted(gestureDescription: GestureDescription?) {
-                                    onDone()
-                                }
-                                override fun onCancelled(gestureDescription: GestureDescription?) {
-                                    onDone()
-                                }
-                            },
-                            null
-                        )
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    if (!ok) onDone()
-                }
+                dispatchGestureWithPassthrough(svc, pinchGesture, pinchDuration)
                 return Pair(true, null)
             }
 
