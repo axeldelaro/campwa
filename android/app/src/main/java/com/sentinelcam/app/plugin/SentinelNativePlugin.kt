@@ -1819,17 +1819,37 @@ class SentinelNativePlugin : Plugin() {
                         if (call.data.has("enabled")) store.enabled = call.getBoolean("enabled", store.enabled) ?: store.enabled
                         if (call.data.has("autonomousLoopEnabled")) store.autonomousLoopEnabled = call.getBoolean("autonomousLoopEnabled", store.autonomousLoopEnabled) ?: store.autonomousLoopEnabled
                         if (call.data.has("allowFullControl")) store.allowFullControl = call.getBoolean("allowFullControl", store.allowFullControl) ?: store.allowFullControl
+                        call.getString("engineMode")?.takeIf { it.isNotBlank() }?.let { store.engineMode = it }
+                        call.getString("aiName")?.takeIf { it.isNotBlank() }?.let { store.aiName = it }
+                        call.getString("cloudProvider")?.takeIf { it.isNotBlank() }?.let { store.cloudProvider = it }
+                        if (call.data.has("cloudApiKey")) store.cloudApiKey = call.getString("cloudApiKey", "") ?: ""
+                        if (call.data.has("cloudModel")) store.cloudModel = call.getString("cloudModel", "") ?: ""
+                        if (call.data.has("cloudBaseUrl")) store.cloudBaseUrl = call.getString("cloudBaseUrl", "") ?: ""
                         call.getString("selectedModelId")?.takeIf { it.isNotBlank() }?.let { store.selectedModelId = it }
                         call.getString("backendPreference")?.takeIf { it.isNotBlank() }?.let { store.backendPreference = it }
                         call.getString("personality")?.takeIf { it.isNotBlank() }?.let { store.personality = it }
                         if (call.data.has("customDirective")) store.customDirective = call.getString("customDirective", "") ?: ""
                         if (call.data.has("checkIntervalSec")) store.checkIntervalSec = call.getInt("checkIntervalSec", store.checkIntervalSec) ?: store.checkIntervalSec
-                        if (!store.enabled) {
+                        if (!store.enabled || store.engineMode != "local_lite") {
                             com.sentinelcam.app.ai.LocalLlmEngine.unload()
-                        } else {
+                        }
+                        if (store.enabled) {
                             CameraForegroundService.ensureRunningSafely(appCtx)
                         }
-                        opMessage = "Configuration IA Locale enregistrée."
+                        opMessage = "Configuration IA enregistrée."
+                    }
+                    "test_cloud" -> {
+                        val (ok, info) = com.sentinelcam.app.ai.CloudLlmClient.testConnection(
+                            provider = store.cloudProvider,
+                            apiKey = store.cloudApiKey,
+                            customBaseUrl = store.cloudBaseUrl,
+                            customModel = store.cloudModel
+                        )
+                        opOk = ok; opMessage = info
+                    }
+                    "cleanup_legacy_models" -> {
+                        val n = com.sentinelcam.app.ai.LocalAiModelManager.cleanupLegacyHeavyModels(appCtx)
+                        opMessage = if (n > 0) "$n ancien(s) modèle(s) lourd(s) supprimé(s)." else "Aucun ancien modèle lourd trouvé."
                     }
                     "download_model" -> {
                         val mId = call.getString("modelId")?.takeIf { it.isNotBlank() } ?: store.selectedModelId

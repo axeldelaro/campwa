@@ -5,8 +5,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Persistent configuration, behavioral memory (7-day trust, mood, promises, notes),
- * chat transcript, and full decision journal for the 100% local Autonomous Human AI.
+ * Persistent configuration, behavioral memory (trust, mood, promises, notes),
+ * chat transcript, and decision journal for AdminHub AI (v71.0).
+ * Supports 3 zero-OOM modes: instant_native (0 MB RAM), cloud_api (0 MB RAM), local_lite (Eco-RAM CPU).
  */
 class LocalAiStore(context: Context) {
 
@@ -25,17 +26,60 @@ class LocalAiStore(context: Context) {
         get() = prefs.getBoolean(KEY_FULL_CONTROL, true)
         set(v) { prefs.edit().putBoolean(KEY_FULL_CONTROL, v).apply() }
 
+    /**
+     * "instant_native" (default — 0 MB RAM, instant, 100% offline)
+     * "cloud_api"      (0 MB RAM, ~0.3s, Groq / Gemini / OpenRouter / Custom free tier)
+     * "local_lite"     (Eco-RAM CPU on-device Qwen2.5 0.5B / SmolLM 135M / Qwen2.5 1.5B ekv1280)
+     */
+    var engineMode: String
+        get() = prefs.getString(KEY_ENGINE_MODE, "instant_native") ?: "instant_native"
+        set(v) {
+            val clean = when (v.lowercase()) {
+                "cloud_api", "local_lite", "instant_native" -> v.lowercase()
+                else -> "instant_native"
+            }
+            prefs.edit().putString(KEY_ENGINE_MODE, clean).apply()
+        }
+
+    var aiName: String
+        get() = prefs.getString(KEY_AI_NAME, "Chloé")?.trim().orEmpty().ifEmpty { "Chloé" }
+        set(v) { prefs.edit().putString(KEY_AI_NAME, v.trim().take(24).ifEmpty { "Chloé" }).apply() }
+
+    var cloudProvider: String
+        get() = prefs.getString(KEY_CLOUD_PROVIDER, "groq") ?: "groq"
+        set(v) { prefs.edit().putString(KEY_CLOUD_PROVIDER, v.lowercase().take(24)).apply() }
+
+    var cloudApiKey: String
+        get() = prefs.getString(KEY_CLOUD_API_KEY, "") ?: ""
+        set(v) { prefs.edit().putString(KEY_CLOUD_API_KEY, v.trim().take(256)).apply() }
+
+    var cloudModel: String
+        get() = prefs.getString(KEY_CLOUD_MODEL, "") ?: ""
+        set(v) { prefs.edit().putString(KEY_CLOUD_MODEL, v.trim().take(120)).apply() }
+
+    var cloudBaseUrl: String
+        get() = prefs.getString(KEY_CLOUD_BASE_URL, "") ?: ""
+        set(v) { prefs.edit().putString(KEY_CLOUD_BASE_URL, v.trim().take(240)).apply() }
+
     var selectedModelId: String
-        get() = prefs.getString(KEY_MODEL_ID, null)?.ifBlank { null }
-            ?: LocalAiModelManager.getRecommendedModelId(appCtx)
+        get() {
+            val raw = prefs.getString(KEY_MODEL_ID, null)?.ifBlank { null }
+            if (raw == null || raw == "phi4_mini_3_8b") {
+                return LocalAiModelManager.getRecommendedModelId(appCtx)
+            }
+            return raw
+        }
         set(v) { prefs.edit().putString(KEY_MODEL_ID, v).apply() }
 
     var backendPreference: String
-        get() = prefs.getString(KEY_BACKEND, "auto") ?: "auto"
+        get() {
+            val raw = prefs.getString(KEY_BACKEND, "cpu") ?: "cpu"
+            return if (raw == "auto") "cpu" else raw
+        }
         set(v) { prefs.edit().putString(KEY_BACKEND, v.lowercase()).apply() }
 
     var personality: String
-        get() = prefs.getString(KEY_PERSONALITY, "humain") ?: "humain"
+        get() = prefs.getString(KEY_PERSONALITY, "girlfriend") ?: "girlfriend"
         set(v) { prefs.edit().putString(KEY_PERSONALITY, v.lowercase()).apply() }
 
     var customDirective: String
@@ -47,11 +91,11 @@ class LocalAiStore(context: Context) {
         set(v) { prefs.edit().putInt(KEY_CHECK_INTERVAL_SEC, v.coerceIn(30, 600)).apply() }
 
     var trustScore: Int
-        get() = prefs.getInt(KEY_TRUST_SCORE, 65).coerceIn(0, 100)
+        get() = prefs.getInt(KEY_TRUST_SCORE, 72).coerceIn(0, 100)
         set(v) { prefs.edit().putInt(KEY_TRUST_SCORE, v.coerceIn(0, 100)).apply() }
 
     var mood: String
-        get() = prefs.getString(KEY_MOOD, "calme") ?: "calme"
+        get() = prefs.getString(KEY_MOOD, "taquine") ?: "taquine"
         set(v) { prefs.edit().putString(KEY_MOOD, v.take(32)).apply() }
 
     var lastEvaluationAtMs: Long
@@ -128,10 +172,11 @@ class LocalAiStore(context: Context) {
     }
 
     fun appendChatMessage(
-        role: String, // "user" | "ai" | "system"
+        role: String,
         text: String,
         actionsSummary: String = "",
-        usedLlm: Boolean = false
+        usedLlm: Boolean = false,
+        engineLabel: String = ""
     ) {
         val clean = text.trim().take(1_600)
         if (clean.isEmpty()) return
@@ -142,6 +187,7 @@ class LocalAiStore(context: Context) {
             put("text", clean)
             if (actionsSummary.isNotBlank()) put("actionsSummary", actionsSummary.take(400))
             put("usedLlm", usedLlm)
+            if (engineLabel.isNotBlank()) put("engineLabel", engineLabel.take(48))
             put("timestamp", System.currentTimeMillis())
         })
         val trimmed = JSONArray()
@@ -196,15 +242,52 @@ class LocalAiStore(context: Context) {
         prefs.edit().putString(KEY_DECISIONS, "[]").apply()
     }
 
+    private fun maskApiKey(key: String): String {
+        val k = key.trim()
+        if (k.isEmpty()) return ""
+        if (k.length <= 8) return "••••"
+        return "${k.take(4)}••••${k.takeLast(4)}"
+    }
+
     fun buildFullStatusJson(): JSONObject {
         val modelJson = LocalAiModelManager.buildModelsStatusJson(appCtx)
         val notesArr = JSONArray()
         for (n in getMemoryNotes()) notesArr.put(n)
 
+        val effectiveEngineState = when (engineMode) {
+            "instant_native" -> "ready"
+            "cloud_api" -> if (cloudApiKey.isNotBlank() || cloudProvider == "custom") "ready" else "unloaded"
+            else -> LocalLlmEngine.engineState
+        }
+        val effectiveBackend = when (engineMode) {
+            "instant_native" -> "Instantané · 0 Mo RAM"
+            "cloud_api" -> CloudLlmClient.lastProviderLabel.ifBlank {
+                "${CloudLlmClient.PRESETS[cloudProvider]?.label ?: "Cloud"} · 0 Mo RAM"
+            }
+            else -> LocalLlmEngine.activeBackend.ifBlank { "CPU Eco-RAM" }
+        }
+        val effectiveLatency = when (engineMode) {
+            "instant_native" -> 2L
+            "cloud_api" -> CloudLlmClient.lastLatencyMs
+            else -> LocalLlmEngine.lastLatencyMs
+        }
+        val effectiveError = when (engineMode) {
+            "cloud_api" -> CloudLlmClient.lastError
+            "local_lite" -> LocalLlmEngine.lastError
+            else -> null
+        }
+
         return JSONObject().apply {
             put("enabled", enabled)
             put("autonomousLoopEnabled", autonomousLoopEnabled)
             put("allowFullControl", allowFullControl)
+            put("engineMode", engineMode)
+            put("aiName", aiName)
+            put("cloudProvider", cloudProvider)
+            put("hasCloudApiKey", cloudApiKey.isNotBlank())
+            put("cloudApiKeyHint", maskApiKey(cloudApiKey))
+            put("cloudModel", cloudModel)
+            put("cloudBaseUrl", cloudBaseUrl)
             put("selectedModelId", selectedModelId)
             put("backendPreference", backendPreference)
             put("personality", personality)
@@ -219,22 +302,28 @@ class LocalAiStore(context: Context) {
             put("memoryNotes", notesArr)
             put("chatMessages", getChatMessages())
             put("decisions", getDecisions())
-            put("engineState", LocalLlmEngine.engineState)
+            put("engineState", effectiveEngineState)
             put("loadedModelId", LocalLlmEngine.loadedModelId)
-            put("activeBackend", LocalLlmEngine.activeBackend)
-            put("lastLatencyMs", LocalLlmEngine.lastLatencyMs)
+            put("activeBackend", effectiveBackend)
+            put("lastLatencyMs", effectiveLatency)
             put("lastTokensPerSec", LocalLlmEngine.lastTokensPerSec)
-            if (!LocalLlmEngine.lastError.isNullOrBlank()) put("engineError", LocalLlmEngine.lastError)
+            if (!effectiveError.isNullOrBlank()) put("engineError", effectiveError)
             put("hardware", modelJson)
             put("ts", System.currentTimeMillis())
         }
     }
 
     companion object {
-        private const val PREFS_NAME = "sentinel_local_ai_v70"
+        private const val PREFS_NAME = "sentinel_local_ai_v71"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_AUTO_LOOP = "auto_loop"
         private const val KEY_FULL_CONTROL = "full_control"
+        private const val KEY_ENGINE_MODE = "engine_mode"
+        private const val KEY_AI_NAME = "ai_name"
+        private const val KEY_CLOUD_PROVIDER = "cloud_provider"
+        private const val KEY_CLOUD_API_KEY = "cloud_api_key"
+        private const val KEY_CLOUD_MODEL = "cloud_model"
+        private const val KEY_CLOUD_BASE_URL = "cloud_base_url"
         private const val KEY_MODEL_ID = "model_id"
         private const val KEY_BACKEND = "backend"
         private const val KEY_PERSONALITY = "personality"

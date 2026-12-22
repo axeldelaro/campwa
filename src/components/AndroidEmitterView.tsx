@@ -1078,19 +1078,19 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
             className="flex w-full items-center justify-between gap-3 p-4 text-left transition hover:bg-gray-50 dark:hover:bg-white/[0.03]"
           >
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white sc-solid-white">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-600 text-white sc-solid-white">
                 <Brain className="h-5 w-5" />
               </div>
               <div>
                 <div className="text-sm font-bold text-gray-900 dark:text-white">
-                  IA Locale Autonome (100 % hors-ligne)
+                  Chloé IA · Petite amie autonome (0 Mo RAM)
                 </div>
                 <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Télécharger le LLM sur cet appareil & piloter sans quota
+                  Instantané sans RAM, Cloud Gratuit (Groq/Gemini) ou Eco-RAM local
                 </div>
               </div>
             </div>
-            <span className="shrink-0 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+            <span className="shrink-0 rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
               {setupShowLocalAi ? 'Masquer' : 'Ouvrir'}
             </span>
           </button>

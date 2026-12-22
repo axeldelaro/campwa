@@ -9,12 +9,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * 100% On-Device Local LLM Inference Engine powered by Google MediaPipe Tasks GenAI (0.10.35).
- * - Zero internet, zero API key, zero quota, zero external data transmission.
- * - Supports Snapdragon 8 Gen 3 Adreno GPU (OpenCL) with automatic seamless CPU XNNPACK fallback.
- * - Single dedicated worker thread prevents UI/service jank & serializes KV-cache cleanly.
+ * Eco-RAM On-Device Local LLM Inference Engine (MediaPipe Tasks GenAI 0.10.35).
+ * - Defaults to CPU XNNPACK (avoids OpenCL GPU 2.5x RAM duplication crashes on HyperOS/Android).
+ * - Compact maxTokens=1024 KV buffer + pre-load free-RAM safety check + idle auto-unload.
  */
+@Suppress("DEPRECATION")
 object LocalLlmEngine {
+
+    private const val IDLE_AUTO_UNLOAD_MS = 4L * 60_000L
 
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "SentinelLocalLlmWorker").apply { isDaemon = true }
@@ -46,30 +48,54 @@ object LocalLlmEngine {
     var lastError: String? = null
         private set
 
+    @Volatile
+    private var lastUsedAtMs: Long = 0L
+
     fun isReadyFor(modelId: String): Boolean =
         inference != null && loadedModelId == modelId && (engineState == "ready" || engineState == "generating")
+
+    /**
+     * Frees native LLM RAM automatically after 4 minutes of inactivity or if phone free RAM is low.
+     */
+    fun maybeAutoUnloadIfIdle(context: Context, onStateChanged: () -> Unit = {}) {
+        if (inference == null || engineState == "loading" || engineState == "generating") return
+        val idleMs = System.currentTimeMillis() - lastUsedAtMs
+        val availGb = LocalAiModelManager.readAvailableRamGb(context)
+        if (idleMs >= IDLE_AUTO_UNLOAD_MS || availGb < 1.2) {
+            unload(onStateChanged)
+        }
+    }
 
     fun ensureLoaded(
         context: Context,
         modelId: String,
-        backendPref: String = "auto",
+        backendPref: String = "cpu",
         onStateChanged: () -> Unit = {}
     ): Pair<Boolean, String> {
         val appCtx = context.applicationContext
         val spec = LocalAiModelManager.findSpec(modelId)
         val modelFile = LocalAiModelManager.getModelFile(appCtx, spec.id)
-        if (!modelFile.exists() || modelFile.length() < 200L * 1024L * 1024L) {
+        if (!modelFile.exists() || modelFile.length() < spec.minValidBytes) {
             return Pair(false, "Modèle ${spec.name} non téléchargé.")
         }
         if (inference != null && loadedModelId == spec.id) {
+            lastUsedAtMs = System.currentTimeMillis()
             return Pair(true, "Modèle ${spec.name} déjà chargé ($activeBackend).")
+        }
+
+        val availGb = LocalAiModelManager.readAvailableRamGb(appCtx)
+        if (availGb < spec.minFreeRamGb) {
+            lastError = "RAM libre insuffisante (${availGb} Go dispo, ${spec.minFreeRamGb} Go conseillés pour ${spec.name}). Utilise le Mode Instantané (0 Mo RAM) ou Cloud Gratuit (0 Mo RAM) !"
+            engineState = "error"
+            onStateChanged()
+            return Pair(false, lastError!!)
         }
 
         val fut = worker.submit(Callable {
             loadInternal(appCtx, spec, modelFile, backendPref, onStateChanged)
         })
         return try {
-            fut.get(90, TimeUnit.SECONDS)
+            fut.get(60, TimeUnit.SECONDS)
         } catch (t: Throwable) {
             engineState = "error"
             lastError = "Chargement expiré : ${t.message}"
@@ -87,28 +113,30 @@ object LocalLlmEngine {
         }
     }
 
-    /**
-     * Generates a single structured turn synchronously on the dedicated LLM thread.
-     * Creates a clean short-lived session per call so KV-cache never drifts or overflows 24/7.
-     */
     fun generateStructuredTurn(
         context: Context,
         modelId: String,
         backendPref: String,
         systemPrompt: String,
         userPrompt: String,
-        temperature: Float = 0.55f,
+        temperature: Float = 0.65f,
         onStateChanged: () -> Unit = {}
     ): Pair<String?, String?> {
         val appCtx = context.applicationContext
         val spec = LocalAiModelManager.findSpec(modelId)
         val modelFile = LocalAiModelManager.getModelFile(appCtx, spec.id)
-        if (!modelFile.exists() || modelFile.length() < 200L * 1024L * 1024L) {
+        if (!modelFile.exists() || modelFile.length() < spec.minValidBytes) {
             return Pair(null, "Modèle ${spec.name} non téléchargé.")
         }
 
         val fut = worker.submit(Callable {
             if (inference == null || loadedModelId != spec.id) {
+                val availGb = LocalAiModelManager.readAvailableRamGb(appCtx)
+                if (availGb < spec.minFreeRamGb) {
+                    val msg = "RAM libre trop basse (${availGb} Go) — bascule instantanée 0 Mo RAM."
+                    lastError = msg
+                    return@Callable Pair<String?, String?>(null, msg)
+                }
                 val (ok, err) = loadInternal(appCtx, spec, modelFile, backendPref, onStateChanged)
                 if (!ok) return@Callable Pair<String?, String?>(null, err)
             }
@@ -116,25 +144,33 @@ object LocalLlmEngine {
             val formatted = formatPrompt(spec.promptFormat, systemPrompt, userPrompt)
             engineState = "generating"
             lastError = null
+            lastUsedAtMs = System.currentTimeMillis()
             onStateChanged()
             val t0 = System.currentTimeMillis()
             var session: LlmInferenceSession? = null
             try {
                 val sessOpts = LlmInferenceSession.LlmInferenceSessionOptions.builder()
-                    .setTopK(40)
+                    .setTopK(36)
                     .setTopP(0.92f)
-                    .setTemperature(temperature.coerceIn(0.15f, 0.95f))
+                    .setTemperature(temperature.coerceIn(0.2f, 0.95f))
                     .build()
                 session = LlmInferenceSession.createFromOptions(llm, sessOpts)
                 session.addQueryChunk(formatted)
                 val raw = session.generateResponse()?.trim().orEmpty()
                 val dtMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 lastLatencyMs = dtMs
+                lastUsedAtMs = System.currentTimeMillis()
                 val approxTokens = (raw.length / 3.7).coerceAtLeast(1.0)
                 lastTokensPerSec = Math.round((approxTokens / (dtMs / 1000.0)) * 10.0) / 10.0
                 engineState = "ready"
                 onStateChanged()
                 Pair(raw, null)
+            } catch (t: OutOfMemoryError) {
+                closeInternal()
+                engineState = "error"
+                lastError = "RAM saturée — modèle déchargé automatiquement."
+                onStateChanged()
+                Pair(null, lastError)
             } catch (t: Throwable) {
                 engineState = if (inference != null) "ready" else "error"
                 lastError = "Inférence échouée : ${t.message ?: t.javaClass.simpleName}"
@@ -146,7 +182,7 @@ object LocalLlmEngine {
         })
 
         return try {
-            fut.get(120, TimeUnit.SECONDS)
+            fut.get(45, TimeUnit.SECONDS)
         } catch (t: Throwable) {
             engineState = if (inference != null) "ready" else "error"
             lastError = "Délai d’inférence dépassé."
@@ -167,13 +203,10 @@ object LocalLlmEngine {
         lastError = null
         onStateChanged()
 
+        // Default to CPU XNNPACK to prevent Adreno OpenCL 2.5x RAM spike / HyperOS OOM kills!
         val tryOrder: List<Pair<String, LlmInference.Backend>> = when (backendPref.lowercase()) {
-            "cpu" -> listOf("CPU" to LlmInference.Backend.CPU)
             "gpu" -> listOf("GPU" to LlmInference.Backend.GPU, "CPU" to LlmInference.Backend.CPU)
-            else -> {
-                // Q8 multi-prefill .task bundles run reliably on CPU XNNPACK and may also work on Adreno GPU
-                listOf("GPU" to LlmInference.Backend.GPU, "CPU" to LlmInference.Backend.CPU)
-            }
+            else -> listOf("CPU" to LlmInference.Backend.CPU)
         }
 
         var lastEx: Throwable? = null
@@ -181,26 +214,31 @@ object LocalLlmEngine {
             try {
                 val opts = LlmInference.LlmInferenceOptions.builder()
                     .setModelPath(modelFile.absolutePath)
-                    .setMaxTokens(2048)
-                    .setMaxTopK(64)
+                    .setMaxTokens(1024)
+                    .setMaxTopK(48)
                     .setPreferredBackend(backend)
                     .build()
                 val created = LlmInference.createFromOptions(appCtx, opts)
                 inference = created
                 loadedModelId = spec.id
-                activeBackend = label
+                activeBackend = "$label Eco-RAM"
                 engineState = "ready"
+                lastUsedAtMs = System.currentTimeMillis()
                 lastError = null
                 onStateChanged()
-                return Pair(true, "${spec.name} chargé ($label).")
+                return Pair(true, "${spec.name} chargé ($label Eco-RAM).")
+            } catch (oom: OutOfMemoryError) {
+                lastEx = oom
+                closeInternal()
             } catch (t: Throwable) {
                 lastEx = t
+                closeInternal()
             }
         }
 
         closeInternal()
         engineState = "error"
-        lastError = "Impossible de charger ${spec.name} : ${lastEx?.message ?: "erreur native"}"
+        lastError = "RAM insuffisante ou erreur native : ${lastEx?.message ?: "OOM"} (utilise Mode Instantané ou Cloud 0 Mo RAM)"
         onStateChanged()
         return Pair(false, lastError!!)
     }
@@ -213,21 +251,12 @@ object LocalLlmEngine {
     }
 
     private fun formatPrompt(format: String, systemPrompt: String, userPrompt: String): String {
-        return when (format) {
-            "phi4" -> buildString {
-                append("<|system|>\n")
-                append(systemPrompt.trim())
-                append("<|end|>\n<|user|>\n")
-                append(userPrompt.trim())
-                append("<|end|>\n<|assistant|>\n")
-            }
-            else -> buildString {
-                append("<|im_start|>system\n")
-                append(systemPrompt.trim())
-                append("<|im_end|>\n<|im_start|>user\n")
-                append(userPrompt.trim())
-                append("<|im_end|>\n<|im_start|>assistant\n")
-            }
+        return buildString {
+            append("<|im_start|>system\n")
+            append(systemPrompt.trim())
+            append("<|im_end|>\n<|im_start|>user\n")
+            append(userPrompt.trim())
+            append("<|im_end|>\n<|im_start|>assistant\n")
         }
     }
 }

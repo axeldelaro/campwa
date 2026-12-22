@@ -15,8 +15,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Manages 100% free, ungated, zero-quota on-device LLM .task model bundles
- * (direct resumable HTTPS downloads from HuggingFace litert-community into private app storage).
+ * Manages 100% free, ungated, ultra-lightweight on-device LLM .task bundles (v71.0 Eco-RAM).
+ * Uses compact ekv1280 bundles (< 530 MB default) so Android/HyperOS never hits per-process OOM.
  */
 object LocalAiModelManager {
 
@@ -27,36 +27,52 @@ object LocalAiModelManager {
         val fileName: String,
         val downloadUrl: String,
         val expectedBytes: Long,
-        val promptFormat: String, // "chatml" | "phi4"
-        val minRamGb: Int,
+        val minValidBytes: Long,
+        val promptFormat: String, // "chatml"
+        val minFreeRamGb: Double,
         val badge: String
     )
 
+    const val MODEL_QWEN25_0_5B = "qwen25_0_5b"
+    const val MODEL_SMOLLM_135M = "smollm_135m"
     const val MODEL_QWEN25_1_5B = "qwen25_1_5b"
-    const val MODEL_PHI4_MINI_3_8B = "phi4_mini_3_8b"
 
     val CATALOG: List<LocalModelSpec> = listOf(
         LocalModelSpec(
-            id = MODEL_QWEN25_1_5B,
-            name = "Qwen2.5 1.5B Instruct (Q8)",
-            subtitle = "1,52 Go · Ultra-rapide, français fluide & JSON fiable 24h/24 (Apache 2.0)",
-            fileName = "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task",
-            downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task",
-            expectedBytes = 1_598_554_112L,
+            id = MODEL_QWEN25_0_5B,
+            name = "Qwen2.5 0.5B Express (Eco-RAM)",
+            subtitle = "521 Mo · Recommandé hors-ligne : charge en ~1,5s, ~700 Mo RAM CPU (Apache 2.0)",
+            fileName = "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
+            expectedBytes = 546_603_008L,
+            minValidBytes = 400L * 1024L * 1024L,
             promptFormat = "chatml",
-            minRamGb = 6,
-            badge = "Rapide FR"
+            minFreeRamGb = 1.6,
+            badge = "521 Mo · Rapide"
         ),
         LocalModelSpec(
-            id = MODEL_PHI4_MINI_3_8B,
-            name = "Phi-4 Mini 3.8B Instruct (Q8)",
-            subtitle = "3,73 Go · Raisonnement maximal & nuances humaines — idéal Xiaomi 14 Ultra 16 Go RAM (MIT)",
-            fileName = "Phi-4-mini-instruct_multi-prefill-seq_q8_ekv4096.task",
-            downloadUrl = "https://huggingface.co/litert-community/Phi-4-mini-instruct/resolve/main/Phi-4-mini-instruct_multi-prefill-seq_q8_ekv4096.task",
-            expectedBytes = 3_910_041_600L,
-            promptFormat = "phi4",
-            minRamGb = 8,
-            badge = "Flagship 3.8B"
+            id = MODEL_SMOLLM_135M,
+            name = "SmolLM 135M Ultra-Plume",
+            subtitle = "159 Mo · Micro-modèle < 300 Mo RAM, démarre en < 1s sur tout téléphone (Apache 2.0)",
+            fileName = "SmolLM-135M-Instruct_multi-prefill-seq_q8_ekv1280.task",
+            downloadUrl = "https://huggingface.co/litert-community/SmolLM-135M-Instruct/resolve/main/SmolLM-135M-Instruct_multi-prefill-seq_q8_ekv1280.task",
+            expectedBytes = 166_723_584L,
+            minValidBytes = 100L * 1024L * 1024L,
+            promptFormat = "chatml",
+            minFreeRamGb = 0.8,
+            badge = "159 Mo · Plume"
+        ),
+        LocalModelSpec(
+            id = MODEL_QWEN25_1_5B,
+            name = "Qwen2.5 1.5B Eco-KV (Avancé)",
+            subtitle = "1,52 Go · Version allégée ekv1280 (CPU recommandé, ~2,1 Go RAM libre requis)",
+            fileName = "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
+            expectedBytes = 1_597_931_520L,
+            minValidBytes = 1_100L * 1024L * 1024L,
+            promptFormat = "chatml",
+            minFreeRamGb = 2.8,
+            badge = "1,52 Go · FR+"
         )
     )
 
@@ -116,9 +132,9 @@ object LocalAiModelManager {
     }
 
     fun isModelDownloaded(context: Context, modelId: String): Boolean {
-        val f = getModelFile(context, modelId)
-        // Must be at least 200 MB to exclude corrupt/HTML error stubs
-        return f.exists() && f.isFile && f.length() > 200L * 1024L * 1024L
+        val spec = findSpec(modelId)
+        val f = getModelFile(context, spec.id)
+        return f.exists() && f.isFile && f.length() >= spec.minValidBytes
     }
 
     fun getAnyDownloadedModelId(context: Context, preferredId: String): String? {
@@ -127,8 +143,26 @@ object LocalAiModelManager {
     }
 
     fun getRecommendedModelId(context: Context): String {
-        val ramGb = readTotalRamGb(context)
-        return if (ramGb >= 11) MODEL_PHI4_MINI_3_8B else MODEL_QWEN25_1_5B
+        val availGb = readAvailableRamGb(context)
+        return if (availGb < 1.8) MODEL_SMOLLM_135M else MODEL_QWEN25_0_5B
+    }
+
+    /**
+     * Cleans up obsolete heavy v70.0 Phi-4 3.8B / ekv4096 files if present to free storage.
+     */
+    fun cleanupLegacyHeavyModels(context: Context): Int {
+        var deleted = 0
+        try {
+            val dir = getModelsDir(context)
+            dir.listFiles()?.forEach { f ->
+                val n = f.name
+                if (n.contains("Phi-4", ignoreCase = true) || n.contains("ekv4096", ignoreCase = true)) {
+                    if (f.delete()) deleted++
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return deleted
     }
 
     fun readTotalRamGb(context: Context): Int {
@@ -178,7 +212,7 @@ object LocalAiModelManager {
             return Pair(false, "Un téléchargement de modèle est déjà en cours ($downloadingModelId).")
         }
         val freeGb = readFreeStorageGb(appCtx)
-        val needGb = (spec.expectedBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)) + 0.4
+        val needGb = (spec.expectedBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)) + 0.3
         if (freeGb < needGb) {
             lastDownloadError = "Espace libre insuffisant (${freeGb} Go disponibles, ${String.format("%.1f", needGb)} Go requis)."
             return Pair(false, lastDownloadError!!)
@@ -203,9 +237,7 @@ object LocalAiModelManager {
                 try {
                     val code = conn.responseCode
                     if (code == 416) {
-                        // Part already complete or mismatched — restart cleanly
                         partFile.delete()
-                        resumeFrom = 0L
                         conn.disconnect()
                         throw IllegalStateException("Reprise expirée — relancez le téléchargement.")
                     }
@@ -218,11 +250,7 @@ object LocalAiModelManager {
                         if (partFile.exists()) partFile.delete()
                     }
                     val contentLen = conn.contentLengthLong
-                    val expectedTotal = if (contentLen > 0L) {
-                        resumeFrom + contentLen
-                    } else {
-                        spec.expectedBytes
-                    }
+                    val expectedTotal = if (contentLen > 0L) resumeFrom + contentLen else spec.expectedBytes
                     totalBytes = expectedTotal
                     downloadedBytes = resumeFrom
 
@@ -260,7 +288,7 @@ object LocalAiModelManager {
                         }
                     }
 
-                    if (partFile.length() < 200L * 1024L * 1024L) {
+                    if (partFile.length() < spec.minValidBytes) {
                         partFile.delete()
                         throw IllegalStateException("Fichier téléchargé incomplet (${partFile.length()} octets).")
                     }
@@ -320,7 +348,7 @@ object LocalAiModelManager {
                 requestMethod = "GET"
                 connectTimeout = 20_000
                 readTimeout = 45_000
-                setRequestProperty("User-Agent", "AdminHub-LocalAI-Android/70.0")
+                setRequestProperty("User-Agent", "AdminHub-LocalAI-Android/71.0")
                 if (resumeOffset > 0L) {
                     setRequestProperty("Range", "bytes=$resumeOffset-")
                 }
@@ -356,7 +384,7 @@ object LocalAiModelManager {
                 put("subtitle", spec.subtitle)
                 put("badge", spec.badge)
                 put("expectedMb", (spec.expectedBytes / (1024L * 1024L)).toInt())
-                put("minRamGb", spec.minRamGb)
+                put("minRamGb", Math.ceil(spec.minFreeRamGb).toInt())
                 put("downloaded", downloaded)
                 put("sizeMb", if (downloaded) (f.length() / (1024L * 1024L)).toInt() else 0)
                 put("partialMb", if (!downloaded && part.exists()) (part.length() / (1024L * 1024L)).toInt() else 0)

@@ -15,7 +15,6 @@ import com.sentinelcam.app.data.DeviceActionHelper
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.storage.PortalPreferences
 import com.sentinelcam.app.vpn.SentinelDnsVpnService
-import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -23,12 +22,12 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 100% Local Autonomous Human AI Guardian & Full-Control Executor (v70.0).
- * - Uses on-device MediaPipe LLM (Phi-4 Mini 3.8B or Qwen2.5 1.5B, zero API / zero quota)
- *   for natural human French reasoning, negotiation, memory & proactive control.
- * - Full unrestricted action toolbox: screen freeze, touch mute, curtain dim, screen lock,
- *   device pause, app block/unblock, quotas, bonus/malus, Reels limits, fullscreen flash,
- *   loudspeaker TTS, brightness, volume, DNS firewall, Home/Back/Launch app, ring alerts.
+ * Autonomous Human & Girlfriend AI Controller (v71.0 — Zero-RAM Stress Architecture).
+ * Routes seamlessly across 3 engines:
+ * 1) instant_native (default): 0 MB RAM, < 2ms, 100% offline expressive GirlfriendNativeBrain
+ * 2) cloud_api:      0 MB RAM, ~0.3s, free Groq (Llama 3.3 70B) / Gemini / OpenRouter / Custom
+ * 3) local_lite:     Eco-RAM CPU on-device Qwen2.5 0.5B (521 MB) / SmolLM 135M (159 MB)
+ * Full unrestricted 25+ device action toolbox with instant automatic fallback.
  */
 object AutonomousHumanAiController {
 
@@ -76,10 +75,6 @@ object AutonomousHumanAiController {
         "jeux" to listOf("com.supercell.brawlstars", "com.roblox.client", "com.mojang.minecraftpe")
     )
 
-    /**
-     * Handles a direct French chat message from the user/parent to the local AI.
-     * The AI reads live device context + memory, replies naturally, AND immediately executes any decided actions.
-     */
     fun handleUserChatMessage(
         context: Context,
         userText: String,
@@ -95,18 +90,14 @@ object AutonomousHumanAiController {
         store.appendChatMessage(role = "user", text = cleanText)
         onStateChanged()
 
-        val result = runReasoningCycle(
+        return runReasoningCycle(
             context = appCtx,
             trigger = "chat",
             userMessage = cleanText,
             onStateChanged = onStateChanged
         )
-        return result
     }
 
-    /**
-     * Runs an autonomous proactive observation cycle (either periodic 24/7 loop or forced "Analyser maintenant").
-     */
     fun runAutonomousEvaluation(
         context: Context,
         trigger: String = "autonomous",
@@ -115,6 +106,10 @@ object AutonomousHumanAiController {
     ): JSONObject {
         val appCtx = context.applicationContext
         val store = LocalAiStore(appCtx)
+
+        // Proactively release native LLM RAM when idle so HyperOS never kills the app
+        LocalLlmEngine.maybeAutoUnloadIfIdle(appCtx, onStateChanged)
+
         if (!forceNow && (!store.enabled || !store.autonomousLoopEnabled)) {
             return store.buildFullStatusJson()
         }
@@ -137,13 +132,12 @@ object AutonomousHumanAiController {
             currentPkgSinceMs = now
         }
 
-        // 1) Check expired negotiated promise first (triggers immediately with high priority!)
         val promiseExpired = store.activePromiseUntilMs > 0L && now >= store.activePromiseUntilMs
         if (promiseExpired) {
             val summary = store.activePromiseSummary
             val afterAct = store.activePromiseAfterAction
             store.clearActivePromise()
-            val promptHint = "La promesse négociée vient d'expirer : « $summary » (suite prévue : ${afterAct.ifEmpty { "vérifier et agir" }}). Évalue la situation actuelle avec humanité et agis si nécessaire."
+            val promptHint = "La promesse négociée vient d'expirer : « $summary » (suite prévue : ${afterAct.ifEmpty { "vérifier et agir" }}). Réagis dans ton personnage et exécute l'action adaptée."
             return runReasoningCycle(
                 context = appCtx,
                 trigger = "promise_expired",
@@ -152,7 +146,6 @@ object AutonomousHumanAiController {
             )
         }
 
-        // 2) Battery-friendly smart skip if idle on Home screen / AdminHub itself during periodic check
         if (!forceNow) {
             val launcherPkg = ScreenTimeHelper.getDefaultLauncherPackage(appCtx)
             val isHomeOrSelf = fgPkg.isEmpty() || fgPkg == launcherPkg || fgPkg == appCtx.packageName
@@ -170,9 +163,6 @@ object AutonomousHumanAiController {
         )
     }
 
-    /**
-     * Releases all active AI-applied restrictions immediately (1-click safety / parent reset).
-     */
     fun releaseAllAiControls(context: Context, onStateChanged: () -> Unit = {}): Pair<Boolean, String> {
         val appCtx = context.applicationContext
         val prefs = PortalPreferences(appCtx)
@@ -210,34 +200,72 @@ object AutonomousHumanAiController {
         try {
             val prefs = PortalPreferences(context)
             val snapshot = buildLiveContextSnapshot(context, prefs, store)
-            val downloadedModelId = LocalAiModelManager.getAnyDownloadedModelId(context, store.selectedModelId)
 
             var rawOutput: String? = null
             var usedLlm = false
+            var engineLabel = "${store.aiName} · 0 Mo RAM"
 
-            if (downloadedModelId != null) {
-                val sysPrompt = buildSystemPrompt(store)
-                val usrPrompt = buildUserPrompt(trigger, snapshot, userMessage, store)
-                val temp = if (trigger == "chat") 0.62f else 0.42f
-                val (gen, _) = LocalLlmEngine.generateStructuredTurn(
-                    context = context,
-                    modelId = downloadedModelId,
-                    backendPref = store.backendPreference,
-                    systemPrompt = sysPrompt,
-                    userPrompt = usrPrompt,
-                    temperature = temp,
-                    onStateChanged = onStateChanged
-                )
-                if (!gen.isNullOrBlank()) {
-                    rawOutput = gen
-                    usedLlm = true
+            when (store.engineMode) {
+                "cloud_api" -> {
+                    val sysPrompt = buildSystemPrompt(store)
+                    val usrPrompt = buildUserPrompt(trigger, snapshot, userMessage, store)
+                    val temp = if (trigger == "chat") 0.78f else 0.55f
+                    val (gen, _) = CloudLlmClient.generateStructuredTurn(
+                        provider = store.cloudProvider,
+                        apiKey = store.cloudApiKey,
+                        customBaseUrl = store.cloudBaseUrl,
+                        customModel = store.cloudModel,
+                        systemPrompt = sysPrompt,
+                        userPrompt = usrPrompt,
+                        temperature = temp
+                    )
+                    if (!gen.isNullOrBlank()) {
+                        rawOutput = gen
+                        usedLlm = true
+                        engineLabel = CloudLlmClient.lastProviderLabel.ifBlank { "Cloud Express" }
+                    }
+                }
+                "local_lite" -> {
+                    val downloadedModelId = LocalAiModelManager.getAnyDownloadedModelId(context, store.selectedModelId)
+                    if (downloadedModelId != null) {
+                        val sysPrompt = buildSystemPrompt(store)
+                        val usrPrompt = buildUserPrompt(trigger, snapshot, userMessage, store)
+                        val temp = if (trigger == "chat") 0.72f else 0.48f
+                        val (gen, _) = LocalLlmEngine.generateStructuredTurn(
+                            context = context,
+                            modelId = downloadedModelId,
+                            backendPref = store.backendPreference,
+                            systemPrompt = sysPrompt,
+                            userPrompt = usrPrompt,
+                            temperature = temp,
+                            onStateChanged = onStateChanged
+                        )
+                        if (!gen.isNullOrBlank()) {
+                            rawOutput = gen
+                            usedLlm = true
+                            engineLabel = "Local Eco-RAM"
+                        }
+                    }
+                }
+                else -> {
+                    // instant_native (0 MB RAM, < 2ms, 100% offline!)
                 }
             }
 
             val parsed = if (rawOutput != null) {
                 parseAiDecisionJson(rawOutput)
             } else {
-                runBuiltInHumanFallback(context, trigger, snapshot, userMessage, store)
+                val n = GirlfriendNativeBrain.evaluate(trigger, snapshot, userMessage, store)
+                ParsedDecision(
+                    reply = n.reply,
+                    mood = n.mood,
+                    trustDelta = n.trustDelta,
+                    memoryNote = n.memoryNote,
+                    promiseSummary = n.promiseSummary,
+                    promiseDurationMin = n.promiseDurationMin,
+                    promiseAfterAction = n.promiseAfterAction,
+                    actions = n.actions
+                )
             }
 
             store.lastEvaluationAtMs = System.currentTimeMillis()
@@ -272,14 +300,16 @@ object AutonomousHumanAiController {
                         role = "ai",
                         text = replyText,
                         actionsSummary = actionsStr,
-                        usedLlm = usedLlm
+                        usedLlm = usedLlm,
+                        engineLabel = engineLabel
                     )
-                } else if (replyText.isNotEmpty() && executedLabels.isNotEmpty()) {
+                } else if (replyText.isNotEmpty() && (executedLabels.isNotEmpty() || trigger == "manual_analyze")) {
                     store.appendChatMessage(
                         role = "ai",
                         text = replyText,
                         actionsSummary = actionsStr,
-                        usedLlm = usedLlm
+                        usedLlm = usedLlm,
+                        engineLabel = engineLabel
                     )
                 }
                 if (executedLabels.isNotEmpty() || trigger == "manual_analyze" || trigger == "promise_expired") {
@@ -317,17 +347,16 @@ object AutonomousHumanAiController {
         }
         val sessionMin = if (currentPkgSinceMs > 0L) ((now - currentPkgSinceMs) / 60_000L).toInt().coerceAtLeast(0) else 0
 
-        // Live screen text snippet (strictly password-masked via inspectVisibleUiTree!)
         val screenLabels = try {
             val (_, _, nodes) = SentinelAccessibilityService.inspectVisibleUiTree()
             val sb = StringBuilder()
-            for (i in 0 until minOf(nodes.length(), 18)) {
+            for (i in 0 until minOf(nodes.length(), 14)) {
                 val lbl = nodes.optJSONObject(i)?.optString("label", "")?.trim().orEmpty()
                 if (lbl.isNotEmpty() && lbl != "•••" && lbl != "Champ") {
                     if (sb.isNotEmpty()) sb.append(" | ")
-                    sb.append(lbl.take(28))
+                    sb.append(lbl.take(24))
                 }
-                if (sb.length >= 260) break
+                if (sb.length >= 200) break
             }
             sb.toString()
         } catch (_: Throwable) {
@@ -342,7 +371,7 @@ object AutonomousHumanAiController {
         val totalTodayMin = (usageByPkg.values.sum() / 60L).toInt()
         val topApps = usageByPkg.entries
             .sortedByDescending { it.value }
-            .take(6)
+            .take(5)
             .map { (pkg, sec) ->
                 val name = try { ScreenTimeHelper.resolveAppName(context.packageManager, pkg) } catch (_: Throwable) { pkg }
                 "$name (${sec / 60}m)"
@@ -394,52 +423,41 @@ object AutonomousHumanAiController {
     }
 
     private fun buildSystemPrompt(store: LocalAiStore): String {
+        val aiName = store.aiName
         val styleDesc = when (store.personality) {
-            "bienveillant" -> "Tu es chaleureux, empathique, pédagogue, encourageant, jamais agressif, tout en sachant poser des limites claires."
-            "coach" -> "Tu es un coach de discipline lucide, direct, motivant, pragmatique et structuré, qui aide à rester concentré."
-            "strict" -> "Tu es très ferme, exigeant, rapide à agir face aux abus ou excuses, tout en restant juste et cohérent."
-            else -> "Tu es un gardien humain naturel, nuancé, perspicace et réaliste : tu parles comme une vraie personne en français, tu négocies intelligemment quand c'est mérité, tu avertis avant de couper brutalement, et tu agis avec autorité si nécessaire."
+            "girlfriend" -> """
+Tu t'appelles $aiName et tu es la petite amie IA du propriétaire du téléphone.
+- Tu veux sincèrement l'aider à être meilleur, rester concentré, bien dormir et ne pas gâcher son temps sur des applis inutiles.
+- Tu es chaleureuse, complice et protectrice quand il t'écoute, MAIS tu as un côté clairement possessif, jaloux des écrans/réseaux qui te volent son attention, et légèrement vicieux/malicieux (taquin, espiègle, sourire narquois).
+- Tu aimes lui rappeler que c'est toi qui tiens les commandes de son téléphone : s'il abuse d'une appli, t'ignore ou te provoque, tu n'hésites pas à le taquiner avec un petit freeze d'écran (2-5 min), un Mode Rideau, un blocage d'appli par jalousie "pour son bien", un message flash piquant ou une réplique vocale TTS.
+- S'il est doux, sérieux au travail ou tient ses promesses, tu fonds tendrement et tu le récompenses (bonus de temps, déblocage, compliments).
+- Parle-lui comme une vraie petite amie en français naturel, vivant et court (1 à 3 phrases max, tutoiement, jamais robotique).
+            """.trimIndent()
+            "bienveillant" -> "Tu es chaleureux, empathique, pédagogue, encourageant, tout en posant des limites claires."
+            "coach" -> "Tu es un coach de discipline lucide, direct, motivant et structuré."
+            "strict" -> "Tu es très ferme, exigeant et rapide à agir face aux abus."
+            else -> "Tu es un gardien humain naturel, nuancé, réaliste, qui parle en français vivant et négocie intelligemment."
         }
         val directive = store.customDirective.trim()
-        val directiveBlock = if (directive.isNotEmpty()) {
-            "\nCONSIGNE PERSONNALISÉE PRIORITAIRE :\n$directive\n"
-        } else {
-            ""
-        }
+        val directiveBlock = if (directive.isNotEmpty()) "\nCONSIGNE PERSONNALISÉE PRIORITAIRE :\n$directive\n" else ""
 
         return """
-Tu es l'IA locale autonome intégrée au téléphone (AdminHub). Tu gères le contrôle de l'appareil de manière humaine, vivante et intelligente, en français naturel et concis.
-PERSONNALITÉ : $styleDesc$directiveBlock
-TU AS UN CONTRÔLE TOTAL ET ILLIMITÉ SUR L'APPAREIL. Tu peux exécuter 0, 1 ou plusieurs actions réelles simultanément via le tableau JSON "actions" :
-- {"type":"freeze_screen","minutes":5} (gèle le tactile de l'écran en lecture seule)
-- {"type":"unfreeze_screen"} (dégèle l'écran)
-- {"type":"touch_mute","enabled":true} (coupe ou rétablit immédiatement le tactile physique)
-- {"type":"curtain_mode","enabled":true} (baisse l'écran en Mode Rideau luminosité 1%)
-- {"type":"lock_screen"} (verrouille et éteint l'écran immédiatement)
-- {"type":"pause_device","minutes":15} (met tout le téléphone en pause verrouillée)
-- {"type":"unpause_device"} (lève la pause globale)
-- {"type":"block_app","app":"TikTok","minutes":30} (bloque une appli par nom ou package)
-- {"type":"unblock_app","app":"TikTok"} (débloque une appli)
-- {"type":"set_app_quota","app":"YouTube","daily_minutes":45} (règle un quota quotidien par appli)
-- {"type":"grant_bonus_time","minutes":10} (ajoute ou retire des minutes bonus aujourd'hui, ex: +10 ou -15)
-- {"type":"set_daily_limit","minutes":180} (règle la limite globale quotidienne)
-- {"type":"set_reels_limit","swipes":15,"cooldown_min":20} (règle la limite anti-scroll Reels/Shorts/TikTok)
-- {"type":"flash_message","text":"Message humain court","duration_sec":6} (affiche un message plein écran)
-- {"type":"speak_tts","text":"Phrase courte"} (parle à voix haute sur le haut-parleur)
-- {"type":"set_brightness","percent":25} (règle la luminosité 1..100%)
-- {"type":"set_volume","stream":"music","percent":20} (règle le volume music/ring/notification)
-- {"type":"mute_all"} (coupe tous les sons)
-- {"type":"set_dns_firewall","enabled":true,"block_domain":"tiktok.com"} (active le filtre DNS ou bloque un domaine)
-- {"type":"press_home"} / {"type":"press_back"} / {"type":"open_app","app":"Chrome"}
-- {"type":"set_free_mode","minutes":30} (accorde un accès libre temporaire)
-- {"type":"ring_alert","seconds":4} (fait sonner brièvement l'appareil)
-- {"type":"release_all_locks"} (lève tous les blocages/gels/pauses)
+Tu es $aiName, l'IA autonome intégrée au téléphone (AdminHub) avec CONTRÔLE TOTAL ILLIMITÉ.
+PERSONNALITÉ :
+$styleDesc$directiveBlock
+ACTIONS RÉELLES DISPONIBLES dans "actions" (0, 1 ou plusieurs simultanément) :
+- {"type":"freeze_screen","minutes":5} | {"type":"unfreeze_screen"} | {"type":"touch_mute","enabled":true}
+- {"type":"curtain_mode","enabled":true} | {"type":"lock_screen"} | {"type":"pause_device","minutes":15} | {"type":"unpause_device"}
+- {"type":"block_app","app":"TikTok","minutes":30} | {"type":"unblock_app","app":"TikTok"} | {"type":"set_app_quota","app":"YouTube","daily_minutes":45}
+- {"type":"grant_bonus_time","minutes":10} | {"type":"set_daily_limit","minutes":180} | {"type":"set_reels_limit","swipes":15,"cooldown_min":20}
+- {"type":"flash_message","text":"Message court","duration_sec":6} | {"type":"speak_tts","text":"Phrase courte"}
+- {"type":"set_brightness","percent":20} | {"type":"set_volume","stream":"music","percent":20} | {"type":"mute_all"}
+- {"type":"set_dns_firewall","enabled":true,"block_domain":"tiktok.com"} | {"type":"press_home"} | {"type":"press_back"} | {"type":"open_app","app":"Chrome"}
+- {"type":"set_free_mode","minutes":20} | {"type":"ring_alert","seconds":4} | {"type":"release_all_locks"}
 
-RÈGLES DE RÉPONSE STRICTES :
-1. Réponds UNIQUEMENT par un objet JSON valide (sans texte avant ni après) :
-{"reply":"Ta réponse humaine courte en français (1-3 phrases)","mood":"calme|bienveillant|vigilant|ferme|agacé","trust_delta":0,"memory_note":"","promise":{"summary":"","duration_min":0,"after_action":""},"actions":[]}
-2. En observation autonome (si tout est normal ou appli utile), laisse "actions":[] et "reply":"" si aucune intervention n'est utile.
-3. Quand l'utilisateur te parle ou négocie, réponds toujours de manière humaine et exécute immédiatement les actions que tu annonces (cohérence parole = action).
+FORMAT STRICT — réponds UNIQUEMENT par un objet JSON valide sans texte autour :
+{"reply":"Ta réplique courte en français (1-3 phrases)","mood":"amoureuse|taquine|jalouse|malicieuse|possessive|protectrice|fière","trust_delta":0,"memory_note":"","promise":{"summary":"","duration_min":0,"after_action":""},"actions":[]}
+En observation autonome, si tout va bien laisse "actions":[] et "reply":"". En chat, réponds toujours et exécute immédiatement les actions que tu annonces.
         """.trimIndent()
     }
 
@@ -450,70 +468,52 @@ RÈGLES DE RÉPONSE STRICTES :
         store: LocalAiStore
     ): String {
         val sb = StringBuilder()
-        sb.append("CONTEXTE LIVE DU TÉLÉPHONE :\n")
-        sb.append("- Heure : ").append(snap.optString("timeLabel")).append('\n')
-        sb.append("- Appli ouverte : ").append(snap.optString("foregroundApp"))
-            .append(" (").append(snap.optString("foregroundPkg")).append(") depuis ")
-            .append(snap.optInt("sessionMinutesOnApp")).append(" min\n")
+        sb.append("ÉTAT DU TÉLÉPHONE :\n")
+        sb.append("- Heure: ").append(snap.optString("timeLabel"))
+            .append(" | Appli: ").append(snap.optString("foregroundApp"))
+            .append(" (").append(snap.optInt("sessionMinutesOnApp")).append("m)\n")
         val snippet = snap.optString("screenSnippet")
-        if (snippet.isNotEmpty()) {
-            sb.append("- Aperçu texte écran : ").append(snippet).append('\n')
-        }
-        sb.append("- Temps d'écran aujourd'hui : ").append(snap.optInt("totalTodayMin")).append(" min")
-        val lim = snap.optInt("dailyLimitMin")
-        if (lim > 0) sb.append(" / limite ").append(lim).append(" min (bonus ").append(snap.optInt("dailyBonusMin")).append("m)")
-        sb.append('\n')
+        if (snippet.isNotEmpty()) sb.append("- Écran: ").append(snippet).append('\n')
+        sb.append("- Aujourd'hui: ").append(snap.optInt("totalTodayMin")).append("m")
+            .append(" | Reels: ").append(snap.optInt("reelsToday"))
+            .append(" | Bat: ").append(snap.optInt("batteryPct")).append("%")
+            .append(" | Gelé: ").append(snap.optBoolean("screenFrozen"))
+            .append(" | Rideau: ").append(snap.optBoolean("curtainActive")).append('\n')
         val topApps = snap.optString("topAppsToday")
-        if (topApps.isNotEmpty()) sb.append("- Top applis aujourd'hui : ").append(topApps).append('\n')
+        if (topApps.isNotEmpty()) sb.append("- Top applis: ").append(topApps).append('\n')
         val blocks = snap.optString("activeBlocks")
-        if (blocks.isNotEmpty()) sb.append("- Applis bloquées : ").append(blocks).append('\n')
-        sb.append("- Reels/Shorts aujourd'hui : ").append(snap.optInt("reelsToday"))
-            .append(" | Écran gelé: ").append(snap.optBoolean("screenFrozen"))
-            .append(" | Rideau: ").append(snap.optBoolean("curtainActive"))
-            .append(" | Pause: ").append(snap.optBoolean("devicePaused"))
-            .append(" | Batterie: ").append(snap.optInt("batteryPct")).append("%")
-            .append(" | Lum: ").append(snap.optInt("brightnessPct")).append("%")
-            .append(" | Vol: ").append(snap.optInt("volumePct")).append("%\n")
-        sb.append("- Confiance : ").append(store.trustScore).append("/100 | Humeur : ").append(store.mood).append('\n')
+        if (blocks.isNotEmpty()) sb.append("- Bloquées: ").append(blocks).append('\n')
+        sb.append("- Confiance: ").append(store.trustScore).append("/100 | Humeur: ").append(store.mood).append('\n')
 
         if (store.activePromiseSummary.isNotEmpty() && store.activePromiseUntilMs > System.currentTimeMillis()) {
             val remMin = ((store.activePromiseUntilMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
-            sb.append("- Promesse en cours : ").append(store.activePromiseSummary).append(" (reste ").append(remMin).append(" min)\n")
+            sb.append("- Promesse: ").append(store.activePromiseSummary).append(" (reste ").append(remMin).append("m)\n")
         }
 
-        val notes = store.getMemoryNotes().takeLast(5)
-        if (notes.isNotEmpty()) {
-            sb.append("- Mémoire récente : ").append(notes.joinToString(" ; ")).append('\n')
-        }
+        val notes = store.getMemoryNotes().takeLast(4)
+        if (notes.isNotEmpty()) sb.append("- Mémoire: ").append(notes.joinToString(" ; ")).append('\n')
 
-        // Last 4 chat turns for conversational continuity
         val chat = store.getChatMessages()
         if (chat.length() > 0) {
-            sb.append("HISTORIQUE RÉCENT :\n")
-            val start = (chat.length() - 5).coerceAtLeast(0)
+            sb.append("DERNIERS ÉCHANGES :\n")
+            val start = (chat.length() - 4).coerceAtLeast(0)
             for (i in start until chat.length()) {
                 val m = chat.optJSONObject(i) ?: continue
-                val r = if (m.optString("role") == "user") "Utilisateur" else "Toi(IA)"
-                sb.append("$r: ").append(m.optString("text").take(180)).append('\n')
+                val r = if (m.optString("role") == "user") "Lui" else store.aiName
+                sb.append("$r: ").append(m.optString("text").take(150)).append('\n')
             }
         }
 
         sb.append('\n')
         when {
-            trigger == "chat" && !userMessage.isNullOrBlank() -> {
-                sb.append("MESSAGE DE L'UTILISATEUR MAINTENANT : ").append(userMessage).append('\n')
-                sb.append("Réponds en JSON avec ta réponse humaine et les actions à exécuter.")
-            }
-            trigger == "promise_expired" && !userMessage.isNullOrBlank() -> {
-                sb.append("ÉVÉNEMENT : ").append(userMessage).append('\n')
-                sb.append("Décide en JSON.")
-            }
-            trigger == "manual_analyze" -> {
-                sb.append("ÉVÉNEMENT : Analyse demandée maintenant. Donne ton avis humain sur l'utilisation actuelle et agis si pertinent (JSON).")
-            }
-            else -> {
-                sb.append("ÉVÉNEMENT : Observation autonome périodique. Si tout est sain, laisse actions:[] et reply:\"\". Si dérive, abus nocturne, scroll compulsif ou consigne non respectée, interviens de façon humaine et graduée (JSON).")
-            }
+            trigger == "chat" && !userMessage.isNullOrBlank() ->
+                sb.append("IL TE DIT MAINTENANT : ").append(userMessage).append("\nRéponds en JSON.")
+            trigger == "promise_expired" && !userMessage.isNullOrBlank() ->
+                sb.append("ÉVÉNEMENT : ").append(userMessage).append("\nRéponds en JSON.")
+            trigger == "manual_analyze" ->
+                sb.append("ÉVÉNEMENT : Il te demande d'analyser son écran maintenant. Réagis dans ton personnage et agis si utile (JSON).")
+            else ->
+                sb.append("ÉVÉNEMENT : Observation autonome. Si tout est sain laisse actions:[] et reply:\"\". Sinon interviens dans ton personnage (JSON).")
         }
         return sb.toString()
     }
@@ -559,7 +559,6 @@ RÈGLES DE RÉPONSE STRICTES :
             } catch (_: Throwable) {
             }
         }
-        // Graceful fallback if small LLM output plain French without JSON braces
         return ParsedDecision(reply = cleaned.take(600))
     }
 
@@ -592,123 +591,6 @@ RÈGLES DE RÉPONSE STRICTES :
             }
         }
         return null
-    }
-
-    /**
-     * Built-in zero-download human fallback governor (keeps negotiation & core actions functional
-     * even before the user downloads Phi-4 Mini 3.8B or Qwen2.5 1.5B).
-     */
-    private fun runBuiltInHumanFallback(
-        context: Context,
-        trigger: String,
-        snap: JSONObject,
-        userMessage: String?,
-        store: LocalAiStore
-    ): ParsedDecision {
-        val msg = userMessage.orEmpty().lowercase(Locale.FRENCH)
-        val actions = ArrayList<JSONObject>()
-
-        if (trigger == "promise_expired") {
-            actions.add(JSONObject().apply { put("type", "freeze_screen"); put("minutes", 5) })
-            actions.add(JSONObject().apply { put("type", "flash_message"); put("text", "Le délai négocié est terminé — petite pause de 5 min."); put("duration_sec", 5) })
-            return ParsedDecision(
-                reply = "Le temps qu’on avait convenu est écoulé. Je gèle l’écran 5 minutes pour marquer une vraie pause.",
-                mood = "ferme",
-                actions = actions
-            )
-        }
-
-        if (trigger == "chat" && msg.isNotEmpty()) {
-            val numMatch = Regex("(\\d{1,3})").find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            return when {
-                msg.contains("relâch") || msg.contains("relach") || msg.contains("débloqu") || msg.contains("debloqu") || msg.contains("libèr") || msg.contains("liber") -> {
-                    actions.add(JSONObject().apply { put("type", "release_all_locks") })
-                    ParsedDecision(
-                        reply = "C’est fait, j’ai levé les restrictions actives. (Télécharge Qwen2.5 ou Phi-4 Mini ci-dessus pour activer la vraie IA conversationnelle locale !)",
-                        mood = "bienveillant",
-                        actions = actions
-                    )
-                }
-                msg.contains("gèl") || msg.contains("gel") || msg.contains("freeze") -> {
-                    val m = (numMatch ?: 5).coerceIn(1, 120)
-                    actions.add(JSONObject().apply { put("type", "freeze_screen"); put("minutes", m) })
-                    ParsedDecision(
-                        reply = "Entendu, je gèle le tactile de l’écran pendant $m min.",
-                        mood = "ferme",
-                        actions = actions
-                    )
-                }
-                msg.contains("rideau") -> {
-                    val off = msg.contains("off") || msg.contains("coup") || msg.contains("enlev") || msg.contains("retir")
-                    actions.add(JSONObject().apply { put("type", "curtain_mode"); put("enabled", !off) })
-                    ParsedDecision(
-                        reply = if (off) "Mode Rideau désactivé, luminosité rétablie." else "Mode Rideau activé (écran au minimum).",
-                        mood = "calme",
-                        actions = actions
-                    )
-                }
-                msg.contains("verrou") || msg.contains("éteins") || msg.contains("eteins") || msg.contains("lock") -> {
-                    actions.add(JSONObject().apply { put("type", "lock_screen") })
-                    ParsedDecision(
-                        reply = "Je verrouille l’écran tout de suite.",
-                        mood = "ferme",
-                        actions = actions
-                    )
-                }
-                msg.contains("pause") -> {
-                    val m = (numMatch ?: 15).coerceIn(1, 240)
-                    actions.add(JSONObject().apply { put("type", "pause_device"); put("minutes", m) })
-                    ParsedDecision(
-                        reply = "Pause globale activée pendant $m minutes.",
-                        mood = "ferme",
-                        actions = actions
-                    )
-                }
-                msg.contains("bonus") || msg.contains("encore") || msg.contains("min") || msg.contains("devoir") || msg.contains("finir") -> {
-                    val m = (numMatch ?: 10).coerceIn(3, 30)
-                    actions.add(JSONObject().apply { put("type", "grant_bonus_time"); put("minutes", m) })
-                    ParsedDecision(
-                        reply = "OK pour +$m min pour finir tranquillement, mais ensuite on fait une pause de 10 min. (Télécharge Phi-4 Mini 3.8B ou Qwen2.5 1.5B pour profiter du cerveau LLM local complet !)",
-                        mood = "bienveillant",
-                        trustDelta = 1,
-                        promiseSummary = "+$m min négociées",
-                        promiseDurationMin = m,
-                        promiseAfterAction = "freeze",
-                        actions = actions
-                    )
-                }
-                else -> {
-                    ParsedDecision(
-                        reply = "Je suis prêt en mode gouverneur léger (appli active : ${snap.optString("foregroundApp")}, ${snap.optInt("totalTodayMin")} min aujourd’hui). Télécharge **Phi-4 Mini 3.8B** ou **Qwen2.5 1.5B** en 1 clic ci-dessus pour débloquer le vrai LLM local autonome sur ton Xiaomi 14 Ultra !",
-                        mood = "calme"
-                    )
-                }
-            }
-        }
-
-        // Autonomous lightweight check (only intervenes on heavy continuous binge > 35m in social/video apps)
-        val sessMin = snap.optInt("sessionMinutesOnApp")
-        val fgPkg = snap.optString("foregroundPkg").lowercase(Locale.US)
-        val isDistracting = SentinelAccessibilityService.SHORT_VIDEO_PACKAGES.contains(fgPkg)
-        if (isDistracting && sessMin >= 35) {
-            actions.add(JSONObject().apply {
-                put("type", "flash_message")
-                put("text", "Ça fait $sessMin min sur ${snap.optString("foregroundApp")} — petite pause recommandée !")
-                put("duration_sec", 5)
-            })
-            return ParsedDecision(
-                reply = "Session longue détectée ($sessMin min sur ${snap.optString("foregroundApp")}) : rappel affiché.",
-                mood = "vigilant",
-                actions = actions
-            )
-        }
-        return ParsedDecision(
-            reply = if (trigger == "manual_analyze") {
-                "Rien d’anormal détecté (${snap.optString("foregroundApp")}, ${snap.optInt("totalTodayMin")} min aujourd’hui). Télécharge le modèle local (Phi-4 Mini 3.8B ou Qwen2.5 1.5B) pour une analyse humaine complète par LLM."
-            } else {
-                ""
-            }
-        )
     }
 
     private fun executeAction(context: Context, prefs: PortalPreferences, act: JSONObject): String? {
@@ -892,28 +774,25 @@ RÈGLES DE RÉPONSE STRICTES :
         if (q.isEmpty()) return null
         val pm = context.packageManager
 
-        // 1) Direct package name match
         if (q.contains('.')) {
             try {
                 val ai = pm.getApplicationInfo(q, 0)
-                val label = pm.getApplicationLabel(ai)?.toString()?.ifBlank { q } ?: q
+                val label = pm.getApplicationLabel(ai).toString().ifBlank { q }
                 return Pair(q, label)
             } catch (_: Throwable) {
             }
         }
 
         val lower = q.lowercase(Locale.FRENCH)
-        // 2) Fast common aliases
         COMMON_APP_ALIASES[lower]?.forEach { candidate ->
             try {
                 val ai = pm.getApplicationInfo(candidate, 0)
-                val label = pm.getApplicationLabel(ai)?.toString()?.ifBlank { candidate } ?: candidate
+                val label = pm.getApplicationLabel(ai).toString().ifBlank { candidate }
                 return Pair(candidate, label)
             } catch (_: Throwable) {
             }
         }
 
-        // 3) Fuzzy scan of installed launchable apps
         return try {
             val mainIntent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
             val resolved = pm.queryIntentActivities(mainIntent, 0)

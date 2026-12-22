@@ -1953,6 +1953,7 @@ export interface LocalAiChatMessage {
   text: string;
   actionsSummary?: string;
   usedLlm?: boolean;
+  engineLabel?: string;
   timestamp: number;
 }
 
@@ -1966,6 +1967,10 @@ export interface LocalAiDecisionItem {
   usedLlm?: boolean;
 }
 
+export type LocalAiEngineMode = 'instant_native' | 'cloud_api' | 'local_lite';
+export type LocalAiCloudProvider = 'groq' | 'gemini' | 'openrouter' | 'custom';
+export type LocalAiPersonality = 'girlfriend' | 'humain' | 'bienveillant' | 'coach' | 'strict';
+
 export interface CmdLocalAiMsg {
   type: 'CMD_LOCAL_AI';
   requestId: string;
@@ -1977,6 +1982,8 @@ export interface CmdLocalAiMsg {
     | 'delete_model'
     | 'load_model'
     | 'unload_model'
+    | 'test_cloud'
+    | 'cleanup_legacy_models'
     | 'chat'
     | 'analyze_now'
     | 'release_all'
@@ -1986,10 +1993,16 @@ export interface CmdLocalAiMsg {
   enabled?: boolean;
   autonomousLoopEnabled?: boolean;
   allowFullControl?: boolean;
+  engineMode?: LocalAiEngineMode;
+  aiName?: string;
+  cloudProvider?: LocalAiCloudProvider;
+  cloudApiKey?: string;
+  cloudModel?: string;
+  cloudBaseUrl?: string;
   selectedModelId?: string;
   modelId?: string;
   backendPreference?: 'auto' | 'cpu' | 'gpu';
-  personality?: 'humain' | 'bienveillant' | 'coach' | 'strict';
+  personality?: LocalAiPersonality;
   customDirective?: string;
   checkIntervalSec?: number;
   text?: string;
@@ -2002,9 +2015,16 @@ export interface DataLocalAiStatusMsg {
   enabled: boolean;
   autonomousLoopEnabled: boolean;
   allowFullControl: boolean;
+  engineMode?: LocalAiEngineMode;
+  aiName?: string;
+  cloudProvider?: LocalAiCloudProvider;
+  hasCloudApiKey?: boolean;
+  cloudApiKeyHint?: string;
+  cloudModel?: string;
+  cloudBaseUrl?: string;
   selectedModelId: string;
   backendPreference: 'auto' | 'cpu' | 'gpu';
-  personality: 'humain' | 'bienveillant' | 'coach' | 'strict';
+  personality: LocalAiPersonality;
   customDirective: string;
   checkIntervalSec: number;
   trustScore: number;

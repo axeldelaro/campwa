@@ -4156,21 +4156,64 @@ class CameraForegroundService : Service() {
                 if (msg.has("enabled")) store.enabled = msg.optBoolean("enabled", store.enabled)
                 if (msg.has("autonomousLoopEnabled")) store.autonomousLoopEnabled = msg.optBoolean("autonomousLoopEnabled", store.autonomousLoopEnabled)
                 if (msg.has("allowFullControl")) store.allowFullControl = msg.optBoolean("allowFullControl", store.allowFullControl)
+                if (msg.has("engineMode")) {
+                    val em = msg.optString("engineMode", "").trim()
+                    if (em.isNotEmpty()) store.engineMode = em
+                }
+                if (msg.has("aiName")) {
+                    val n = msg.optString("aiName", "").trim()
+                    if (n.isNotEmpty()) store.aiName = n
+                }
+                if (msg.has("cloudProvider")) {
+                    val cp = msg.optString("cloudProvider", "").trim()
+                    if (cp.isNotEmpty()) store.cloudProvider = cp
+                }
+                if (msg.has("cloudApiKey")) {
+                    store.cloudApiKey = msg.optString("cloudApiKey", "")
+                }
+                if (msg.has("cloudModel")) {
+                    store.cloudModel = msg.optString("cloudModel", "")
+                }
+                if (msg.has("cloudBaseUrl")) {
+                    store.cloudBaseUrl = msg.optString("cloudBaseUrl", "")
+                }
                 if (msg.has("selectedModelId")) {
                     val mId = msg.optString("selectedModelId", "").trim()
                     if (mId.isNotEmpty()) store.selectedModelId = mId
                 }
-                if (msg.has("backendPreference")) store.backendPreference = msg.optString("backendPreference", "auto")
-                if (msg.has("personality")) store.personality = msg.optString("personality", "humain")
+                if (msg.has("backendPreference")) store.backendPreference = msg.optString("backendPreference", "cpu")
+                if (msg.has("personality")) store.personality = msg.optString("personality", "girlfriend")
                 if (msg.has("customDirective")) store.customDirective = msg.optString("customDirective", "")
                 if (msg.has("checkIntervalSec")) store.checkIntervalSec = msg.optInt("checkIntervalSec", 90)
-                if (!store.enabled) {
+                if (!store.enabled || store.engineMode != "local_lite") {
                     LocalLlmEngine.unload { pushStatus() }
-                } else {
+                }
+                if (store.enabled) {
                     ensureLocalAiAutonomousLoopRunning()
                 }
                 pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", true, "Configuration IA Locale enregistrée.")
+                sendControlResult(channelId, reqId, "local_ai", true, "Configuration IA enregistrée.")
+            }
+            "test_cloud" -> {
+                val (ok, info) = com.sentinelcam.app.ai.CloudLlmClient.testConnection(
+                    provider = store.cloudProvider,
+                    apiKey = store.cloudApiKey,
+                    customBaseUrl = store.cloudBaseUrl,
+                    customModel = store.cloudModel
+                )
+                pushStatus()
+                sendControlResult(channelId, reqId, "local_ai", ok, info)
+            }
+            "cleanup_legacy_models" -> {
+                val n = LocalAiModelManager.cleanupLegacyHeavyModels(applicationContext)
+                pushStatus()
+                sendControlResult(
+                    channelId,
+                    reqId,
+                    "local_ai",
+                    true,
+                    if (n > 0) "$n ancien(s) modèle(s) lourd(s) supprimé(s)." else "Aucun ancien modèle lourd à nettoyer."
+                )
             }
             "download_model" -> {
                 val modelId = msg.optString("modelId", store.selectedModelId).ifBlank { store.selectedModelId }

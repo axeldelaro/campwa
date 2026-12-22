@@ -122,16 +122,17 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v70.0.${{ github.run_number }}
-          name: "AdminHub v70.0.${{ github.run_number }} — IA Locale Autonome Embarquée (Phi-4 Mini 3.8B / Qwen2.5 1.5B · 100 % Hors-Ligne & Sans Quota)"
+          tag_name: v71.0.${{ github.run_number }}
+          name: "AdminHub v71.0.${{ github.run_number }} — Chloé IA (Petite amie possessive & malicieuse · 0 Mo RAM Instantané / Cloud Gratuit / Eco-RAM)"
           body: |
-            ### AdminHub v70.0 (`v70.0.${{ github.run_number }}`)
+            ### AdminHub v71.0 (`v71.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, optimisé Snapdragon 8 Gen 3 / Xiaomi 14 Ultra `arm64-v8a` + OpenCL GPU).
+            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif, `versionCode 78`).
 
-            - **IA Locale Autonome Embarquée (`MediaPipe Tasks GenAI 0.10.35`, 0 € / 0 quota / 100 % hors-ligne)** : téléchargement résumable en 1 clic de **Phi-4 Mini 3.8B Q8** (`3,73 Go`, recommandé Xiaomi 14 Ultra 16 Go RAM) ou **Qwen2.5 1.5B Instruct Q8** (`1,52 Go`, ultra-rapide FR), avec accélération GPU Adreno / CPU XNNPACK.
-            - **Contrôle Total & Gestion Humaine 24h/24** : discussion et négociation naturelle en français, mémoire comportementale (confiance, humeur, promesses tenues), observation proactive de l’écran actif, et **exécution directe de toutes les actions système** (gel tactile de l’écran, coupure tactile, Mode Rideau, verrouillage, pause globale, blocage/quotas d’applis, bonus/malus temps, anti-scroll Reels, messages plein écran, voix TTS, luminosité, volume, pare-feu DNS, navigation/lancement d’applis).
-            - **Pilotable directement sur le téléphone ET à distance depuis la Console Web** (onglet `IA Locale` + journal transparent des décisions + bouton *Tout relâcher*, `versionCode 77`).
+            - **Zéro saturation RAM (Mode Instantané 0 Mo RAM par défaut)** : fonctionne dès l’ouverture en 2 ms sans téléchargement ni chargement RAM — fini les crashs mémoire HyperOS.
+            - **Cloud Express Gratuit (0 Mo RAM · 0,3 s)** : compatible en 1 clic avec **Groq Gratuit (Llama 3.3 70B)**, **Google Gemini 2.5 Flash**, **OpenRouter** ou API Custom OpenAI.
+            - **Mode Local Eco-RAM corrigé** : modèles ultra-légers **Qwen2.5 0.5B (521 Mo)** et **SmolLM 135M (159 Mo)** en mode CPU XNNPACK (`ekv1280`, `largeHeap`, auto-déchargement après 4 min d’inactivité) + bouton de nettoyage des anciens modèles lourds.
+            - **Personnalité « Petite amie » par défaut (Chloé)** : protectrice et aidante, taquine, jalouse des applis distrayantes et légèrement vicieuse/possessive — contrôle total illimité sur l’appareil (gel tactile, Mode Rideau, messages flash, voix TTS, blocages d’applis, bonus/malus, verrouillage).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false
