@@ -1919,6 +1919,115 @@ export interface DataRemoteClipboardMsg {
   ts: number;
 }
 
+export interface LocalAiModelItem {
+  id: string;
+  name: string;
+  subtitle: string;
+  badge: string;
+  expectedMb: number;
+  minRamGb: number;
+  downloaded: boolean;
+  sizeMb: number;
+  partialMb: number;
+}
+
+export interface LocalAiHardwareInfo {
+  models: LocalAiModelItem[];
+  recommendedModelId: string;
+  deviceModel: string;
+  totalRamGb: number;
+  availableRamGb: number;
+  freeStorageGb: number;
+  isDownloading: boolean;
+  downloadingModelId: string;
+  downloadProgressPct: number;
+  downloadedMb: number;
+  totalMb: number;
+  downloadSpeedMbSec: number;
+  downloadError?: string;
+}
+
+export interface LocalAiChatMessage {
+  id: string;
+  role: 'user' | 'ai' | 'system';
+  text: string;
+  actionsSummary?: string;
+  usedLlm?: boolean;
+  timestamp: number;
+}
+
+export interface LocalAiDecisionItem {
+  id: string;
+  timestamp: number;
+  trigger: string;
+  appName: string;
+  reasoning: string;
+  actions: string[];
+  usedLlm?: boolean;
+}
+
+export interface CmdLocalAiMsg {
+  type: 'CMD_LOCAL_AI';
+  requestId: string;
+  action:
+    | 'status'
+    | 'update_config'
+    | 'download_model'
+    | 'cancel_download'
+    | 'delete_model'
+    | 'load_model'
+    | 'unload_model'
+    | 'chat'
+    | 'analyze_now'
+    | 'release_all'
+    | 'clear_chat'
+    | 'clear_decisions'
+    | 'clear_memory';
+  enabled?: boolean;
+  autonomousLoopEnabled?: boolean;
+  allowFullControl?: boolean;
+  selectedModelId?: string;
+  modelId?: string;
+  backendPreference?: 'auto' | 'cpu' | 'gpu';
+  personality?: 'humain' | 'bienveillant' | 'coach' | 'strict';
+  customDirective?: string;
+  checkIntervalSec?: number;
+  text?: string;
+  ts: number;
+}
+
+export interface DataLocalAiStatusMsg {
+  type: 'DATA_LOCAL_AI_STATUS';
+  requestId: string;
+  enabled: boolean;
+  autonomousLoopEnabled: boolean;
+  allowFullControl: boolean;
+  selectedModelId: string;
+  backendPreference: 'auto' | 'cpu' | 'gpu';
+  personality: 'humain' | 'bienveillant' | 'coach' | 'strict';
+  customDirective: string;
+  checkIntervalSec: number;
+  trustScore: number;
+  mood: string;
+  lastEvaluationAtMs: number;
+  activePromiseSummary: string;
+  activePromiseUntilMs: number;
+  activePromiseAfterAction: string;
+  memoryNotes: string[];
+  chatMessages: LocalAiChatMessage[];
+  decisions: LocalAiDecisionItem[];
+  engineState: 'unloaded' | 'loading' | 'ready' | 'generating' | 'error';
+  loadedModelId: string;
+  activeBackend: string;
+  lastLatencyMs: number;
+  lastTokensPerSec: number;
+  engineError?: string;
+  hardware: LocalAiHardwareInfo;
+  ok?: boolean;
+  message?: string;
+  ts: number;
+}
+
 export interface DataRemoteScreenFrameMsg {
   type: 'DATA_REMOTE_SCREEN_FRAME';
   requestId: string;
@@ -2058,6 +2167,8 @@ export type SignalMessage =
   | DataRemoteScreenFrameMsg
   | DataRemoteUiTreeMsg
   | DataRemoteClipboardMsg
+  | CmdLocalAiMsg
+  | DataLocalAiStatusMsg
   | CmdFamilyChatMsg
   | DataFamilyChatMsg;
 

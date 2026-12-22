@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BatteryCharging,
+  Brain,
   Camera,
   CheckCircle2,
   Clock,
@@ -25,8 +26,11 @@ import {
 import { normalizePairingCode } from '../crypto/cryptoEngine';
 import { SentinelNative } from '../native/sentinelPlugin';
 import { AdminHubLogoMark } from './HeaderBar';
+import { LocalAiTab } from './LocalAiTab';
 import type {
   AppUsageEntry,
+  CmdLocalAiMsg,
+  DataLocalAiStatusMsg,
   DataScreenTimeMsg,
   FamilyChatMessageItem,
   NativePortalState,
@@ -86,8 +90,11 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
   const [pairMessage, setPairMessage] = useState<string | null>(null);
   const [confirmUnpairAsk, setConfirmUnpairAsk] = useState(false);
 
-  // Managed Device Clean 3-Tab State
-  const [activeTab, setActiveTab] = useState<'status' | 'chat' | 'device'>('status');
+  // Managed Device Clean 4-Tab State (+ On-Device Autonomous Local AI)
+  const [activeTab, setActiveTab] = useState<'status' | 'ai' | 'chat' | 'device'>('status');
+  const [setupShowLocalAi, setSetupShowLocalAi] = useState(false);
+  const [localAiStatus, setLocalAiStatus] = useState<DataLocalAiStatusMsg | null>(null);
+  const [localAiLoading, setLocalAiLoading] = useState(false);
   const [localScreenTime, setLocalScreenTime] = useState<DataScreenTimeMsg | null>(null);
   const [localLoading, setLocalLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -115,6 +122,34 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
     midnight.setHours(23, 59, 59, 999);
     return Math.max(5, Math.ceil((midnight.getTime() - now.getTime()) / 60_000));
   };
+
+  const handleLocalAiNativeAction = async (
+    opts: Omit<CmdLocalAiMsg, 'type' | 'requestId' | 'ts'>
+  ) => {
+    setLocalAiLoading(true);
+    try {
+      const next = await SentinelNative.localAiAction(opts);
+      setLocalAiStatus(next);
+      if (next.message && opts.action !== 'status') {
+        setFeedback({ ok: next.ok !== false, text: next.message });
+      }
+    } catch (e) {
+      setFeedback({
+        ok: false,
+        text: e instanceof Error ? e.message : 'Action IA Locale impossible.',
+      });
+    } finally {
+      setLocalAiLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    if (activeTab === 'ai' || setupShowLocalAi) {
+      void handleLocalAiNativeAction({ action: 'status' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, setupShowLocalAi, isNativeAndroid]);
 
   const handleSecretIconTap = () => {
     const now = Date.now();
@@ -1035,6 +1070,41 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
           </div>
         )}
 
+        {/* Direct On-Device Local AI Hub (works even standalone without pairing another device!) */}
+        <div className="sc-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setSetupShowLocalAi((v) => !v)}
+            className="flex w-full items-center justify-between gap-3 p-4 text-left transition hover:bg-gray-50 dark:hover:bg-white/[0.03]"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white sc-solid-white">
+                <Brain className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-gray-900 dark:text-white">
+                  IA Locale Autonome (100 % hors-ligne)
+                </div>
+                <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Télécharger le LLM sur cet appareil & piloter sans quota
+                </div>
+              </div>
+            </div>
+            <span className="shrink-0 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+              {setupShowLocalAi ? 'Masquer' : 'Ouvrir'}
+            </span>
+          </button>
+          {setupShowLocalAi && (
+            <div className="border-t border-gray-100 p-3 dark:border-white/[0.06]">
+              <LocalAiTab
+                status={localAiStatus}
+                loading={localAiLoading}
+                onAction={handleLocalAiNativeAction}
+              />
+            </div>
+          )}
+        </div>
+
         {renderEmergencyModal()}
       </div>
     );
@@ -1169,50 +1239,71 @@ export const AndroidEmitterView: React.FC<AndroidEmitterViewProps> = ({ isNative
         </div>
       )}
 
-      {/* Clean 3-Tab Navigation: Statut | Messages & SOS | Appareil */}
-      <div className="sc-segment grid-cols-3">
+      {/* Clean 4-Tab Navigation: Statut | IA Locale | Messages & SOS | Appareil */}
+      <div className="sc-segment grid-cols-4">
         <button
           type="button"
           onClick={() => setActiveTab('status')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
+          className={`flex items-center justify-center gap-1 rounded-lg py-2.5 text-[11px] font-semibold transition ${
             activeTab === 'status'
               ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
               : 'text-gray-600 dark:text-gray-300'
           }`}
         >
-          <LayoutDashboard className="h-3.5 w-3.5" />
-          <span>Statut</span>
+          <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Statut</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('ai')}
+          className={`flex items-center justify-center gap-1 rounded-lg py-2.5 text-[11px] font-semibold transition ${
+            activeTab === 'ai'
+              ? 'bg-white text-indigo-700 shadow-sm dark:bg-[#232a38] dark:text-indigo-300'
+              : 'text-gray-600 dark:text-gray-300'
+          }`}
+        >
+          <Brain className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+          <span className="truncate">IA Locale</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('chat')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
+          className={`flex items-center justify-center gap-1 rounded-lg py-2.5 text-[11px] font-semibold transition ${
             activeTab === 'chat'
               ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
               : 'text-gray-600 dark:text-gray-300'
           }`}
         >
-          <MessageCircleHeart className="h-3.5 w-3.5 text-rose-500" />
-          <span>SOS & Chat</span>
+          <MessageCircleHeart className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+          <span className="truncate">SOS</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('device')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold transition ${
+          className={`flex items-center justify-center gap-1 rounded-lg py-2.5 text-[11px] font-semibold transition ${
             activeTab === 'device'
               ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
               : 'text-gray-600 dark:text-gray-300'
           }`}
         >
-          <Smartphone className="h-3.5 w-3.5" />
-          <span>Appareil</span>
+          <Smartphone className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Appareil</span>
           {(missingOsSteps.length > 0 || needsDeviceAdmin) && (
-            <span className="sc-tabular rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white sc-solid-white">
+            <span className="sc-tabular rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white sc-solid-white">
               {missingOsSteps.length + (needsDeviceAdmin ? 1 : 0)}
             </span>
           )}
         </button>
       </div>
+
+      {/* TAB IA LOCALE AUTONOME */}
+      {activeTab === 'ai' && (
+        <LocalAiTab
+          status={localAiStatus}
+          loading={localAiLoading}
+          onAction={handleLocalAiNativeAction}
+        />
+      )}
 
       {/* TAB 1: STATUT (SCREEN TIME, POLICIES & RESTRICTED APPS) */}
       {activeTab === 'status' && (

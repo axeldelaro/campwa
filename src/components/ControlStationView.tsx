@@ -6,6 +6,7 @@ import {
   Battery,
   BatteryCharging,
   Bell,
+  Brain,
   Camera,
   CheckCircle2,
   Clock,
@@ -68,6 +69,7 @@ import type {
   AuthErrMsg,
   CameraFacingMode,
   DataCallLogMsg,
+  DataLocalAiStatusMsg,
   DataRecordingsMsg,
   DataRemoteClipboardMsg,
   DataRemoteScreenFrameMsg,
@@ -95,6 +97,7 @@ import { FamilyChatTab } from './FamilyChatTab';
 import { KidsloxAppsTab, type AppsInnerSection } from './KidsloxAppsTab';
 import { KidsloxTimeTab, type TimeInnerSection } from './KidsloxTimeTab';
 import { LiveMediaTab, type LiveInnerView } from './LiveMediaTab';
+import { LocalAiTab } from './LocalAiTab';
 import { MobileHomeView } from './MobileHomeView';
 import { NavigationDrawer, type DrawerTarget } from './NavigationDrawer';
 import { ParentFamilyHub } from './ParentFamilyHub';
@@ -115,7 +118,7 @@ type ViewerTab = 'home' | 'rules' | 'comms' | 'media' | 'device';
 type RulesSubTab = 'time' | 'apps' | 'web';
 type CommsSubTab = 'chat' | 'sms' | 'calls' | 'social';
 type MediaSubTab = 'live' | 'location' | 'blackbox' | 'wallpaper';
-type DeviceSubTab = 'controls' | 'security' | 'emergency' | 'logs';
+type DeviceSubTab = 'ai' | 'controls' | 'security' | 'emergency' | 'logs';
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
 
@@ -152,8 +155,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [commsSubTab, setCommsSubTab] = useState<CommsSubTab>('chat');
   const [mediaSubTab, setMediaSubTab] = useState<MediaSubTab>('live');
   const [liveInnerView, setLiveInnerView] = useState<LiveInnerView>('remote');
-  const [deviceSubTab, setDeviceSubTab] = useState<DeviceSubTab>('controls');
+  const [deviceSubTab, setDeviceSubTab] = useState<DeviceSubTab>('ai');
   const [newPinInput, setNewPinInput] = useState('');
+  const [localAiStatus, setLocalAiStatus] = useState<DataLocalAiStatusMsg | null>(null);
+  const [localAiLoading, setLocalAiLoading] = useState(false);
 
   // Burger Drawer, P2P DataChannel (#13), Zero-Wait Cache (#14) & PWA Notifications (#18)
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -371,6 +376,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           setScreenTimeLoading(true);
           void ctrl.requestScreenTime();
           void ctrl.sendSystemControl({ action: 'get_status' });
+          void ctrl.sendLocalAiAction({ action: 'status' });
           void ctrl.performFamilyChatAction({ action: 'list' });
           window.setTimeout(() => setScreenTimeLoading(false), 8000);
 
@@ -547,6 +553,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       onRemoteClipboardData: (clip) => {
         setRemoteClipboard(clip);
       },
+      onLocalAiStatusData: (aiData) => {
+        setLocalAiLoading(false);
+        setLocalAiStatus(aiData);
+      },
       onFamilyChatData: (messages) => {
         setFamilyChatLoading(false);
         setFamilyChatMessages(messages);
@@ -630,6 +640,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             system_control: res.error || 'Commande système appliquée.',
             recording_action: res.error || 'Boîte noire mise à jour.',
             remote_control: res.error || 'Commande écran envoyée.',
+            local_ai: res.error || 'IA Locale mise à jour.',
           };
           setControlFeedback({ ok: true, text: labels[res.action] || 'Enregistré.' });
         } else {
@@ -719,6 +730,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setRemoteScreenFrame(null);
     setRemoteUiTree(null);
     setRemoteClipboard(null);
+    setLocalAiStatus(null);
     setRecordingsData(null);
     setActiveClipMedia(null);
     setSosUnreadCount(0);
@@ -802,6 +814,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setRemoteScreenFrame(null);
     setRemoteUiTree(null);
     setRemoteClipboard(null);
+    setLocalAiStatus(null);
     setActiveCode('');
     if (prevCode && !accountRef.current) {
       removePairedDevice(prevCode);
@@ -995,6 +1008,16 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     window.setTimeout(() => setSystemStatusLoading(false), 9000);
   };
 
+  const handleLocalAiAction = async (
+    opts: Parameters<SentinelWebRtcController['sendLocalAiAction']>[0]
+  ) => {
+    if (opts.action === 'status' || opts.action === 'analyze_now' || opts.action === 'load_model') {
+      setLocalAiLoading(true);
+      window.setTimeout(() => setLocalAiLoading(false), 12_000);
+    }
+    await controllerRef.current?.sendLocalAiAction(opts);
+  };
+
   const handlePingLocation = async () => {
     setLocationLoading(true);
     setLocationError(null);
@@ -1147,8 +1170,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       openCommsSubTab(commsSubTab);
     } else if (tab === 'media') {
       openMediaSubTab(mediaSubTab);
-    } else if (tab === 'device' && !systemStatus && !systemStatusLoading) {
-      void handleFetchSystemStatus();
+    } else if (tab === 'device') {
+      if (!systemStatus && !systemStatusLoading) {
+        void handleFetchSystemStatus();
+      }
+      if (!localAiStatus && !localAiLoading) {
+        void handleLocalAiAction({ action: 'status' });
+      }
     }
   };
 
@@ -1204,6 +1232,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       openMediaSubTab(nextSub);
     } else if (target.tab === 'device') {
       if (
+        target.sub === 'ai' ||
         target.sub === 'controls' ||
         target.sub === 'security' ||
         target.sub === 'emergency' ||
@@ -1213,6 +1242,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       }
       if (!systemStatus && !systemStatusLoading) {
         void handleFetchSystemStatus();
+      }
+      if (!localAiStatus && !localAiLoading) {
+        void handleLocalAiAction({ action: 'status' });
       }
     }
   };
@@ -1278,6 +1310,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       else void handleFetchScreenTime();
     } else {
       void handleFetchSystemStatus();
+      void handleLocalAiAction({ action: 'status' });
       void handleFetchScreenTime();
     }
   };
@@ -2112,11 +2145,12 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 5: APPAREIL & SÉCURITÉ (SYSTÈME | SÉCURITÉ | URGENCE | JOURNAL) */}
+          {/* TAB 5: APPAREIL & IA LOCALE (IA LOCALE | SYSTÈME | SÉCURITÉ | URGENCE | JOURNAL) */}
           {viewerTab === 'device' && (
             <div className="space-y-3.5">
-              <div className="sc-segment grid-cols-4">
+              <div className="sc-segment grid-cols-5">
                 {[
+                  { id: 'ai' as const, label: 'IA Locale', Icon: Brain },
                   { id: 'controls' as const, label: 'Système', Icon: Sliders },
                   { id: 'security' as const, label: 'Sécurité', Icon: KeyRound },
                   { id: 'emergency' as const, label: 'Urgence', Icon: ShieldAlert },
@@ -2129,7 +2163,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setDeviceSubTab(id)}
+                    onClick={() => {
+                      setDeviceSubTab(id);
+                      if (id === 'ai') void handleLocalAiAction({ action: 'status' });
+                    }}
                     className={`inline-flex items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:text-xs ${
                       deviceSubTab === id
                         ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
@@ -2141,6 +2178,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   </button>
                 ))}
               </div>
+
+              {/* SUB-TAB 0: IA LOCALE AUTONOME (100% HORS-LIGNE, ZERO QUOTA) */}
+              {deviceSubTab === 'ai' && (
+                <LocalAiTab
+                  status={localAiStatus}
+                  loading={localAiLoading}
+                  onAction={handleLocalAiAction}
+                />
+              )}
 
               {/* SUB-TAB 1: SYSTÈME (VOLUME, SONNERIE, LUMINOSITÉ) */}
               {deviceSubTab === 'controls' && (

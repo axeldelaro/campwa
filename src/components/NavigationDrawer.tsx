@@ -6,6 +6,7 @@ import {
   BatteryCharging,
   Bell,
   BellRing,
+  Brain,
   Camera,
   Clock,
   Disc,
@@ -348,8 +349,21 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
           {/* Group 4: Système & Sécurité */}
           <div className="space-y-1">
             <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
-              Appareil & Sécurité
+              IA Locale, Appareil & Sécurité
             </div>
+            <button
+              type="button"
+              onClick={() => go({ tab: 'device', sub: 'ai' })}
+              className="flex w-full items-center justify-between rounded-xl bg-indigo-50/80 px-2.5 py-2 font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/20"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Brain className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                <span>IA Locale Autonome</span>
+              </span>
+              <span className="rounded-md bg-indigo-600 px-1.5 py-0.5 text-[9px] font-bold text-white sc-solid-white">
+                LLM
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => go({ tab: 'device', sub: 'controls' })}

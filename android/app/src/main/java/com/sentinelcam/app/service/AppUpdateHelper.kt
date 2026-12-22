@@ -506,8 +506,8 @@ object AppUpdateHelper {
                             val read = input.read(buf)
                             if (read < 0) break
                             total += read
-                            // Hard safety cap: reject abnormal files > 65 MB
-                            if (total > 65L * 1024L * 1024L) return false
+                            // Hard safety cap: reject abnormal files > 120 MB
+                            if (total > 120L * 1024L * 1024L) return false
                             output.write(buf, 0, read)
                         }
                         output.flush()

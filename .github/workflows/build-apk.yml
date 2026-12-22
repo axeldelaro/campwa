@@ -122,15 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v69.0.${{ github.run_number }}
-          name: "AdminHub v69.0.${{ github.run_number }} — Contrôle Écran Pro MAX & Interface Épurée"
+          tag_name: v70.0.${{ github.run_number }}
+          name: "AdminHub v70.0.${{ github.run_number }} — IA Locale Autonome Embarquée (Phi-4 Mini 3.8B / Qwen2.5 1.5B · 100 % Hors-Ligne & Sans Quota)"
           body: |
-            ### AdminHub v69.0 (`v69.0.${{ github.run_number }}`)
+            ### AdminHub v70.0 (`v70.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, universel `arm64-v8a` + `armeabi-v7a`).
+            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, optimisé Snapdragon 8 Gen 3 / Xiaomi 14 Ultra `arm64-v8a` + OpenCL GPU).
 
-            - **Contrôle Écran à Distance Pro MAX** : cockpit plein écran interactif, flux push natif sans polling (texte bilinéaire ultra-net jusqu’en `1080p`), flux WebRTC HD auto-rotatif Portrait/Paysage + mode `Texte Net`, gestes multi-points (`double_tap`, `hold_drag`, tracé libre, pincement zoom ciblé Ctrl+Molette / 2 doigts), déverrouillage assisté **Code PIN & Schéma 3×3**, mode **Trackpad précision**, **Pointeur Laser**, **Cibles UI Accessibilité** (fonctionne même sur écrans `FLAG_SECURE`), lanceur d’applis à distance, luminosité & rotation live, maintien éveillé et presse-papiers bidirectionnel.
-            - **Confidentialité renforcée** : retrait complet de l’accès au Répertoire Contacts et à la Galerie Photos de l’interface parent et appareil (`versionCode 76`).
+            - **IA Locale Autonome Embarquée (`MediaPipe Tasks GenAI 0.10.35`, 0 € / 0 quota / 100 % hors-ligne)** : téléchargement résumable en 1 clic de **Phi-4 Mini 3.8B Q8** (`3,73 Go`, recommandé Xiaomi 14 Ultra 16 Go RAM) ou **Qwen2.5 1.5B Instruct Q8** (`1,52 Go`, ultra-rapide FR), avec accélération GPU Adreno / CPU XNNPACK.
+            - **Contrôle Total & Gestion Humaine 24h/24** : discussion et négociation naturelle en français, mémoire comportementale (confiance, humeur, promesses tenues), observation proactive de l’écran actif, et **exécution directe de toutes les actions système** (gel tactile de l’écran, coupure tactile, Mode Rideau, verrouillage, pause globale, blocage/quotas d’applis, bonus/malus temps, anti-scroll Reels, messages plein écran, voix TTS, luminosité, volume, pare-feu DNS, navigation/lancement d’applis).
+            - **Pilotable directement sur le téléphone ET à distance depuis la Console Web** (onglet `IA Locale` + journal transparent des décisions + bouton *Tout relâcher*, `versionCode 77`).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

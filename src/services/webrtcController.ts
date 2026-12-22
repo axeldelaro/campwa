@@ -17,6 +17,7 @@ import type {
   ActiveAccessGrant,
   AuthErrMsg,
   CameraFacingMode,
+  CmdLocalAiMsg,
   CmdRemoteControlMsg,
   DataCallLogMsg,
   DataContactsMsg,
@@ -26,6 +27,7 @@ import type {
   DataGalleryMsg,
   DataGalleryPhotoMsg,
   DataInsightsMsg,
+  DataLocalAiStatusMsg,
   DataLocationHistoryMsg,
   DataLocationMsg,
   DataQuarantineListMsg,
@@ -109,6 +111,7 @@ export interface ControllerCallbacks {
   onRemoteScreenFrameData?: (data: DataRemoteScreenFrameMsg) => void;
   onRemoteUiTreeData?: (data: DataRemoteUiTreeMsg) => void;
   onRemoteClipboardData?: (data: DataRemoteClipboardMsg) => void;
+  onLocalAiStatusData?: (data: DataLocalAiStatusMsg) => void;
   onFamilyChatData?: (messages: FamilyChatMessageItem[]) => void;
   onP2pStateChange?: (open: boolean) => void;
   onCallLogData?: (data: DataCallLogMsg) => void;
@@ -1000,6 +1003,17 @@ export class SentinelWebRtcController {
     });
   }
 
+  public async sendLocalAiAction(
+    opts: Omit<CmdLocalAiMsg, 'type' | 'requestId' | 'ts'>
+  ): Promise<void> {
+    await this.sendViaP2pOrSignaling({
+      type: 'CMD_LOCAL_AI',
+      requestId: randomHex(8),
+      ...opts,
+      ts: Date.now(),
+    });
+  }
+
   public async performFamilyChatAction(opts: {
     action: 'list' | 'send' | 'clear';
     text?: string;
@@ -1633,6 +1647,10 @@ export class SentinelWebRtcController {
 
       case 'DATA_REMOTE_CLIPBOARD':
         this.callbacks.onRemoteClipboardData?.(msg);
+        break;
+
+      case 'DATA_LOCAL_AI_STATUS':
+        this.callbacks.onLocalAiStatusData?.(msg);
         break;
 
       case 'DATA_FAMILY_CHAT':

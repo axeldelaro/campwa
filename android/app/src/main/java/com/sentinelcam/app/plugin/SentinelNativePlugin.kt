@@ -1803,4 +1803,99 @@ class SentinelNativePlugin : Plugin() {
             put("activeViewerExpiresAt", CameraForegroundService.activeViewerExpiresAt ?: JSONObject.NULL)
         }
     }
+
+    @PluginMethod
+    fun localAiAction(call: PluginCall) {
+        val action = call.getString("action", "status") ?: "status"
+        Thread {
+            try {
+                val appCtx = context.applicationContext
+                val store = com.sentinelcam.app.ai.LocalAiStore(appCtx)
+                var opOk = true
+                var opMessage: String? = null
+
+                when (action) {
+                    "update_config" -> {
+                        if (call.data.has("enabled")) store.enabled = call.getBoolean("enabled", store.enabled) ?: store.enabled
+                        if (call.data.has("autonomousLoopEnabled")) store.autonomousLoopEnabled = call.getBoolean("autonomousLoopEnabled", store.autonomousLoopEnabled) ?: store.autonomousLoopEnabled
+                        if (call.data.has("allowFullControl")) store.allowFullControl = call.getBoolean("allowFullControl", store.allowFullControl) ?: store.allowFullControl
+                        call.getString("selectedModelId")?.takeIf { it.isNotBlank() }?.let { store.selectedModelId = it }
+                        call.getString("backendPreference")?.takeIf { it.isNotBlank() }?.let { store.backendPreference = it }
+                        call.getString("personality")?.takeIf { it.isNotBlank() }?.let { store.personality = it }
+                        if (call.data.has("customDirective")) store.customDirective = call.getString("customDirective", "") ?: ""
+                        if (call.data.has("checkIntervalSec")) store.checkIntervalSec = call.getInt("checkIntervalSec", store.checkIntervalSec) ?: store.checkIntervalSec
+                        if (!store.enabled) {
+                            com.sentinelcam.app.ai.LocalLlmEngine.unload()
+                        } else {
+                            CameraForegroundService.ensureRunningSafely(appCtx)
+                        }
+                        opMessage = "Configuration IA Locale enregistrée."
+                    }
+                    "download_model" -> {
+                        val mId = call.getString("modelId")?.takeIf { it.isNotBlank() } ?: store.selectedModelId
+                        store.selectedModelId = mId
+                        val (ok, info) = com.sentinelcam.app.ai.LocalAiModelManager.startDownload(appCtx, mId)
+                        opOk = ok; opMessage = info
+                    }
+                    "cancel_download" -> {
+                        com.sentinelcam.app.ai.LocalAiModelManager.cancelDownload()
+                        opMessage = "Téléchargement mis en pause."
+                    }
+                    "delete_model" -> {
+                        val mId = call.getString("modelId") ?: store.selectedModelId
+                        val (ok, info) = com.sentinelcam.app.ai.LocalAiModelManager.deleteModel(appCtx, mId)
+                        opOk = ok; opMessage = info
+                    }
+                    "load_model" -> {
+                        val mId = call.getString("modelId")?.takeIf { it.isNotBlank() } ?: store.selectedModelId
+                        store.selectedModelId = mId
+                        val (ok, info) = com.sentinelcam.app.ai.LocalLlmEngine.ensureLoaded(appCtx, mId, store.backendPreference)
+                        opOk = ok; opMessage = info
+                    }
+                    "unload_model" -> {
+                        com.sentinelcam.app.ai.LocalLlmEngine.unload()
+                        opMessage = "Modèle déchargé de la RAM."
+                    }
+                    "chat" -> {
+                        val txt = call.getString("text", "")?.trim().orEmpty()
+                        if (txt.isNotEmpty()) {
+                            com.sentinelcam.app.ai.AutonomousHumanAiController.handleUserChatMessage(appCtx, txt)
+                        }
+                    }
+                    "analyze_now" -> {
+                        com.sentinelcam.app.ai.AutonomousHumanAiController.runAutonomousEvaluation(
+                            context = appCtx,
+                            trigger = "manual_analyze",
+                            forceNow = true
+                        )
+                        opMessage = "Analyse IA Locale terminée."
+                    }
+                    "release_all" -> {
+                        val (ok, info) = com.sentinelcam.app.ai.AutonomousHumanAiController.releaseAllAiControls(appCtx)
+                        opOk = ok; opMessage = info
+                    }
+                    "clear_chat" -> store.clearChat()
+                    "clear_decisions" -> store.clearDecisions()
+                    "clear_memory" -> {
+                        store.clearMemoryNotes()
+                        store.clearActivePromise()
+                        store.trustScore = 65
+                        store.mood = "calme"
+                        opMessage = "Mémoire réinitialisée."
+                    }
+                }
+
+                val resJson = store.buildFullStatusJson().apply {
+                    put("type", "DATA_LOCAL_AI_STATUS")
+                    put("requestId", "native")
+                    put("ok", opOk)
+                    if (!opMessage.isNullOrBlank()) put("message", opMessage)
+                }
+                val ret = JSObject(resJson.toString())
+                call.resolve(ret)
+            } catch (t: Throwable) {
+                call.reject("Erreur IA Locale : ${t.message}")
+            }
+        }.start()
+    }
 }

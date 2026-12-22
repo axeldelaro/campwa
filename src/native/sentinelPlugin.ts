@@ -1,6 +1,8 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type {
   AccessProfileInput,
+  CmdLocalAiMsg,
+  DataLocalAiStatusMsg,
   DataScreenTimeMsg,
   FamilyChatMessageItem,
   GpsTrackingMode,
@@ -121,6 +123,9 @@ export interface SentinelNativePluginContract {
   requestVpnPermission(): Promise<SelfControlState>;
   requestActivityRecognitionPermission(): Promise<NativePortalState>;
   getInstalledUserApps(): Promise<{ apps: Array<{ packageName: string; appName: string }> }>;
+  localAiAction(
+    options: Omit<CmdLocalAiMsg, 'type' | 'requestId' | 'ts'>
+  ): Promise<DataLocalAiStatusMsg>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void

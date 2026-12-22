@@ -25,6 +25,10 @@ import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sentinelcam.app.MainActivity
+import com.sentinelcam.app.ai.AutonomousHumanAiController
+import com.sentinelcam.app.ai.LocalAiModelManager
+import com.sentinelcam.app.ai.LocalAiStore
+import com.sentinelcam.app.ai.LocalLlmEngine
 import com.sentinelcam.app.control.AppLockMonitor
 import com.sentinelcam.app.control.DeviceSecurityMonitor
 import com.sentinelcam.app.control.FlashOverlayManager
@@ -127,6 +131,7 @@ class CameraForegroundService : Service() {
     private var screenStateReceiverRegistered: Boolean = false
 
     private var remoteScreenPushJob: kotlinx.coroutines.Job? = null
+    private var localAiLoopJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var remoteScreenPushLeaseUntilMs: Long = 0L
     @Volatile
@@ -314,6 +319,7 @@ class CameraForegroundService : Service() {
         } catch (_: Throwable) {
         }
         ParentAlertPushHelper.syncParentPhoneSubscriber(applicationContext, prefs)
+        ensureLocalAiAutonomousLoopRunning()
         notifyStateListeners()
         return START_STICKY
     }
@@ -359,6 +365,8 @@ class CameraForegroundService : Service() {
         activeBrokerLabel = if (shouldRevive) "Reconnexion..." else "En pause"
 
         serviceScope.cancel()
+        localAiLoopJob = null
+        LocalLlmEngine.unload()
 
         val sig = signalingEngine
         signalingEngine = null
@@ -2938,6 +2946,18 @@ class CameraForegroundService : Service() {
                     )
                 }
 
+                "CMD_LOCAL_AI" -> {
+                    val reqId = msg.optString("requestId", "")
+                    val action = msg.optString("action", "status")
+                    if (!grant.allowDeviceControl && action != "status") {
+                        sendControlResult(channelId, reqId, "local_ai", false, "Contrôle non autorisé.")
+                    } else {
+                        serviceScope.launch(Dispatchers.IO) {
+                            handleLocalAiCommand(channelId, reqId, action, msg)
+                        }
+                    }
+                }
+
                 "CMD_SYSTEM_CONTROL" -> {
                     val reqId = msg.optString("requestId", "")
                     val action = msg.optString("action", "get_status")
@@ -4078,6 +4098,163 @@ class CameraForegroundService : Service() {
         remoteScreenPushLeaseUntilMs = 0L
         remoteScreenPushJob?.cancel()
         remoteScreenPushJob = null
+    }
+
+    private fun ensureLocalAiAutonomousLoopRunning() {
+        if (localAiLoopJob?.isActive == true) return
+        localAiLoopJob = serviceScope.launch(Dispatchers.IO) {
+            delay(12_000L)
+            while (isActive && isRunning) {
+                val store = LocalAiStore(applicationContext)
+                val waitSec = store.checkIntervalSec.coerceIn(30, 600)
+                if (store.enabled && store.autonomousLoopEnabled) {
+                    try {
+                        AutonomousHumanAiController.runAutonomousEvaluation(
+                            context = applicationContext,
+                            trigger = "autonomous",
+                            forceNow = false
+                        ) {
+                            pushLocalAiStatusToActiveChannel()
+                            pushScreenTimeSnapshotToAllControlChannels()
+                            notifyStateListeners()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                delay(waitSec * 1_000L)
+            }
+        }
+    }
+
+    private fun pushLocalAiStatusToActiveChannel(reqId: String = "push") {
+        try {
+            val payload = LocalAiStore(applicationContext).buildFullStatusJson().apply {
+                put("type", "DATA_LOCAL_AI_STATUS")
+                put("requestId", reqId)
+            }
+            sendSessionPayload(activeStreamChannelId, payload)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun handleLocalAiCommand(channelId: String, reqId: String, action: String, msg: JSONObject) {
+        val store = LocalAiStore(applicationContext)
+        val pushStatus: () -> Unit = {
+            val payload = store.buildFullStatusJson().apply {
+                put("type", "DATA_LOCAL_AI_STATUS")
+                put("requestId", reqId)
+            }
+            sendSessionPayload(channelId, payload)
+            notifyStateListeners()
+        }
+
+        when (action) {
+            "status" -> {
+                pushStatus()
+            }
+            "update_config" -> {
+                if (msg.has("enabled")) store.enabled = msg.optBoolean("enabled", store.enabled)
+                if (msg.has("autonomousLoopEnabled")) store.autonomousLoopEnabled = msg.optBoolean("autonomousLoopEnabled", store.autonomousLoopEnabled)
+                if (msg.has("allowFullControl")) store.allowFullControl = msg.optBoolean("allowFullControl", store.allowFullControl)
+                if (msg.has("selectedModelId")) {
+                    val mId = msg.optString("selectedModelId", "").trim()
+                    if (mId.isNotEmpty()) store.selectedModelId = mId
+                }
+                if (msg.has("backendPreference")) store.backendPreference = msg.optString("backendPreference", "auto")
+                if (msg.has("personality")) store.personality = msg.optString("personality", "humain")
+                if (msg.has("customDirective")) store.customDirective = msg.optString("customDirective", "")
+                if (msg.has("checkIntervalSec")) store.checkIntervalSec = msg.optInt("checkIntervalSec", 90)
+                if (!store.enabled) {
+                    LocalLlmEngine.unload { pushStatus() }
+                } else {
+                    ensureLocalAiAutonomousLoopRunning()
+                }
+                pushStatus()
+                sendControlResult(channelId, reqId, "local_ai", true, "Configuration IA Locale enregistrée.")
+            }
+            "download_model" -> {
+                val modelId = msg.optString("modelId", store.selectedModelId).ifBlank { store.selectedModelId }
+                store.selectedModelId = modelId
+                val (ok, info) = LocalAiModelManager.startDownload(applicationContext, modelId) {
+                    pushStatus()
+                }
+                pushStatus()
+                sendControlResult(channelId, reqId, "local_ai", ok, info)
+            }
+            "cancel_download" -> {
+                LocalAiModelManager.cancelDownload()
+                pushStatus()
+                sendControlResult(channelId, reqId, "local_ai", true, "Téléchargement mis en pause.")
+            }
+            "delete_model" -> {
+                val modelId = msg.optString("modelId", store.selectedModelId)
+                val (ok, info) = LocalAiModelManager.deleteModel(applicationContext, modelId)
+                pushStatus()
+                sendControlResult(channelId, reqId, "local_ai", ok, info)
+            }
+            "load_model" -> {
+                val modelId = msg.optString("modelId", store.selectedModelId).ifBlank { store.selectedModelId }
+                store.selectedModelId = modelId
+                val (ok, info) = LocalLlmEngine.ensureLoaded(
+                    context = applicationContext,
+                    modelId = modelId,
+                    backendPref = store.backendPreference
+                ) { pushStatus() }
+                pushStatus()
+                sendControlResult(channelId, reqId, "local_ai", ok, info)
+            }
+            "unload_model" -> {
+                LocalLlmEngine.unload { pushStatus() }
+                pushStatus()
+                sendControlResult(channelId, reqId, "local_ai", true, "Modèle déchargé de la RAM.")
+            }
+            "chat" -> {
+                val text = msg.optString("text", "").trim()
+                if (text.isNotEmpty()) {
+                    AutonomousHumanAiController.handleUserChatMessage(applicationContext, text) {
+                        pushStatus()
+                        pushScreenTimeSnapshotToAllControlChannels()
+                    }
+                } else {
+                    pushStatus()
+                }
+            }
+            "analyze_now" -> {
+                AutonomousHumanAiController.runAutonomousEvaluation(
+                    context = applicationContext,
+                    trigger = "manual_analyze",
+                    forceNow = true
+                ) {
+                    pushStatus()
+                    pushScreenTimeSnapshotToAllControlChannels()
+                }
+                sendControlResult(channelId, reqId, "local_ai", true, "Analyse IA Locale terminée.")
+            }
+            "release_all" -> {
+                val (ok, info) = AutonomousHumanAiController.releaseAllAiControls(applicationContext) {
+                    pushStatus()
+                    pushScreenTimeSnapshotToAllControlChannels()
+                }
+                sendControlResult(channelId, reqId, "local_ai", ok, info)
+            }
+            "clear_chat" -> {
+                store.clearChat()
+                pushStatus()
+            }
+            "clear_decisions" -> {
+                store.clearDecisions()
+                pushStatus()
+            }
+            "clear_memory" -> {
+                store.clearMemoryNotes()
+                store.clearActivePromise()
+                store.trustScore = 65
+                store.mood = "calme"
+                pushStatus()
+                sendControlResult(channelId, reqId, "local_ai", true, "Mémoire comportementale réinitialisée.")
+            }
+            else -> pushStatus()
+        }
     }
 
     private fun readBatteryInfo(): Pair<Int, Boolean> {
