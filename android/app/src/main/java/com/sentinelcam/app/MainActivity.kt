@@ -57,6 +57,8 @@ class MainActivity : BridgeActivity() {
             if (prefs.onboardingCompleted && !prefs.userManuallyStopped) {
                 if (!CameraForegroundService.isRunning || !CameraForegroundService.hasCameraFgsPromoted()) {
                     CameraForegroundService.startFromUi(this)
+                } else {
+                    CameraForegroundService.ensureRunningSafely(this)
                 }
                 KeepAliveReceiver.scheduleNextPulse(this)
                 PortalWatchdogJobService.scheduleWatchdog(this)

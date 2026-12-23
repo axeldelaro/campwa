@@ -213,7 +213,7 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
         {connectingSlow && (
           <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
             L’appareil ne répond pas encore. Cliquez sur <strong>Réveiller</strong> ou vérifiez que
-            le téléphone dispose d’Internet et de la dernière version d’AdminHub (v66+).
+            le téléphone dispose d’Internet et de la dernière version d’AdminHub (v73+).
           </p>
         )}
       </div>

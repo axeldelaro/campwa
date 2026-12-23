@@ -122,16 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v72.0.${{ github.run_number }}
-          name: "AdminHub v72.0.${{ github.run_number }} — Version Allégée & Confidentielle (Sans IA · Sans SMS · Sans Numéros de téléphone)"
+          tag_name: v73.0.${{ github.run_number }}
+          name: "AdminHub v73.0.${{ github.run_number }} — Correctif Connexion Totale (Double Broker Actif, Auto-Resync PFS, Anti-Veille Doze & Direct Boot)"
           body: |
-            ### AdminHub v72.0 (`v72.0.${{ github.run_number }}`)
+            ### AdminHub v73.0 (`v73.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif ultra-léger, `versionCode 79`).
+            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif, `versionCode 80`).
 
-            - **IA intégralement retirée** : suppression du moteur MediaPipe GenAI, des modèles locaux/cloud et des écrans IA (APK allégé de ~25 Mo et suppression automatique des anciens fichiers modèles IA au démarrage).
-            - **Zéro accès aux SMS et aux numéros de téléphone** : suppression totale des permissions `READ_SMS`, `READ_CALL_LOG`, `READ_PHONE_STATE`, `ANSWER_PHONE_CALLS` et `READ_CONTACTS`, du service de filtrage d’appels, du journal d’appels, des SMS, de la lecture `TelephonyManager` et du champ téléphone du Mode Perdu.
-            - **Contrôle d’écran à distance Pro MAX conservé** : flux direct interactif, gestes/clavier, gel tactile, Mode Rideau, gestion des applications, temps d’écran, localisation GPS, chat chiffré & SOS et boîte noire.
+            - **Double broker MQTT toujours actif (`HiveMQ` + `EMQX`) & sauvegarde compte parent fiable** : résolution du rejet des messages `retain` sur EMQX public, priorité HiveMQ + attente PUBACK + backup local chiffré.
+            - **Zéro désynchronisation de clé de session PFS** : déduplication `HELLO_WAKE` double-broker, trousseau multi-clés Web + signal `SESSION_RESYNC_REQUIRED` automatique si le service redémarre, et tolérance à la dérive d’horloge.
+            - **Stabilité 24h/24 sur Android (Doze, 4G↔Wi-Fi, redémarrage & premier appairage)** : garde d’identité WebSocket (fin des boucles de reconnexion), vérification `PINGRESP`, maintien du réveil `ntfy.sh` avec mise à jour du topic après appairage, battement Doze 3 min + wake-lock court, gestion `ACTION_USER_UNLOCKED` (Direct Boot Keystore), file d’attente des candidats ICE WebRTC et démarrage atomique de l’appairage par Intent.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

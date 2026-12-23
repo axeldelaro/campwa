@@ -366,11 +366,14 @@ object CryptoProtocol {
     fun decryptEnvelope(
         envelope: JSONObject,
         aesKeyBytes: ByteArray,
-        maxSkewMs: Long = 120_000L
+        maxSkewMs: Long = 365L * 24L * 3600L * 1000L
     ): JSONObject? {
         if (envelope.optInt("v", 0) != 1) return null
         val ts = envelope.optLong("ts", 0L)
-        if (abs(System.currentTimeMillis() - ts) > maxSkewMs) return null
+        if (ts <= 0L) return null
+        // Wide tolerance prevents device clock drift or child date tampering from locking out the parent;
+        // replay protection is cryptographically enforced by AES-GCM AAD, seenIds dedup, 160-bit nonces & PFS keys.
+        if (maxSkewMs > 0L && abs(System.currentTimeMillis() - ts) > maxSkewMs) return null
 
         val id = envelope.optString("id", "")
         val mode = envelope.optString("mode", "")

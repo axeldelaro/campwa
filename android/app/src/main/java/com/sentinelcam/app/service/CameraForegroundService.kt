@@ -91,6 +91,19 @@ class CameraForegroundService : Service() {
 
     private val channelKeysById = ConcurrentHashMap<String, BootstrapKeys>()
     private var signalingEngine: MqttSignalingEngine? = null
+    private val signalingInitLock = Any()
+    @Volatile
+    private var signalingBuilding: Boolean = false
+    @Volatile
+    private var realCredentialsLoaded: Boolean = false
+
+    private data class CachedHelloAck(
+        val clientNonce: String,
+        val ackPayload: JSONObject,
+        val createdAtMs: Long
+    )
+    private val recentHelloAcksByChannel = ConcurrentHashMap<String, CachedHelloAck>()
+
     private var webRtcEngine: NativeWebRtcEngine? = null
     private var locationStore: LocationHistoryStore? = null
     private var locationTracker: SmartLocationTracker? = null
@@ -150,9 +163,14 @@ class CameraForegroundService : Service() {
                         broadcastPresenceNow(activeStreamChannelId)
                     }
                 }
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT, Intent.ACTION_USER_UNLOCKED -> {
                     deviceScreenInteractive = true
                     signalingEngine?.setDeepIdleMode(false)
+                    if (!realCredentialsLoaded && prefs.readPairingCodeOrNull() != null) {
+                        ensureSignalingRunning(forceRebuild = true)
+                    } else {
+                        signalingEngine?.nudgeReconnect(forceVerify = true)
+                    }
                     AppUpdateHelper.triggerPendingInstallIfReady(applicationContext)
                     if ((System.currentTimeMillis() - lastViewerSeenMs) < 90_000L) {
                         broadcastPresenceNow(activeStreamChannelId)
@@ -246,6 +264,7 @@ class CameraForegroundService : Service() {
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_SCREEN_ON)
                     addAction(Intent.ACTION_USER_PRESENT)
+                    addAction(Intent.ACTION_USER_UNLOCKED)
                 }
                 registerReceiver(screenStateReceiver, filter)
                 screenStateReceiverRegistered = true
@@ -290,7 +309,7 @@ class CameraForegroundService : Service() {
         when (intent?.action) {
             ACTION_NUDGE_NETWORK -> {
                 ensureSignalingRunning(forceRebuild = false)
-                signalingEngine?.nudgeReconnect()
+                signalingEngine?.nudgeReconnect(forceVerify = true)
                 return START_STICKY
             }
 
@@ -310,9 +329,19 @@ class CameraForegroundService : Service() {
                 ensureSignalingRunning(forceRebuild = true)
                 return START_STICKY
             }
+
+            ACTION_PAIR_WITH_CODE -> {
+                val code = intent?.getStringExtra(EXTRA_PAIR_CODE).orEmpty()
+                ensureSignalingRunning(forceRebuild = false)
+                if (code.length == 6) {
+                    startParentPairingInternal(code)
+                }
+                return START_STICKY
+            }
         }
 
         ensureSignalingRunning(forceRebuild = false)
+        signalingEngine?.nudgeReconnect(forceVerify = true)
         syncLocationTrackerState()
         try {
             com.sentinelcam.app.vpn.SentinelDnsVpnService.ensureRunningIfEnabled(applicationContext)
@@ -571,10 +600,19 @@ class CameraForegroundService : Service() {
 
     private fun buildAllChannelSpecs(): List<SignalingChannelSpec> {
         val list = ArrayList<SignalingChannelSpec>()
-        val ownerKeys = CryptoProtocol.deriveBootstrapKeys(prefs.pairingCode)
-        list.add(SignalingChannelSpec(OWNER_CHANNEL_ID, ownerKeys))
         channelKeysById.clear()
-        channelKeysById[OWNER_CHANNEL_ID] = ownerKeys
+
+        // Guard against Direct Boot (before first PIN unlock) where AndroidKeyStore cannot yet decrypt:
+        // NEVER subscribe to a bogus random code! Wait for ACTION_USER_UNLOCKED and rebuild with real keys.
+        val realCode = prefs.readPairingCodeOrNull()
+        if (realCode != null && realCode.length == 6) {
+            realCredentialsLoaded = true
+            val ownerKeys = CryptoProtocol.deriveBootstrapKeys(realCode)
+            list.add(SignalingChannelSpec(OWNER_CHANNEL_ID, ownerKeys))
+            channelKeysById[OWNER_CHANNEL_ID] = ownerKeys
+        } else {
+            realCredentialsLoaded = false
+        }
 
         for (prof in prefs.getAccessProfiles()) {
             try {
@@ -610,17 +648,31 @@ class CameraForegroundService : Service() {
     }
 
     private fun ensureSignalingRunning(forceRebuild: Boolean) {
-        if (signalingEngine == null || forceRebuild) {
+        val shouldBuild = synchronized(signalingInitLock) {
+            if (signalingBuilding) {
+                false
+            } else if (signalingEngine == null || forceRebuild) {
+                signalingBuilding = true
+                true
+            } else {
+                false
+            }
+        }
+
+        if (shouldBuild) {
             val prev = signalingEngine
             signalingEngine = null
+            recentHelloAcksByChannel.clear()
             try { prev?.destroy() } catch (_: Throwable) {}
-            webRtcEngine?.stopStream()
-            releaseStreamingLocks()
+            if (forceRebuild) {
+                webRtcEngine?.stopStream()
+                releaseStreamingLocks()
+            }
 
             serviceScope.launch(Dispatchers.IO) {
                 try {
                     val specs = buildAllChannelSpecs()
-                    val ownerWakeTopic = specs.first().keys.wakePushTopic
+                    val ownerWakeTopic = specs.firstOrNull { it.channelId == OWNER_CHANNEL_ID }?.keys?.wakePushTopic.orEmpty()
                     val engine = MqttSignalingEngine(
                         context = applicationContext,
                         initialChannels = specs,
@@ -634,7 +686,31 @@ class CameraForegroundService : Service() {
                             activeBrokerLabel = brokerLabel
                             notifyStateListeners()
                             if (connected && !wasConnected) {
-                                broadcastPresenceNow(OWNER_CHANNEL_ID)
+                                if (channelKeysById.containsKey(OWNER_CHANNEL_ID)) {
+                                    broadcastPresenceNow(OWNER_CHANNEL_ID)
+                                }
+                                broadcastFamilyAnnounce()
+                            }
+                        },
+                        onSessionDecryptFailed = { channelId ->
+                            // Controller sent a 'sess' command after service restarted -> trigger silent 1-RTT re-auth!
+                            signalingEngine?.send(
+                                channelId = channelId,
+                                payload = JSONObject().apply {
+                                    put("type", "SESSION_RESYNC_REQUIRED")
+                                    put("reason", "NO_SESSION_KEY")
+                                    put("ts", System.currentTimeMillis())
+                                },
+                                mode = "boot"
+                            )
+                        },
+                        onWakePushReceived = {
+                            if (!realCredentialsLoaded && prefs.readPairingCodeOrNull() != null) {
+                                ensureSignalingRunning(forceRebuild = true)
+                            } else {
+                                if (channelKeysById.containsKey(OWNER_CHANNEL_ID)) {
+                                    broadcastPresenceNow(OWNER_CHANNEL_ID)
+                                }
                                 broadcastFamilyAnnounce()
                             }
                         }
@@ -643,9 +719,13 @@ class CameraForegroundService : Service() {
                     engine.start()
                     notifyStateListeners()
                 } catch (_: Throwable) {
+                } finally {
+                    synchronized(signalingInitLock) {
+                        signalingBuilding = false
+                    }
                 }
             }
-        } else {
+        } else if (!signalingBuilding) {
             syncChannelsHot()
         }
 
@@ -681,6 +761,10 @@ class CameraForegroundService : Service() {
         syncLocationTrackerState()
         ParentAlertPushHelper.syncParentPhoneSubscriber(applicationContext, prefs)
         try { appLockMonitor?.refreshSchedule() } catch (_: Throwable) {}
+        if (!realCredentialsLoaded && prefs.readPairingCodeOrNull() != null) {
+            ensureSignalingRunning(forceRebuild = true)
+            return
+        }
         val engine = signalingEngine
         if (engine == null) {
             ensureSignalingRunning(forceRebuild = false)
@@ -689,9 +773,16 @@ class CameraForegroundService : Service() {
         serviceScope.launch(Dispatchers.IO) {
             try {
                 val specs = buildAllChannelSpecs()
+                val ownerWake = specs.firstOrNull { it.channelId == OWNER_CHANNEL_ID }?.keys?.wakePushTopic.orEmpty()
+                if (ownerWake.isNotEmpty()) {
+                    engine.updateWakePushTopic(ownerWake)
+                }
                 engine.syncChannels(specs)
                 enforceActiveViewerValidity()
-                broadcastPresenceNow(activeStreamChannelId)
+                if (channelKeysById.containsKey(activeStreamChannelId)) {
+                    broadcastPresenceNow(activeStreamChannelId)
+                }
+                broadcastFamilyAnnounce()
                 notifyStateListeners()
             } catch (_: Throwable) {
             }
@@ -730,6 +821,9 @@ class CameraForegroundService : Service() {
                 }
                 delay(sleepMs)
                 if (!isRunning) continue
+                if (!realCredentialsLoaded && prefs.readPairingCodeOrNull() != null) {
+                    ensureSignalingRunning(forceRebuild = true)
+                }
                 val now = System.currentTimeMillis()
                 // Periodic 6-hour storage maintenance (SQLite WAL truncate + Blackbox rolling cap)
                 if (now - lastMaintenancePruneMs > 6L * 3600L * 1000L) {
@@ -1085,6 +1179,7 @@ class CameraForegroundService : Service() {
             put("screenInteractive", deviceScreenInteractive)
             put("keyguardLocked", SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext))
             put("p2pDataOpen", webRtcEngine?.isP2pDataOpen == true)
+            put("hasSessionKey", signalingEngine?.hasSessionKey(channelId) == true)
             put("permissionsHealth", buildPermissionsHealthJson())
             put("ts", System.currentTimeMillis())
         }
@@ -3437,6 +3532,21 @@ class CameraForegroundService : Service() {
             return
         }
 
+        // Dual-broker / retry dedup: if the exact same clientNonce arrives again within 20s,
+        // re-send the identical HELLO_ACK so session keys & WebRTC sessions NEVER desync!
+        val cachedAck = recentHelloAcksByChannel[channelId]
+        if (cachedAck != null &&
+            cachedAck.clientNonce == clientNonce &&
+            (now - cachedAck.createdAtMs) < 20_000L &&
+            signalingEngine?.hasSessionKey(channelId) == true
+        ) {
+            val replayAck = JSONObject(cachedAck.ackPayload.toString()).apply {
+                put("ts", now)
+            }
+            signalingEngine?.send(channelId = channelId, payload = replayAck, mode = "boot")
+            return
+        }
+
         val serverNonce = CryptoProtocol.randomHex(20)
         var serverEcdhPub = ""
         var ecdhSecret: ByteArray? = null
@@ -3487,9 +3597,7 @@ class CameraForegroundService : Service() {
         prefs.lockoutUntil = 0L
 
         val bat = readBatteryInfo()
-        signalingEngine?.send(
-            channelId = channelId,
-            payload = JSONObject().apply {
+        val ackPayload = JSONObject().apply {
                 put("type", "HELLO_ACK")
                 put("deviceId", prefs.deviceId)
                 put("deviceName", prefs.deviceName)
@@ -3561,7 +3669,11 @@ class CameraForegroundService : Service() {
                 put("p2pDataOpen", webRtcEngine?.isP2pDataOpen == true)
                 put("permissionsHealth", buildPermissionsHealthJson())
                 put("ts", now)
-            },
+        }
+        recentHelloAcksByChannel[channelId] = CachedHelloAck(clientNonce, ackPayload, now)
+        signalingEngine?.send(
+            channelId = channelId,
+            payload = ackPayload,
             mode = "boot"
         )
 
@@ -3573,7 +3685,7 @@ class CameraForegroundService : Service() {
             val reqAudio = msg.optBoolean("enableAudio", false)
             val quality = msg.optString("quality", "hd")
             startRequestedMedia(channelId, grant, sessionId, mediaMode, reqFacing, reqAudio, quality)
-        } else if (sessionId.isNotEmpty() && !isStreaming) {
+        } else if (sessionId.isNotEmpty() && !isStreaming && webRtcEngine?.isP2pDataOpen != true) {
             // #13: Auto-establish zero-camera P2P RTCDataChannel for <25ms commands & 10x faster gallery/videos!
             activeStreamChannelId = channelId
             ensureWebRtcInitialized().startDataOnlyStream(sessionId)
@@ -3812,31 +3924,47 @@ class CameraForegroundService : Service() {
 
         pendingPairJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                val specs = buildAllChannelSpecs()
+                // Ensure signaling engine finishes cold-start initialization before subscribing PAIRING_CHANNEL_ID
+                if (signalingEngine == null && !signalingBuilding) {
+                    ensureSignalingRunning(forceRebuild = false)
+                }
+                var waitInit = 0
+                while (isActive && pendingPairCode == code && signalingEngine == null && waitInit < 35) {
+                    delay(150L)
+                    waitInit++
+                }
+
                 val engine = signalingEngine
                 if (engine != null) {
                     engine.setHighAvailabilityMode(true)
-                    engine.syncChannels(specs)
-                    engine.nudgeReconnect()
-                } else {
-                    ensureSignalingRunning(forceRebuild = false)
-                    signalingEngine?.setHighAvailabilityMode(true)
+                    engine.syncChannels(buildAllChannelSpecs())
+                    engine.nudgeReconnect(forceVerify = true)
                 }
 
-                // Wait briefly for broker subscribe, then announce PAIR_HELLO every 1.2s for 42s
+                // Wait briefly for broker subscribe, then announce PAIR_HELLO every 1.2s for up to 50s
                 delay(700L)
                 var attempts = 0
-                while (isActive && pendingPairCode == code && attempts < 35) {
-                    signalingEngine?.send(
-                        channelId = PAIRING_CHANNEL_ID,
-                        payload = JSONObject().apply {
-                            put("type", "PAIR_HELLO")
-                            put("deviceId", prefs.deviceId)
-                            put("deviceName", prefs.deviceName)
-                            put("ts", System.currentTimeMillis())
-                        },
-                        mode = "boot"
-                    )
+                while (isActive && pendingPairCode == code && attempts < 42) {
+                    val activeEngine = signalingEngine
+                    if (activeEngine != null) {
+                        if (!activeEngine.hasChannel(PAIRING_CHANNEL_ID)) {
+                            activeEngine.syncChannels(buildAllChannelSpecs())
+                            delay(250L)
+                        }
+                        if (!mqttConnected && attempts % 3 == 0) {
+                            activeEngine.nudgeReconnect(forceVerify = true)
+                        }
+                        activeEngine.send(
+                            channelId = PAIRING_CHANNEL_ID,
+                            payload = JSONObject().apply {
+                                put("type", "PAIR_HELLO")
+                                put("deviceId", prefs.deviceId)
+                                put("deviceName", prefs.deviceName)
+                                put("ts", System.currentTimeMillis())
+                            },
+                            mode = "boot"
+                        )
+                    }
                     attempts++
                     delay(1_200L)
                 }
@@ -4045,7 +4173,9 @@ class CameraForegroundService : Service() {
         const val ACTION_SYNC_CHANNELS = "com.sentinelcam.app.ACTION_SYNC_CHANNELS"
         const val ACTION_NUDGE_NETWORK = "com.sentinelcam.app.ACTION_NUDGE_NETWORK"
         const val ACTION_PROMOTE_MEDIA_PROJECTION = "com.sentinelcam.app.ACTION_PROMOTE_MEDIA_PROJECTION"
+        const val ACTION_PAIR_WITH_CODE = "com.sentinelcam.app.ACTION_PAIR_WITH_CODE"
         private const val EXTRA_FROM_UI = "extra_from_ui"
+        private const val EXTRA_PAIR_CODE = "extra_pair_code"
 
         @Volatile
         private var instance: CameraForegroundService? = null
@@ -4221,10 +4351,16 @@ class CameraForegroundService : Service() {
                 val appCtx = context.applicationContext
                 if (isRunning) {
                     val running = instance
-                    running?.signalingEngine?.nudgeReconnect()
-                    if (running != null && !running.cameraFgsPromoted) {
-                        running.serviceScope.launch(Dispatchers.Main) {
-                            running.startInForegroundSafely(promoteCamera = false, promoteScreen = false)
+                    if (running != null) {
+                        if (!running.realCredentialsLoaded && running.prefs.readPairingCodeOrNull() != null) {
+                            running.ensureSignalingRunning(forceRebuild = true)
+                        } else {
+                            running.signalingEngine?.nudgeReconnect(forceVerify = true)
+                        }
+                        if (!running.cameraFgsPromoted) {
+                            running.serviceScope.launch(Dispatchers.Main) {
+                                running.startInForegroundSafely(promoteCamera = false, promoteScreen = false)
+                            }
                         }
                     }
                     return
@@ -4247,20 +4383,22 @@ class CameraForegroundService : Service() {
 
         fun pairWithParentCode(context: Context, tempCode: String) {
             try {
+                val clean = CryptoProtocol.normalizePairingCode(tempCode)
+                if (clean.length != 6) return
                 val appCtx = context.applicationContext
                 val p = PortalPreferences(appCtx)
                 p.userManuallyStopped = false
                 p.onboardingCompleted = true
-                if (!isRunning) {
-                    startFromUi(appCtx)
-                }
                 val running = instance
-                if (running != null) {
-                    running.startParentPairingInternal(tempCode)
+                if (isRunning && running != null) {
+                    running.startParentPairingInternal(clean)
                 } else {
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                        instance?.startParentPairingInternal(tempCode)
-                    }, 900L)
+                    val intent = Intent(appCtx, CameraForegroundService::class.java).apply {
+                        action = ACTION_PAIR_WITH_CODE
+                        putExtra(EXTRA_PAIR_CODE, clean)
+                        putExtra(EXTRA_FROM_UI, true)
+                    }
+                    ContextCompat.startForegroundService(appCtx, intent)
                 }
             } catch (_: Throwable) {
             }

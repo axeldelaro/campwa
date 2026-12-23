@@ -416,13 +416,20 @@ export async function encryptEnvelope(
 export async function decryptEnvelope(
   envelope: EncryptedEnvelope,
   aesKey: CryptoKey,
-  maxSkewMs = 120_000
+  maxSkewMs = 365 * 24 * 3600 * 1000
 ): Promise<SignalMessage | null> {
   if (envelope.v !== 1 || !envelope.id || !envelope.iv || !envelope.ct) {
     return null;
   }
 
-  if (Math.abs(Date.now() - envelope.ts) > maxSkewMs) {
+  if (typeof envelope.ts !== 'number' || !Number.isFinite(envelope.ts) || envelope.ts <= 0) {
+    return null;
+  }
+
+  // Wide tolerance prevents child/parent device clock drift or Settings clock tampering from locking out the parent;
+  // replay protection is cryptographically enforced by AES-GCM AAD, seenEnvelopeIds deduplication, 160-bit nonces,
+  // and ephemeral per-session ECDH P-256 PFS keys.
+  if (maxSkewMs > 0 && Math.abs(Date.now() - envelope.ts) > maxSkewMs) {
     return null;
   }
 

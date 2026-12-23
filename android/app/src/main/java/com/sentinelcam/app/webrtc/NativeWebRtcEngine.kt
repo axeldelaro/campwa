@@ -127,6 +127,8 @@ class NativeWebRtcEngine(
 
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
+    private var remoteDescriptionApplied: Boolean = false
+    private val pendingRemoteCandidates = ArrayList<IceCandidate>()
     private val p2pReassembly = HashMap<String, Pair<Int, Array<String?>>>()
     @Volatile
     var isP2pDataOpen: Boolean = false
@@ -646,6 +648,8 @@ class NativeWebRtcEngine(
 
             currentSessionId = sessionId
             currentMicEnabled = enableAudio
+            remoteDescriptionApplied = false
+            pendingRemoteCandidates.clear()
 
             var createdVideoTrack: VideoTrack? = null
             if (capturer != null) {
@@ -920,7 +924,17 @@ class NativeWebRtcEngine(
                 val answer = SessionDescription(SessionDescription.Type.ANSWER, sdp)
                 pc.setRemoteDescription(object : SdpObserver {
                     override fun onCreateSuccess(p0: SessionDescription?) {}
-                    override fun onSetSuccess() {}
+                    override fun onSetSuccess() {
+                        rtcExecutor.execute {
+                            val activePc = peerConnection ?: return@execute
+                            if (sessionId != currentSessionId) return@execute
+                            remoteDescriptionApplied = true
+                            for (c in pendingRemoteCandidates) {
+                                try { activePc.addIceCandidate(c) } catch (_: Throwable) {}
+                            }
+                            pendingRemoteCandidates.clear()
+                        }
+                    }
                     override fun onCreateFailure(p0: String?) {}
                     override fun onSetFailure(p0: String?) {}
                 }, answer)
@@ -934,7 +948,14 @@ class NativeWebRtcEngine(
             try {
                 val pc = peerConnection ?: return@execute
                 if (sessionId != currentSessionId) return@execute
-                pc.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, candidate))
+                val ice = IceCandidate(sdpMid, sdpMLineIndex, candidate)
+                if (!remoteDescriptionApplied) {
+                    if (pendingRemoteCandidates.size < 64) {
+                        pendingRemoteCandidates.add(ice)
+                    }
+                    return@execute
+                }
+                pc.addIceCandidate(ice)
             } catch (_: Throwable) {
             }
         }
@@ -1041,6 +1062,8 @@ class NativeWebRtcEngine(
         videoCapturer = null
 
         isP2pDataOpen = false
+        remoteDescriptionApplied = false
+        pendingRemoteCandidates.clear()
         p2pReassembly.clear()
         try { dataChannel?.unregisterObserver() } catch (_: Throwable) {}
         try { dataChannel?.close() } catch (_: Throwable) {}

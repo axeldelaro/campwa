@@ -6,7 +6,11 @@ import {
 } from '../crypto/cryptoEngine';
 import type { FamilyAnnounceMsg, PairConfirmedMsg, PairHelloMsg, SignalMessage } from '../types/sentinel';
 import { getOrCreateControllerTokenId, savePairedDevice } from './deviceVault';
-import { EncryptedSignalingChannel } from './signalingService';
+import {
+  EncryptedSignalingChannel,
+  forceReconnectSignalingPool,
+  getPoolHealth,
+} from './signalingService';
 
 /**
  * Serverless Parent-Initiated Pairing Session:
@@ -57,6 +61,9 @@ export class ParentPairingSession {
   }
 
   public async start(): Promise<void> {
+    if (!getPoolHealth().connected) {
+      forceReconnectSignalingPool(8_000);
+    }
     const keys = await deriveBootstrapKeys(this.tempCode);
     this.channel = new EncryptedSignalingChannel({
       role: 'controller',
@@ -130,6 +137,9 @@ export async function discoverFamilyDevices(
   onDeviceFound: (dev: FamilyAnnounceMsg) => void,
   timeoutMs = 5500
 ): Promise<FamilyAnnounceMsg[]> {
+  if (!getPoolHealth().connected) {
+    forceReconnectSignalingPool(8_000);
+  }
   const keys = await deriveFamilyDiscoveryKeys(rawFamilyKey);
   const foundMap = new Map<string, FamilyAnnounceMsg>();
 

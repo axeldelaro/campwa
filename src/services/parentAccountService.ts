@@ -10,6 +10,7 @@ import {
 import type { FamilyAnnounceMsg, PairedDeviceRecord } from '../types/sentinel';
 import { clearAllLocalDeviceSnapshots } from './deviceStateCache';
 import {
+  clearFamilyKey,
   getOrCreateControllerTokenId,
   listPairedDevices,
   replacePairedDevices,
@@ -17,12 +18,15 @@ import {
 } from './deviceVault';
 import { discoverFamilyDevices } from './parentPairingService';
 import {
+  forceReconnectSignalingPool,
   getPoolHealth,
   publishRetainedRecord,
   readRetainedRecord,
 } from './signalingService';
 
 const ACCOUNT_SESSION_KEY = 'sentinelcam.parent.account.v18';
+const ACCOUNT_MARKER_BACKUP_PREFIX = 'sentinelcam.parent.marker_bak.v1.';
+const ACCOUNT_VAULT_BACKUP_PREFIX = 'sentinelcam.parent.vault_bak.v1.';
 const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ACCOUNT_PBKDF2_ITERATIONS = 150_000;
 
@@ -356,11 +360,27 @@ let loginLockoutUntilMs = 0;
 export function logoutParentAccount(): void {
   try {
     localStorage.removeItem(ACCOUNT_SESSION_KEY);
-    setFamilyKey('');
+    clearFamilyKey();
     replacePairedDevices([]);
     clearAllLocalDeviceSnapshots();
   } catch {
     // Ignore
+  }
+}
+
+function saveEncryptedLocalBackup(topic: string, prefix: string, encryptedJson: string): void {
+  try {
+    localStorage.setItem(`${prefix}${topic}`, encryptedJson);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadEncryptedLocalBackup(topic: string, prefix: string): string | null {
+  try {
+    return localStorage.getItem(`${prefix}${topic}`);
+  } catch {
+    return null;
   }
 }
 
@@ -378,6 +398,7 @@ async function publishAccountRecords(
     deletedCodes: session.deletedCodes,
   };
   const encryptedVault = await encryptVaultPayload(vaultPayload, vaultEncRaw);
+  saveEncryptedLocalBackup(session.vaultTopic, ACCOUNT_VAULT_BACKUP_PREFIX, encryptedVault);
   const okVault = await publishRetainedRecord(session.vaultTopic, encryptedVault);
 
   if (includeMarker) {
@@ -390,7 +411,9 @@ async function publishAccountRecords(
       proof,
       createdAt: session.createdAt,
     };
-    await publishRetainedRecord(session.acctTopic, JSON.stringify(marker));
+    const markerJson = JSON.stringify(marker);
+    saveEncryptedLocalBackup(session.acctTopic, ACCOUNT_MARKER_BACKUP_PREFIX, markerJson);
+    await publishRetainedRecord(session.acctTopic, markerJson);
   }
   return okVault;
 }
@@ -459,11 +482,21 @@ export async function loginParentAccount(options: {
   }
   const derived = await deriveParentAccountKeys(options.email, options.password);
 
-  // Read Account Marker + Encrypted Vault in parallel
-  const [rawMarkers, rawVaults] = await Promise.all([
-    readRetainedRecord(derived.acctTopic, 2400),
-    readRetainedRecord(derived.vaultTopic, 2400),
+  // Ensure MQTT pool is actively connected before reading retained account records
+  if (!getPoolHealth().connected) {
+    forceReconnectSignalingPool(5_000);
+  }
+
+  // Read Account Marker + Encrypted Vault in parallel (merge with local encrypted backup if public broker evicted retained records)
+  const [remoteMarkers, remoteVaults] = await Promise.all([
+    readRetainedRecord(derived.acctTopic, 3200),
+    readRetainedRecord(derived.vaultTopic, 3200),
   ]);
+
+  const localMarkerBak = loadEncryptedLocalBackup(derived.acctTopic, ACCOUNT_MARKER_BACKUP_PREFIX);
+  const localVaultBak = loadEncryptedLocalBackup(derived.vaultTopic, ACCOUNT_VAULT_BACKUP_PREFIX);
+  const rawMarkers = localMarkerBak ? [...remoteMarkers, localMarkerBak] : remoteMarkers;
+  const rawVaults = localVaultBak ? [...remoteVaults, localVaultBak] : remoteVaults;
 
   const parsedMarkers = rawMarkers
     .map(parseAccountMarker)
@@ -521,7 +554,7 @@ export async function loginParentAccount(options: {
       liveStatuses[code] = st;
       options.onLiveChild?.(st);
     },
-    latestVault || markerVerified ? 2400 : 3800
+    latestVault || markerVerified ? 2600 : 4500
   );
 
   for (const msg of discoveredRaw) {
@@ -579,8 +612,9 @@ export async function loginParentAccount(options: {
 
   saveParentAccountSession(session);
 
-  // Refresh retained records on both brokers in background so vault stays alive forever
-  void publishAccountRecords(session, !markerVerified);
+  // Refresh retained records on broker pool in background so vault stays alive permanently
+  const needsRemoteMarkerRepublish = !markerVerified || remoteMarkers.length === 0;
+  void publishAccountRecords(session, needsRemoteMarkerRepublish);
 
   return { session, liveStatuses };
 }

@@ -465,7 +465,14 @@ export interface PortalStatusMsg {
   screenInteractive?: boolean;
   keyguardLocked?: boolean;
   p2pDataOpen?: boolean;
+  hasSessionKey?: boolean;
   permissionsHealth?: DevicePermissionsHealth;
+  ts: number;
+}
+
+export interface SessionResyncRequiredMsg {
+  type: 'SESSION_RESYNC_REQUIRED';
+  reason?: string;
   ts: number;
 }
 
@@ -1974,6 +1981,7 @@ export type SignalMessage =
   | HelloAckMsg
   | PingStatusMsg
   | PortalStatusMsg
+  | SessionResyncRequiredMsg
   | AuthErrMsg
   | CmdStartStreamMsg
   | CmdStopStreamMsg

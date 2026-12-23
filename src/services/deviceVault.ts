@@ -31,6 +31,14 @@ export function setFamilyKey(rawKey: string): string {
   return clean;
 }
 
+export function clearFamilyKey(): void {
+  try {
+    localStorage.removeItem(VAULT_FAMILY_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
 export function getOrCreateControllerTokenId(): string {
   try {
     const existing = localStorage.getItem(VAULT_TOKEN_ID_KEY);

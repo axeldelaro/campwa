@@ -33,8 +33,9 @@ class KeepAliveReceiver : BroadcastReceiver() {
     companion object {
         private const val REQ_CODE = 8402
         private const val REQ_CODE_REVIVE = 8403
-        private const val ECO_CONNECTED_INTERVAL_MS = 900_000L // 15 min doze-friendly eco heartbeat when connected
-        private const val RECOVERY_INTERVAL_MS = 60_000L // 60 s recovery if offline/stopped
+        // 3 min doze-piercing heartbeat (< 4.5 min MQTT broker timeout) keeps both brokers + NAT mappings alive 24/7
+        private const val ECO_CONNECTED_INTERVAL_MS = 180_000L
+        private const val RECOVERY_INTERVAL_MS = 45_000L // 45 s rapid recovery if offline/stopped
 
         fun scheduleImmediateRevive(context: Context, delayMs: Long = 2_000L) {
             try {

@@ -40,7 +40,10 @@ class PortalWatchdogJobService : JobService() {
                 if (prefs.onboardingCompleted && !prefs.userManuallyStopped) {
                     CameraForegroundService.ensureRunningSafely(applicationContext)
                 } else if (prefs.onboardingCompleted) {
-                    checkIncomingPushInvitation(applicationContext, prefs.pairingCode)
+                    val code = prefs.readPairingCodeOrNull()
+                    if (code != null) {
+                        checkIncomingPushInvitation(applicationContext, code)
+                    }
                 }
             } catch (_: Throwable) {
             } finally {

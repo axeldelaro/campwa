@@ -1183,6 +1183,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   ];
 
   const handleGlobalRefresh = () => {
+    if (!isOnline || isCachedPreview) {
+      controllerRef.current?.nudgeReconnect();
+    }
     if (viewerTab === 'home' || viewerTab === 'rules') {
       void handleFetchScreenTime();
     } else if (viewerTab === 'comms') {
@@ -1402,6 +1405,28 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
 
         {/* Active Screen */}
         <div className="min-w-0 space-y-4">
+          {/* Cached Preview Wake / Reconnect Strip */}
+          {isCachedPreview && !isOnline && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
+                <span>Reconnexion à l’appareil en cours…</span>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    controllerRef.current?.nudgeReconnect();
+                    void handleSendPushInvite();
+                  }}
+                  className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white sc-solid-white transition hover:bg-blue-700"
+                >
+                  Réveiller
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Global Offline Command Queue Strip */}
           {offlineQueueCount > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">

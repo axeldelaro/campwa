@@ -381,12 +381,23 @@ class PortalPreferences(context: Context) {
         }
 
     var parentFamilyKey: String
-        get() = KeystoreVault.decrypt(prefs.getString(KEY_PARENT_FAMILY_KEY, null)) ?: ""
+        get() {
+            val raw = prefs.getString(KEY_PARENT_FAMILY_KEY, null)
+            if (raw.isNullOrEmpty()) return ""
+            val dec = KeystoreVault.decrypt(raw)
+            if (!dec.isNullOrEmpty() && dec.length == 12) {
+                cachedFamilyKey = dec
+                return dec
+            }
+            return cachedFamilyKey ?: ""
+        }
         set(value) {
             val clean = CryptoProtocol.normalizeFamilyKey(value)
             if (clean.length == 12) {
+                cachedFamilyKey = clean
                 prefs.edit().putString(KEY_PARENT_FAMILY_KEY, KeystoreVault.encrypt(clean)).commit()
             } else {
+                cachedFamilyKey = null
                 prefs.edit().remove(KEY_PARENT_FAMILY_KEY).commit()
             }
         }
@@ -395,6 +406,7 @@ class PortalPreferences(context: Context) {
         val clean = CryptoProtocol.normalizePairingCode(rawCode)
         require(clean.length == 6) { "Code appareil invalide." }
         synchronized(LOCK) {
+            cachedPairingCode = clean
             prefs.edit()
                 .putString(KEY_PAIRING_CODE, KeystoreVault.encrypt(clean))
                 .putInt(KEY_FAILED_ATTEMPTS, 0)
@@ -1352,11 +1364,25 @@ class PortalPreferences(context: Context) {
             .commit()
     }
 
-    val pairingCode: String
-        get() {
-            val raw = prefs.getString(KEY_PAIRING_CODE, null)
-            return KeystoreVault.decrypt(raw) ?: CryptoProtocol.generateSecurePairingCode()
+    /**
+     * Returns the decrypted 6-char pairing code, or null if Android Keystore is currently locked
+     * (e.g. Direct Boot before first PIN unlock) so signaling NEVER subscribes to a bogus random code!
+     */
+    fun readPairingCodeOrNull(): String? {
+        val raw = prefs.getString(KEY_PAIRING_CODE, null)
+        if (!raw.isNullOrEmpty()) {
+            val dec = KeystoreVault.decrypt(raw)
+            if (!dec.isNullOrEmpty() && dec.length == 6) {
+                cachedPairingCode = dec
+                return dec
+            }
+            return cachedPairingCode
         }
+        return cachedPairingCode
+    }
+
+    val pairingCode: String
+        get() = readPairingCodeOrNull() ?: CryptoProtocol.generateSecurePairingCode()
 
     val deviceId: String
         get() = prefs.getString(KEY_DEVICE_ID, null) ?: "and-default"
@@ -1425,6 +1451,7 @@ class PortalPreferences(context: Context) {
                 nextCode = CryptoProtocol.generateSecurePairingCode()
                 tries++
             }
+            cachedPairingCode = nextCode
             prefs.edit()
                 .putString(KEY_PAIRING_CODE, KeystoreVault.encrypt(nextCode))
                 .putString(KEY_DEVICE_SALT, KeystoreVault.encrypt(CryptoProtocol.randomHex(32)))
@@ -1539,6 +1566,8 @@ class PortalPreferences(context: Context) {
                 .putInt(KEY_FAILED_ATTEMPTS, 0)
                 .putLong(KEY_LOCKOUT_UNTIL, 0L)
                 .commit()
+            cachedFamilyKey = null
+            cachedPairingCode = nextCode
             storeDb.clearAllOnUnpair()
             return nextCode
         }
@@ -1842,5 +1871,11 @@ class PortalPreferences(context: Context) {
         private const val KEY_MANDATORY_MSG_ACK_AT = "mandatory_msg_ack_at_v29"
         private const val KEY_KIDSLOX_SCHEDULES = "kidslox_schedules_v34"
         private const val KEY_OEM_BATTERY_DONE = "oem_battery_done_v35"
+
+        @Volatile
+        private var cachedPairingCode: String? = null
+
+        @Volatile
+        private var cachedFamilyKey: String? = null
     }
 }

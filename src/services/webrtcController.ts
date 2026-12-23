@@ -68,7 +68,11 @@ import {
   loadOfflineQueue,
   removeOfflineCommand,
 } from './offlineCommandQueue';
-import { EncryptedSignalingChannel, type BrokerHealth } from './signalingService';
+import {
+  EncryptedSignalingChannel,
+  forceReconnectSignalingPool,
+  type BrokerHealth,
+} from './signalingService';
 
 export interface ControllerCallbacks {
   onStateChange: (state: PortalOperationalState) => void;
@@ -156,6 +160,18 @@ export class SentinelWebRtcController {
   private remoteSdpFingerprint = '';
   private pendingCandidates: IceCandidateMsg[] = [];
   private ecdhPairsByNonce = new Map<string, EphemeralEcdhPair>();
+  private pendingHello: {
+    clientNonce: string;
+    ecdhPair: EphemeralEcdhPair | null;
+    proofHex: string;
+    sessionId: string;
+    createdAt: number;
+  } | null = null;
+  private lastHelloSentMs = 0;
+  private lastResyncRequestMs = 0;
+  private lastDeviceActivityMs = 0;
+  private ecdhCleanupTimer: number | null = null;
+  private retryTick = 0;
   private historyReassembly = new Map<
     string,
     {
@@ -244,22 +260,34 @@ export class SentinelWebRtcController {
     this.desiredMediaMode = 'camera';
     this.transientRetryCount = 0;
     this.stalledVideoSeconds = 0;
+    this.pendingHello = null;
+    this.lastHelloSentMs = 0;
+    this.lastResyncRequestMs = 0;
+    this.lastDeviceActivityMs = 0;
+    this.retryTick = 0;
 
     if (typeof document !== 'undefined' && !this.visibilityListener) {
       this.visibilityListener = () => {
         if (document.visibilityState === 'visible') {
+          forceReconnectSignalingPool(15_000);
           if (!this.authenticated) {
-            void this.sendHelloWake();
+            void this.sendHelloWake(false);
           } else if (this.signaling) {
-            void this.signaling.send(
-              {
-                type: 'PING_STATUS',
-                controllerId: this.signaling.getSenderId(),
-                tokenId: this.tokenId,
-                ts: Date.now(),
-              },
-              'boot'
-            );
+            const silentMs =
+              this.lastDeviceActivityMs > 0 ? Date.now() - this.lastDeviceActivityMs : 0;
+            if (silentMs > 20_000) {
+              this.reAuthenticateSilently();
+            } else {
+              void this.signaling.send(
+                {
+                  type: 'PING_STATUS',
+                  controllerId: this.signaling.getSenderId(),
+                  tokenId: this.tokenId,
+                  ts: Date.now(),
+                },
+                'boot'
+              );
+            }
             if (this.desiredStreaming && this.desiredMediaMode === 'camera') {
               if (!this.pc || this.pc.connectionState !== 'connected') {
                 void this.startCameraStream(
@@ -295,10 +323,26 @@ export class SentinelWebRtcController {
         void this.handleSignalMessage(msg, mode);
       },
       onSubscribedReady: () => {
-        void this.sendHelloWake();
+        if (!this.authenticated) {
+          void this.sendHelloWake(false);
+        } else {
+          // Broker reconnected while authenticated -> confirm device session key is still alive
+          void this.signaling?.send(
+            {
+              type: 'PING_STATUS',
+              controllerId: this.signaling.getSenderId(),
+              tokenId: this.tokenId,
+              ts: Date.now(),
+            },
+            'boot'
+          );
+        }
       },
       onConnectionChange: (connected, brokers) => {
         this.callbacks.onBrokerHealth(connected, brokers);
+      },
+      onSessionDecryptFail: () => {
+        this.reAuthenticateSilently();
       },
     });
 
@@ -306,43 +350,58 @@ export class SentinelWebRtcController {
 
     this.retryTimer = window.setInterval(() => {
       if (!this.signaling || !this.signaling.isSubscribedAndReady()) return;
+      this.retryTick += 1;
 
       if (!this.authenticated) {
-        void this.sendHelloWake();
+        void this.sendHelloWake(false);
       } else {
-        void this.signaling.send(
-          {
-            type: 'PING_STATUS',
-            controllerId: this.signaling.getSenderId(),
-            tokenId: this.tokenId,
-            ts: Date.now(),
-          },
-          'boot'
-        );
+        const now = Date.now();
+        if (this.lastDeviceActivityMs > 0 && now - this.lastDeviceActivityMs > 28_000) {
+          // Child device may have restarted its service or switched networks -> silent 1-RTT re-auth
+          this.reAuthenticateSilently();
+        } else if (this.retryTick % 2 === 0) {
+          void this.signaling.send(
+            {
+              type: 'PING_STATUS',
+              controllerId: this.signaling.getSenderId(),
+              tokenId: this.tokenId,
+              ts: now,
+            },
+            'boot'
+          );
+        }
       }
-    }, 1800);
+    }, 2000);
   }
 
-  private async sendHelloWake(): Promise<void> {
-    if (!this.signaling || !this.bootstrapKeys || this.authenticated) return;
-
-    const clientNonce = randomHex(20);
-    const ecdhPair = await generateEphemeralEcdh();
-    if (ecdhPair) {
-      if (this.ecdhPairsByNonce.size > 8) {
-        const firstKey = this.ecdhPairsByNonce.keys().next().value;
-        if (firstKey) this.ecdhPairsByNonce.delete(firstKey);
-      }
-      this.ecdhPairsByNonce.set(clientNonce, ecdhPair);
+  public nudgeReconnect(): void {
+    forceReconnectSignalingPool(8_000);
+    if (!this.signaling || !this.bootstrapKeys) return;
+    if (!this.authenticated) {
+      void this.sendHelloWake(true);
+    } else {
+      this.reAuthenticateSilently();
     }
+  }
 
-    const clientEcdhPub = ecdhPair?.publicRawBase64 ?? '';
-    const proofHex = await computeHelloWakeProof(
-      this.bootstrapKeys.bootstrapAuthRaw,
-      clientNonce,
-      this.tokenId,
-      clientEcdhPub
-    );
+  private reAuthenticateSilently(): void {
+    const now = Date.now();
+    if (!this.signaling || !this.bootstrapKeys) return;
+    if (now - this.lastResyncRequestMs < 2_200) return;
+    this.lastResyncRequestMs = now;
+    this.pendingHello = null;
+    void this.sendHelloWake(true, true);
+  }
+
+  private async sendHelloWake(forceFresh = false, allowWhenAuthenticated = false): Promise<void> {
+    if (!this.signaling || !this.bootstrapKeys) return;
+    if (this.authenticated && !allowWhenAuthenticated) return;
+
+    const now = Date.now();
+    if (!forceFresh && now - this.lastHelloSentMs < 850) {
+      return;
+    }
+    this.lastHelloSentMs = now;
 
     if (this.desiredStreaming && !this.pc) {
       this.activeSessionId = randomHex(10);
@@ -350,16 +409,47 @@ export class SentinelWebRtcController {
       this.setupPeerConnection(this.activeSessionId);
     }
 
+    // Reuse the exact same pending (clientNonce, ecdhPair, proofHex, sessionId) across dual-broker
+    // subscriptions & quick retries (15s window) so parallel brokers NEVER create competing session keys!
+    let hello = this.pendingHello;
+    if (!hello || forceFresh || now - hello.createdAt > 15_000) {
+      const clientNonce = randomHex(20);
+      const ecdhPair = await generateEphemeralEcdh();
+      if (ecdhPair) {
+        if (this.ecdhPairsByNonce.size > 10) {
+          const firstKey = this.ecdhPairsByNonce.keys().next().value;
+          if (firstKey) this.ecdhPairsByNonce.delete(firstKey);
+        }
+        this.ecdhPairsByNonce.set(clientNonce, ecdhPair);
+      }
+      const clientEcdhPub = ecdhPair?.publicRawBase64 ?? '';
+      const proofHex = await computeHelloWakeProof(
+        this.bootstrapKeys.bootstrapAuthRaw,
+        clientNonce,
+        this.tokenId,
+        clientEcdhPub
+      );
+      hello = {
+        clientNonce,
+        ecdhPair,
+        proofHex,
+        sessionId: this.activeSessionId || randomHex(10),
+        createdAt: now,
+      };
+      this.pendingHello = hello;
+    }
+
+    const clientEcdhPub = hello.ecdhPair?.publicRawBase64 ?? '';
     await this.signaling.send(
       {
         type: 'HELLO_WAKE',
         controllerId: this.signaling.getSenderId(),
         tokenId: this.tokenId,
-        clientNonce,
-        proofHex,
+        clientNonce: hello.clientNonce,
+        proofHex: hello.proofHex,
         clientEcdhPub: clientEcdhPub || undefined,
         autoStartStream: this.desiredStreaming,
-        sessionId: this.activeSessionId || randomHex(10),
+        sessionId: this.activeSessionId || hello.sessionId,
         mediaMode: this.desiredMediaMode,
         cameraFacing: this.desiredFacing,
         enableAudio: this.desiredAudio,
@@ -1409,6 +1499,7 @@ export class SentinelWebRtcController {
   }
 
   private async handleSignalMessage(msg: SignalMessage, _mode: 'boot' | 'sess'): Promise<void> {
+    this.lastDeviceActivityMs = Date.now();
     switch (msg.type) {
       case 'HELLO_ACK':
         await this.handleHelloAck(msg);
@@ -1416,6 +1507,10 @@ export class SentinelWebRtcController {
 
       case 'PORTAL_STATUS':
         this.handlePortalStatus(msg);
+        break;
+
+      case 'SESSION_RESYNC_REQUIRED':
+        this.reAuthenticateSilently();
         break;
 
       case 'AUTH_ERR':
@@ -1665,8 +1760,17 @@ export class SentinelWebRtcController {
       ecdhSharedSecret = await computeEcdhSharedSecret(matchingPair.privateKey, serverEcdhPub);
       if (!ecdhSharedSecret) return;
     }
-    // Zero ephemeral private keys immediately after deriving the session key
-    this.ecdhPairsByNonce.clear();
+
+    // Retain ephemeral ECDH pairs briefly (20s) so an overlapping HELLO_ACK on broker #2
+    // can still be verified cleanly without desyncing session keys, then wipe from RAM.
+    this.pendingHello = null;
+    if (this.ecdhCleanupTimer !== null) {
+      window.clearTimeout(this.ecdhCleanupTimer);
+    }
+    this.ecdhCleanupTimer = window.setTimeout(() => {
+      this.ecdhCleanupTimer = null;
+      this.ecdhPairsByNonce.clear();
+    }, 20_000);
 
     const sessionKey = await deriveFastSessionKey(
       this.bootstrapKeys.bootstrapAuthRaw,
@@ -1676,6 +1780,8 @@ export class SentinelWebRtcController {
       ecdhSharedSecret
     );
     this.signaling.setSessionKey(sessionKey);
+
+    const wasAuthenticated = this.authenticated;
 
     const localSas = await computeSas(
       this.pairingCode,
@@ -1785,15 +1891,17 @@ export class SentinelWebRtcController {
       updatedAt: Date.now(),
     });
 
-    this.callbacks.onAuthSuccess({
-      deviceName: msg.deviceName,
-      deviceId: msg.deviceId,
-      sasCode: localSas.sasCode,
-      sasSymbols: localSas.sasSymbols,
-      accessGrant,
-    });
+    if (!wasAuthenticated) {
+      this.callbacks.onAuthSuccess({
+        deviceName: msg.deviceName,
+        deviceId: msg.deviceId,
+        sasCode: localSas.sasCode,
+        sasSymbols: localSas.sasSymbols,
+        accessGrant,
+      });
+    }
 
-    // #22 Auto-flush any offline queued commands the instant the child phone reconnects!
+    // #22 Auto-flush any offline queued commands the instant the child phone connects or resyncs!
     void this.flushOfflineCommandQueue();
 
     if (!this.desiredStreaming && !this.pc) {
@@ -1802,6 +1910,11 @@ export class SentinelWebRtcController {
   }
 
   private handlePortalStatus(msg: PortalStatusMsg): void {
+    if (this.authenticated && msg.hasSessionKey === false) {
+      // Child device service restarted and lost its RAM session key -> re-authenticate silently in 1 RTT!
+      this.reAuthenticateSilently();
+    }
+
     if (msg.allowIntercom !== undefined) {
       this.allowIntercomGranted = msg.allowIntercom;
       if (!msg.allowIntercom && this.talkieActive) {
@@ -2842,6 +2955,13 @@ export class SentinelWebRtcController {
       window.clearTimeout(this.streamRecoverTimer);
       this.streamRecoverTimer = null;
     }
+    if (this.ecdhCleanupTimer !== null) {
+      window.clearTimeout(this.ecdhCleanupTimer);
+      this.ecdhCleanupTimer = null;
+    }
+    this.pendingHello = null;
+    this.ecdhPairsByNonce.clear();
+    this.lastDeviceActivityMs = 0;
     this.closePeerConnectionOnly();
     if (this.signaling) {
       this.signaling.destroy();

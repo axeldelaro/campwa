@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.PowerManager
 import com.sentinelcam.app.crypto.BootstrapKeys
 import com.sentinelcam.app.crypto.CryptoProtocol
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +30,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 private object SharedOkHttpPool {
-    // MQTT PINGREQ handles keepalive directly — avoid double OkHttp WebSocket pings to save cellular radio battery!
+    // MQTT PINGREQ handles keepalive directly with explicit PINGRESP verification!
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -44,17 +45,25 @@ data class SignalingChannelSpec(
 )
 
 /**
- * Multi-Channel Single-Socket Eco-Power MQTT 3.1.1 WSS Signaling Engine.
- * Multiplexes the Owner Master Code + all Friend Profiles + all Temporary Timed Codes
- * over ONE single lightweight eco-standby TLS WebSocket (zero extra battery drain!).
+ * Dual-Broker Always-Hot Zero-Drop MQTT 3.1.1 WSS Signaling Engine (v73.0):
+ * - Keeps BOTH HiveMQ (primary) AND EMQX (secondary) connected simultaneously to eliminate split-brain.
+ * - Keeps the lightweight ntfy.sh wake WebSocket permanently active so parent "Réveiller" pushes always work.
+ * - Guards every WebSocketListener callback against stale socket identity (fixes reconnect thrash race).
+ * - Actively verifies PINGRESP deadlines + detects Wi-Fi <-> 4G/5G interface handoffs (< 1s recovery).
+ * - Uses brief bounded PARTIAL_WAKE_LOCKs during Doze keepalive nudges so pings/reconnects complete reliably.
+ * - Emits onSessionDecryptFailed so Web silently re-establishes PFS keys if the service restarted.
  */
 class MqttSignalingEngine(
     context: Context,
     initialChannels: List<SignalingChannelSpec>,
-    private val primaryWakePushTopic: String,
+    primaryWakePushTopic: String,
     private val onMessageDecrypted: (channelId: String, payload: JSONObject, mode: String) -> Unit,
-    private val onConnectionStateChanged: (connected: Boolean, brokerLabel: String) -> Unit
+    private val onConnectionStateChanged: (connected: Boolean, brokerLabel: String) -> Unit,
+    private val onSessionDecryptFailed: ((channelId: String) -> Unit)? = null,
+    private val onWakePushReceived: (() -> Unit)? = null
 ) {
+    @Volatile
+    private var wakePushTopic: String = primaryWakePushTopic
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val senderId = "device-${CryptoProtocol.randomHex(6)}"
@@ -69,6 +78,7 @@ class MqttSignalingEngine(
         val presenceTopic = "sentinelcam/v1/${keys.topicId}/presence"
         val sessionKeys = ConcurrentHashMap<String, ByteArray>()
         @Volatile var latestSessionKey: ByteArray? = null
+        @Volatile var lastResyncNotifyMs: Long = 0L
     }
 
     private val channelsById = ConcurrentHashMap<String, ChannelRuntime>()
@@ -89,7 +99,10 @@ class MqttSignalingEngine(
         @Volatile var ws: WebSocket? = null
         @Volatile var mqttReady: Boolean = false
         @Volatile var connecting: Boolean = false
+        @Volatile var connectStartMs: Long = 0L
         @Volatile var lastActivityMs: Long = 0L
+        @Volatile var lastPingSentMs: Long = 0L
+        @Volatile var awaitingPong: Boolean = false
 
         private val streamBuffer = ByteArrayOutputStream()
 
@@ -141,8 +154,12 @@ class MqttSignalingEngine(
         }
     }
 
-    private val primaryNode = MqttWsConnection("EMQX", "wss://broker.emqx.io:8084/mqtt")
-    private val failoverNode = MqttWsConnection("HiveMQ", "wss://broker.hivemq.com:8884/mqtt")
+    // Both brokers run concurrently: HiveMQ (primary, supports retain + live) + EMQX (live failover)
+    private val primaryNode = MqttWsConnection("HiveMQ", "wss://broker.hivemq.com:8884/mqtt")
+    private val failoverNode = MqttWsConnection("EMQX", "wss://broker.emqx.io:8084/mqtt")
+    private val allNodes = listOf(primaryNode, failoverNode)
+
+    private val pushLock = Any()
     @Volatile
     private var pushWs: WebSocket? = null
     @Volatile
@@ -154,21 +171,41 @@ class MqttSignalingEngine(
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+    @Volatile
+    private var activeNetworkHandle: Long = -1L
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            if (!destroyed) {
-                reconnectBackoffMs = 5_000L
-                nudgeReconnect()
+            if (destroyed) return
+            val prevHandle = activeNetworkHandle
+            val nextHandle = try { network.networkHandle } catch (_: Throwable) { -1L }
+            activeNetworkHandle = nextHandle
+            reconnectBackoffMs = 2_000L
+
+            if (prevHandle != -1L && nextHandle != -1L && prevHandle != nextHandle) {
+                // Interface switched (e.g. Wi-Fi <-> 4G/5G): probe active sockets & rapidly recycle any half-open ones!
+                verifySocketsAfterNetworkChange()
+            } else {
+                nudgeReconnect(forceVerify = true)
             }
         }
 
         override fun onLost(network: Network) {
-            if (!destroyed) emitHealth()
+            if (destroyed) return
+            val lostHandle = try { network.networkHandle } catch (_: Throwable) { -1L }
+            if (lostHandle != -1L && lostHandle == activeNetworkHandle) {
+                activeNetworkHandle = -1L
+                // If another network is still active (e.g. 4G takeover after Wi-Fi drop), verify sockets quickly
+                if (hasInternetConnectivity()) {
+                    verifySocketsAfterNetworkChange()
+                }
+            }
+            emitHealth()
         }
     }
 
     @Volatile
-    private var reconnectBackoffMs: Long = 5_000L
+    private var reconnectBackoffMs: Long = 2_500L
 
     @Volatile
     private var highAvailabilityMode: Boolean = false
@@ -183,21 +220,26 @@ class MqttSignalingEngine(
             deepIdleMode = false
         }
         if (active && !prev && !destroyed) {
-            nudgeReconnect()
+            nudgeReconnect(forceVerify = true)
         }
     }
 
-    /**
-     * Deep screen-off battery saver: keeps the single primary MQTT broker alive
-     * with a relaxed 85s heartbeat (< 180s broker keepAlive timeout) to halve radio wakeups overnight.
-     */
     fun setDeepIdleMode(screenOffIdle: Boolean) {
         val target = screenOffIdle && !highAvailabilityMode
         val prev = deepIdleMode
         deepIdleMode = target
         if (!target && prev && !destroyed) {
-            nudgeReconnect()
+            nudgeReconnect(forceVerify = true)
         }
+    }
+
+    fun hasSessionKey(channelId: String): Boolean {
+        val rt = channelsById[channelId] ?: return false
+        return rt.latestSessionKey != null || rt.sessionKeys.isNotEmpty()
+    }
+
+    fun hasChannel(channelId: String): Boolean {
+        return channelsById.containsKey(channelId)
     }
 
     private fun hasInternetConnectivity(): Boolean {
@@ -210,15 +252,34 @@ class MqttSignalingEngine(
         }
     }
 
+    private fun withBriefWakeLock(durationMs: Long = 6_000L, block: () -> Unit) {
+        var wl: PowerManager.WakeLock? = null
+        try {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SentinelCam::MqttPulseLock")?.apply {
+                setReferenceCounted(false)
+                acquire(durationMs)
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            block()
+        } finally {
+            try {
+                if (wl?.isHeld == true) wl.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     /**
-     * Hot-updates subscribed Friend & Temporary Pass topics on the live socket with 0ms downtime.
+     * Hot-updates subscribed channels (Owner + Family + Friends + Pairing) on live sockets with 0ms downtime.
      */
     fun syncChannels(newSpecs: List<SignalingChannelSpec>) {
         if (destroyed) return
         scope.launch {
             val newIds = newSpecs.associateBy { it.channelId }
 
-            // Unsubscribe removed or changed channels
             val removedTopics = mutableListOf<String>()
             for ((id, oldRt) in channelsById.entries.toList()) {
                 val incoming = newIds[id]
@@ -229,7 +290,6 @@ class MqttSignalingEngine(
                 }
             }
 
-            // Add & subscribe new channels
             val addedTopics = mutableListOf<String>()
             for (spec in newSpecs) {
                 if (!channelsById.containsKey(spec.channelId)) {
@@ -240,7 +300,7 @@ class MqttSignalingEngine(
                 }
             }
 
-            for (node in listOf(primaryNode, failoverNode)) {
+            for (node in allNodes) {
                 val sock = node.ws
                 if (node.mqttReady && sock != null) {
                     for (t in removedTopics) {
@@ -274,6 +334,10 @@ class MqttSignalingEngine(
         if (destroyed) return
 
         try {
+            val active = connectivityManager.activeNetwork
+            if (active != null) {
+                activeNetworkHandle = active.networkHandle
+            }
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
@@ -284,21 +348,20 @@ class MqttSignalingEngine(
         connectPushWakeStream()
 
         scope.launch {
-            var lastPingMs = System.currentTimeMillis()
+            var lastPingMs = 0L
             while (isActive && !destroyed) {
-                var nextSleepMs = 25_000L
+                var nextSleepMs = 20_000L
                 try {
                     if (!hasInternetConnectivity()) {
-                        // Wait cleanly for NetworkCallback.onAvailable when completely offline
-                        nextSleepMs = 30_000L
+                        nextSleepMs = 20_000L
                     } else {
-                        maintainEcoSockets()
+                        maintainDualSockets()
                         val now = System.currentTimeMillis()
-                        if (primaryNode.mqttReady || failoverNode.mqttReady) {
-                            reconnectBackoffMs = 2_500L
+                        if (allNodes.any { it.mqttReady }) {
+                            reconnectBackoffMs = 2_000L
                             val pingEveryMs = when {
                                 highAvailabilityMode -> 25_000L
-                                deepIdleMode -> 50_000L
+                                deepIdleMode -> 55_000L
                                 else -> 40_000L
                             }
                             if (now - lastPingMs >= pingEveryMs) {
@@ -306,13 +369,13 @@ class MqttSignalingEngine(
                                 lastPingMs = now
                             }
                             nextSleepMs = when {
-                                highAvailabilityMode -> 12_000L
-                                deepIdleMode -> 25_000L
-                                else -> 20_000L
+                                highAvailabilityMode -> 10_000L
+                                deepIdleMode -> 20_000L
+                                else -> 15_000L
                             }
                         } else {
                             nextSleepMs = reconnectBackoffMs
-                            reconnectBackoffMs = (reconnectBackoffMs * 2L).coerceAtMost(25_000L)
+                            reconnectBackoffMs = (reconnectBackoffMs * 2L).coerceAtMost(20_000L)
                         }
                     }
                 } catch (_: Throwable) {
@@ -322,56 +385,161 @@ class MqttSignalingEngine(
         }
     }
 
-    private fun connectPushWakeStream() {
-        if (destroyed || pushConnecting || pushWs != null) return
-        val now = System.currentTimeMillis()
-        if (now - lastPushAttemptMs < 10_000L) return
-        lastPushAttemptMs = now
-        pushConnecting = true
-        try {
-            val req = Request.Builder()
-                .url("wss://ntfy.sh/$primaryWakePushTopic/ws")
-                .build()
-            pushWs = SharedOkHttpPool.client.newWebSocket(req, object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    pushConnecting = false
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (!destroyed && text.contains("WAKE_INVITE")) {
-                        nudgeReconnect()
-                    }
-                }
-
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    pushConnecting = false
-                    pushWs = null
-                    try { webSocket.close(1000, null) } catch (_: Throwable) {}
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    pushConnecting = false
-                    pushWs = null
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    pushConnecting = false
-                    pushWs = null
-                }
-            })
-        } catch (_: Throwable) {
-            pushConnecting = false
+    fun updateWakePushTopic(newTopic: String) {
+        if (destroyed || newTopic.isBlank() || newTopic == wakePushTopic) return
+        synchronized(pushLock) {
+            wakePushTopic = newTopic
+            val old = pushWs
             pushWs = null
+            pushConnecting = false
+            lastPushAttemptMs = 0L
+            try { old?.close(1000, "topic_changed") } catch (_: Throwable) {}
+        }
+        connectPushWakeStream()
+    }
+
+    private fun connectPushWakeStream() {
+        val targetTopic = wakePushTopic
+        if (destroyed || targetTopic.isBlank()) return
+        synchronized(pushLock) {
+            if (pushConnecting || pushWs != null) return
+            val now = System.currentTimeMillis()
+            if (now - lastPushAttemptMs < 10_000L) return
+            lastPushAttemptMs = now
+            pushConnecting = true
+            try {
+                val req = Request.Builder()
+                    .url("wss://ntfy.sh/$targetTopic/ws")
+                    .build()
+                val socket = SharedOkHttpPool.client.newWebSocket(req, object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        synchronized(pushLock) {
+                            if (destroyed || pushWs !== webSocket) {
+                                try { webSocket.close(1000, null) } catch (_: Throwable) {}
+                                return
+                            }
+                            pushConnecting = false
+                        }
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (destroyed || pushWs !== webSocket) return
+                        if (text.contains("WAKE_INVITE")) {
+                            nudgeReconnect(forceVerify = true)
+                            try { onWakePushReceived?.invoke() } catch (_: Throwable) {}
+                        }
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        synchronized(pushLock) {
+                            if (pushWs === webSocket) {
+                                pushConnecting = false
+                                pushWs = null
+                            }
+                        }
+                        try { webSocket.close(1000, null) } catch (_: Throwable) {}
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        synchronized(pushLock) {
+                            if (pushWs === webSocket) {
+                                pushConnecting = false
+                                pushWs = null
+                            }
+                        }
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        synchronized(pushLock) {
+                            if (pushWs === webSocket) {
+                                pushConnecting = false
+                                pushWs = null
+                            }
+                        }
+                    }
+                })
+                pushWs = socket
+            } catch (_: Throwable) {
+                pushConnecting = false
+                pushWs = null
+            }
         }
     }
 
-    fun nudgeReconnect() {
+    /**
+     * Probes every active socket right after a network interface switch (Wi-Fi <-> 4G/5G).
+     * Any socket bound to the dead interface fails to return PINGRESP within 4.5s and is recycled immediately!
+     */
+    private fun verifySocketsAfterNetworkChange() {
         if (destroyed) return
         scope.launch {
-            try {
-                maintainEcoSockets()
-                sendMqttPingActive()
-            } catch (_: Throwable) {
+            withBriefWakeLock(7_000L) {
+                try {
+                    maintainDualSockets()
+                    val pingBytes = byteArrayOf(0xC0.toByte(), 0x00.toByte()).toByteString()
+                    val probeTs = System.currentTimeMillis()
+                    for (node in allNodes) {
+                        synchronized(node) {
+                            if (node.mqttReady && node.ws != null) {
+                                node.lastPingSentMs = probeTs
+                                node.awaitingPong = true
+                                val ok = try { node.ws?.send(pingBytes) == true } catch (_: Throwable) { false }
+                                if (!ok) {
+                                    closeNodeQuietlyLocked(node)
+                                    connectNodeLocked(node)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            delay(4_500L)
+            if (destroyed || !hasInternetConnectivity()) return@launch
+            withBriefWakeLock(5_000L) {
+                var recycledAny = false
+                for (node in allNodes) {
+                    synchronized(node) {
+                        if (node.mqttReady && node.awaitingPong && (System.currentTimeMillis() - node.lastPingSentMs) >= 4_000L) {
+                            closeNodeQuietlyLocked(node)
+                            connectNodeLocked(node)
+                            recycledAny = true
+                        }
+                    }
+                }
+                if (recycledAny) emitHealth()
+            }
+        }
+    }
+
+    fun nudgeReconnect(forceVerify: Boolean = false) {
+        if (destroyed) return
+        scope.launch {
+            withBriefWakeLock(6_500L) {
+                try {
+                    if (!hasInternetConnectivity()) return@withBriefWakeLock
+                    maintainDualSockets()
+                    sendMqttPingActive(forceSendNow = forceVerify)
+                } catch (_: Throwable) {
+                }
+            }
+            if (forceVerify && !destroyed) {
+                delay(5_000L)
+                if (destroyed || !hasInternetConnectivity()) return@launch
+                withBriefWakeLock(5_000L) {
+                    var recycled = false
+                    val now = System.currentTimeMillis()
+                    for (node in allNodes) {
+                        synchronized(node) {
+                            if (node.mqttReady && node.awaitingPong && (now - node.lastPingSentMs) >= 4_500L) {
+                                closeNodeQuietlyLocked(node)
+                                connectNodeLocked(node)
+                                recycled = true
+                            }
+                        }
+                    }
+                    if (recycled) emitHealth()
+                }
             }
         }
     }
@@ -381,59 +549,46 @@ class MqttSignalingEngine(
         scope.launch {
             delay(1_800L)
             if (!destroyed && hasInternetConnectivity()) {
-                maintainEcoSockets()
+                maintainDualSockets()
             }
         }
     }
 
-    private fun maintainEcoSockets() {
+    private fun maintainDualSockets() {
         if (destroyed) return
         val now = System.currentTimeMillis()
-        val staleTimeoutMs = when {
-            highAvailabilityMode -> 85_000L
-            deepIdleMode -> 140_000L
-            else -> 125_000L
+        // KeepAlive is 180s (broker allows 270s); recycle any socket silent > 210s or missing PINGRESP > 9s
+        val staleTimeoutMs = if (highAvailabilityMode) 110_000L else 210_000L
+
+        for (node in allNodes) {
+            synchronized(node) {
+                val pongTimedOut = node.mqttReady && node.awaitingPong && (now - node.lastPingSentMs) > 9_000L
+                val idleTimedOut = node.mqttReady && node.lastActivityMs > 0L && (now - node.lastActivityMs) > staleTimeoutMs
+                if (pongTimedOut || idleTimedOut) {
+                    closeNodeQuietlyLocked(node)
+                }
+                val stuckConnecting = node.connecting && (now - node.connectStartMs) > 12_000L
+                if (!node.mqttReady && (!node.connecting || stuckConnecting)) {
+                    connectNodeLocked(node)
+                }
+            }
         }
 
-        // Always keep primary broker (EMQX) hot; only hold failover (HiveMQ) + ntfy simultaneously
-        // when actively streaming/viewing OR whenever primary is disconnected -> ~55% lower idle battery drain
-        // with instant < 1s failover!
-        if (primaryNode.mqttReady && primaryNode.lastActivityMs > 0L && (now - primaryNode.lastActivityMs) > staleTimeoutMs) {
-            closeNodeQuietly(primaryNode)
-        }
-        if (!primaryNode.mqttReady && (!primaryNode.connecting || (now - primaryNode.lastActivityMs) > 12_000L)) {
-            connectNode(primaryNode)
-        }
-
-        val needFailover = highAvailabilityMode || !primaryNode.mqttReady
-        if (needFailover) {
-            if (failoverNode.mqttReady && failoverNode.lastActivityMs > 0L && (now - failoverNode.lastActivityMs) > staleTimeoutMs) {
-                closeNodeQuietly(failoverNode)
-            }
-            if (!failoverNode.mqttReady && (!failoverNode.connecting || (now - failoverNode.lastActivityMs) > 12_000L)) {
-                connectNode(failoverNode)
-            }
-        } else if (failoverNode.mqttReady && (now - primaryNode.lastActivityMs) < 90_000L) {
-            // Gracefully rest secondary socket once primary is stable & idle
-            closeNodeQuietly(failoverNode)
-        }
-
-        if (!primaryNode.mqttReady && !failoverNode.mqttReady) {
-            if (pushWs == null && !pushConnecting) {
-                connectPushWakeStream()
-            }
-        } else if (!highAvailabilityMode && pushWs != null) {
-            try { pushWs?.close(1000, "eco_idle") } catch (_: Throwable) {}
-            pushWs = null
-            pushConnecting = false
+        // Always keep ntfy.sh wake WebSocket alive so parent "Réveiller" push works even when MQTT is stale behind NAT
+        if (pushWs == null && !pushConnecting) {
+            connectPushWakeStream()
         }
     }
 
-    private fun connectNode(node: MqttWsConnection) {
+    private fun connectNodeLocked(node: MqttWsConnection) {
         if (destroyed) return
-        closeNodeQuietly(node)
+        closeNodeQuietlyLocked(node)
+        val now = System.currentTimeMillis()
         node.connecting = true
-        node.lastActivityMs = System.currentTimeMillis()
+        node.connectStartMs = now
+        node.lastActivityMs = now
+        node.lastPingSentMs = 0L
+        node.awaitingPong = false
         node.resetBuffer()
 
         try {
@@ -444,52 +599,88 @@ class MqttSignalingEngine(
 
             val socket = SharedOkHttpPool.client.newWebSocket(req, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (destroyed) {
-                        try { webSocket.close(1000, null) } catch (_: Throwable) {}
-                        return
+                    synchronized(node) {
+                        if (destroyed || node.ws !== webSocket) {
+                            try { webSocket.close(1000, null) } catch (_: Throwable) {}
+                            return
+                        }
+                        node.lastActivityMs = System.currentTimeMillis()
+                        val clientId = "sc_d_${CryptoProtocol.randomHex(6)}"
+                        // 180s keepalive (broker allows 270s) survives Doze windows while active pings detect NAT drops fast
+                        val connectPacket = buildMqttConnectPacket(clientId, keepAliveSec = 180)
+                        webSocket.send(connectPacket.toByteString())
                     }
-                    node.lastActivityMs = System.currentTimeMillis()
-                    val clientId = "sc_d_${CryptoProtocol.randomHex(5)}"
-                    val connectPacket = buildMqttConnectPacket(clientId, keepAliveSec = 75)
-                    webSocket.send(connectPacket.toByteString())
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (destroyed) return
+                    if (destroyed || node.ws !== webSocket) return
                     node.lastActivityMs = System.currentTimeMillis()
+                    node.awaitingPong = false
                     try {
                         val packets = node.appendAndExtractPackets(bytes.toByteArray())
                         for ((headerByte, body) in packets) {
                             handleMqttControlPacket(node, webSocket, headerByte, body)
                         }
                     } catch (_: Throwable) {
-                        closeNodeQuietly(node)
+                        synchronized(node) {
+                            if (node.ws === webSocket) {
+                                closeNodeQuietlyLocked(node)
+                            }
+                        }
+                        if (!destroyed) {
+                            emitHealth()
+                            scheduleFastNodeReconnect()
+                        }
                     }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    node.mqttReady = false
-                    node.connecting = false
+                    var wasCurrent = false
+                    synchronized(node) {
+                        if (node.ws === webSocket) {
+                            wasCurrent = true
+                            node.ws = null
+                            node.mqttReady = false
+                            node.connecting = false
+                            node.awaitingPong = false
+                        }
+                    }
                     try { webSocket.close(1000, null) } catch (_: Throwable) {}
-                    if (!destroyed) {
+                    if (wasCurrent && !destroyed) {
                         emitHealth()
                         scheduleFastNodeReconnect()
                     }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    node.mqttReady = false
-                    node.connecting = false
-                    if (!destroyed) {
+                    var wasCurrent = false
+                    synchronized(node) {
+                        if (node.ws === webSocket) {
+                            wasCurrent = true
+                            node.ws = null
+                            node.mqttReady = false
+                            node.connecting = false
+                            node.awaitingPong = false
+                        }
+                    }
+                    if (wasCurrent && !destroyed) {
                         emitHealth()
                         scheduleFastNodeReconnect()
                     }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    node.mqttReady = false
-                    node.connecting = false
-                    if (!destroyed) {
+                    var wasCurrent = false
+                    synchronized(node) {
+                        if (node.ws === webSocket) {
+                            wasCurrent = true
+                            node.ws = null
+                            node.mqttReady = false
+                            node.connecting = false
+                            node.awaitingPong = false
+                        }
+                    }
+                    if (wasCurrent && !destroyed) {
                         emitHealth()
                         scheduleFastNodeReconnect()
                     }
@@ -498,6 +689,7 @@ class MqttSignalingEngine(
 
             node.ws = socket
         } catch (_: Throwable) {
+            node.ws = null
             node.mqttReady = false
             node.connecting = false
             if (!destroyed) emitHealth()
@@ -510,20 +702,30 @@ class MqttSignalingEngine(
         headerByte: Int,
         body: ByteArray
     ) {
-        if (destroyed) return
+        if (destroyed || node.ws !== webSocket) return
         when (headerByte and 0xF0) {
             0x20 -> {
                 if (body.size >= 2 && (body[1].toInt() and 0xFF) == 0) {
-                    node.mqttReady = true
-                    node.connecting = false
-                    // Subscribe to ALL active channels (Master + Friends + Temporary Passes) on 1 socket!
+                    synchronized(node) {
+                        if (node.ws !== webSocket) return
+                        node.mqttReady = true
+                        node.connecting = false
+                        node.awaitingPong = false
+                        node.lastActivityMs = System.currentTimeMillis()
+                    }
+                    // Subscribe to ALL active channels (Master + Family + Friends + Pairing) on this socket
                     for (rt in channelsById.values) {
-                        val subPacket = buildMqttSubscribePacket(nextPacketId(), rt.inboundTopic, qos = 1)
-                        webSocket.send(subPacket.toByteString())
+                        try {
+                            val subPacket = buildMqttSubscribePacket(nextPacketId(), rt.inboundTopic, qos = 1)
+                            webSocket.send(subPacket.toByteString())
+                        } catch (_: Throwable) {
+                        }
                     }
                     emitHealth()
                 } else {
-                    closeNodeQuietly(node)
+                    synchronized(node) {
+                        if (node.ws === webSocket) closeNodeQuietlyLocked(node)
+                    }
                 }
             }
 
@@ -542,7 +744,10 @@ class MqttSignalingEngine(
                     val pktLo = body[idx + 1]
                     idx += 2
                     if (qos == 1) {
-                        webSocket.send(byteArrayOf(0x40.toByte(), 0x02.toByte(), pktHi, pktLo).toByteString())
+                        try {
+                            webSocket.send(byteArrayOf(0x40.toByte(), 0x02.toByte(), pktHi, pktLo).toByteString())
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
 
@@ -553,43 +758,51 @@ class MqttSignalingEngine(
             }
 
             0x90 -> emitHealth()
-            0xD0 -> node.lastActivityMs = System.currentTimeMillis()
+            0xD0 -> {
+                node.lastActivityMs = System.currentTimeMillis()
+                node.awaitingPong = false
+            }
         }
     }
 
-    private fun sendMqttPingActive() {
+    private fun sendMqttPingActive(forceSendNow: Boolean = false) {
         val now = System.currentTimeMillis()
-        val maxIdleMs = when {
-            highAvailabilityMode -> 85_000L
-            deepIdleMode -> 140_000L
-            else -> 125_000L
-        }
+        val maxIdleMs = if (highAvailabilityMode) 110_000L else 210_000L
         val pingBytes = byteArrayOf(0xC0.toByte(), 0x00.toByte()).toByteString()
-        for (node in listOf(primaryNode, failoverNode)) {
-            if (node.mqttReady) {
-                // #22 Zombie-socket detection: if broker hasn't answered PINGRESP/traffic within keepalive window, recycle & reconnect immediately!
-                if (node.lastActivityMs > 0L && (now - node.lastActivityMs) > maxIdleMs) {
-                    closeNodeQuietly(node)
-                    emitHealth()
-                    if (!destroyed && hasInternetConnectivity()) {
-                        connectNode(node)
-                    }
-                } else {
-                    val sent = try {
-                        node.ws?.send(pingBytes) == true
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    if (!sent) {
-                        closeNodeQuietly(node)
-                        emitHealth()
+        var healthChanged = false
+
+        for (node in allNodes) {
+            synchronized(node) {
+                if (node.mqttReady) {
+                    val pongTimedOut = node.awaitingPong && (now - node.lastPingSentMs) > 9_000L
+                    val idleTimedOut = node.lastActivityMs > 0L && (now - node.lastActivityMs) > maxIdleMs
+                    if (pongTimedOut || idleTimedOut) {
+                        closeNodeQuietlyLocked(node)
+                        healthChanged = true
                         if (!destroyed && hasInternetConnectivity()) {
-                            connectNode(node)
+                            connectNodeLocked(node)
+                        }
+                    } else if (forceSendNow || !node.awaitingPong) {
+                        val sent = try {
+                            node.ws?.send(pingBytes) == true
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (sent) {
+                            node.lastPingSentMs = now
+                            node.awaitingPong = true
+                        } else {
+                            closeNodeQuietlyLocked(node)
+                            healthChanged = true
+                            if (!destroyed && hasInternetConnectivity()) {
+                                connectNodeLocked(node)
+                            }
                         }
                     }
                 }
             }
         }
+        if (healthChanged) emitHealth()
     }
 
     fun send(
@@ -609,7 +822,7 @@ class MqttSignalingEngine(
                 val targetTopic = if (toPresence) rt.presenceTopic else rt.outboundTopic
                 val msgBytes = rawEnvelope.toByteArray(Charsets.UTF_8)
 
-                for (node in listOf(primaryNode, failoverNode)) {
+                for (node in allNodes) {
                     val sock = node.ws
                     if (node.mqttReady && sock != null) {
                         try {
@@ -659,6 +872,16 @@ class MqttSignalingEngine(
                     return
                 }
             }
+            // No matching session key (e.g. service restarted while web console was open):
+            // notify controller on boot channel to perform silent 1-RTT re-authentication!
+            val now = System.currentTimeMillis()
+            if (!destroyed && (now - rt.lastResyncNotifyMs) > 1_500L) {
+                rt.lastResyncNotifyMs = now
+                try {
+                    onSessionDecryptFailed?.invoke(rt.channelId)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -673,9 +896,10 @@ class MqttSignalingEngine(
         return true
     }
 
-    private fun closeNodeQuietly(node: MqttWsConnection) {
+    private fun closeNodeQuietlyLocked(node: MqttWsConnection) {
         node.mqttReady = false
         node.connecting = false
+        node.awaitingPong = false
         val old = node.ws
         node.ws = null
         if (old != null) {
@@ -685,7 +909,7 @@ class MqttSignalingEngine(
 
     private fun emitHealth() {
         if (destroyed) return
-        val activeNames = listOf(primaryNode, failoverNode).filter { it.mqttReady && it.ws != null }.map { it.name }
+        val activeNames = allNodes.filter { it.mqttReady && it.ws != null }.map { it.name }
         val isAnyConnected = activeNames.isNotEmpty()
         val label = if (isAnyConnected) activeNames.joinToString(" + ") else "Veille / Reconnexion..."
         onConnectionStateChanged(isAnyConnected, label)
@@ -698,10 +922,17 @@ class MqttSignalingEngine(
         } catch (_: Throwable) {
         }
         scope.cancel()
-        closeNodeQuietly(primaryNode)
-        closeNodeQuietly(failoverNode)
-        try { pushWs?.close(1000, null) } catch (_: Throwable) {}
-        pushWs = null
+        for (node in allNodes) {
+            synchronized(node) {
+                closeNodeQuietlyLocked(node)
+            }
+        }
+        synchronized(pushLock) {
+            val oldPush = pushWs
+            pushWs = null
+            pushConnecting = false
+            try { oldPush?.close(1000, null) } catch (_: Throwable) {}
+        }
     }
 
     private fun nextPacketId(): Int {
