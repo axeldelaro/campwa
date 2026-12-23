@@ -35,7 +35,6 @@ import com.sentinelcam.app.control.SentinelNotificationService
 import com.sentinelcam.app.control.SystemControlHelper
 import com.sentinelcam.app.crypto.CryptoProtocol
 import com.sentinelcam.app.crypto.KeystoreVault
-import com.sentinelcam.app.data.CallLogHelper
 import com.sentinelcam.app.data.FamilyChatStore
 import com.sentinelcam.app.data.GalleryHelper
 import com.sentinelcam.app.location.LocationHistoryStore
@@ -63,12 +62,6 @@ import org.json.JSONObject
             ]
         ),
         Permission(
-            alias = "contacts",
-            strings = [
-                Manifest.permission.READ_CONTACTS
-            ]
-        ),
-        Permission(
             alias = "location",
             strings = [
                 Manifest.permission.ACCESS_FINE_LOCATION,
@@ -79,27 +72,6 @@ import org.json.JSONObject
             alias = "backgroundLocation",
             strings = [
                 "android.permission.ACCESS_BACKGROUND_LOCATION"
-            ]
-        ),
-        Permission(
-            alias = "sms",
-            strings = [
-                Manifest.permission.READ_SMS
-            ]
-        ),
-        Permission(
-            alias = "callLog",
-            strings = [
-                Manifest.permission.READ_CALL_LOG,
-                Manifest.permission.READ_PHONE_STATE,
-                Manifest.permission.ANSWER_PHONE_CALLS
-            ]
-        ),
-        Permission(
-            alias = "galleryModern",
-            strings = [
-                "android.permission.READ_MEDIA_IMAGES",
-                "android.permission.READ_MEDIA_VIDEO"
             ]
         ),
         Permission(
@@ -163,27 +135,6 @@ class SentinelNativePlugin : Plugin() {
     @PermissionCallback
     fun permissionsCallback(call: PluginCall) {
         call.resolve(buildPermissionStatusObject())
-    }
-
-    @PluginMethod
-    fun requestContactsPermission(call: PluginCall) {
-        try {
-            grantTemporarySettingsGrace(90_000L)
-            requestPermissionForAlias("contacts", call, "contactsPermissionCallback")
-        } catch (_: Throwable) {
-            call.resolve(buildPortalStateObject())
-        }
-    }
-
-    @PermissionCallback
-    fun contactsPermissionCallback(call: PluginCall) {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_CONTACTS
-        ) == PackageManager.PERMISSION_GRANTED
-        prefs.globalAllowContacts = granted
-        CameraForegroundService.syncAccessChannels(context)
-        call.resolve(buildPortalStateObject())
     }
 
     @PluginMethod
@@ -396,57 +347,6 @@ class SentinelNativePlugin : Plugin() {
     }
 
     @PluginMethod
-    fun requestSmsPermission(call: PluginCall) {
-        try {
-            grantTemporarySettingsGrace(90_000L)
-            requestPermissionForAlias("sms", call, "smsPermissionCallback")
-        } catch (_: Throwable) {
-            call.resolve(buildPortalStateObject())
-        }
-    }
-
-    @PluginMethod
-    fun requestCallLogPermission(call: PluginCall) {
-        try {
-            grantTemporarySettingsGrace(90_000L)
-            requestPermissionForAlias("callLog", call, "callLogPermissionCallback")
-        } catch (_: Throwable) {
-            call.resolve(buildPortalStateObject())
-        }
-    }
-
-    @PermissionCallback
-    fun callLogPermissionCallback(call: PluginCall) {
-        CameraForegroundService.syncAccessChannels(context)
-        call.resolve(buildPortalStateObject())
-    }
-
-    @PluginMethod
-    fun requestCallScreeningRole(call: PluginCall) {
-        grantTemporarySettingsGrace(120_000L)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                val rm = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager
-                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) &&
-                    !rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
-                ) {
-                    val intent = rm.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
-                    startActivityForResult(call, intent, "callScreeningRoleCallback")
-                    return
-                }
-            } catch (_: Throwable) {
-            }
-        }
-        call.resolve(buildPortalStateObject())
-    }
-
-    @ActivityCallback
-    fun callScreeningRoleCallback(call: PluginCall?, @Suppress("UNUSED_PARAMETER") result: ActivityResult) {
-        CameraForegroundService.syncAccessChannels(context)
-        call?.resolve(buildPortalStateObject())
-    }
-
-    @PluginMethod
     fun requestWriteSettingsPermission(call: PluginCall) {
         grantTemporarySettingsGrace(120_000L)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(context)) {
@@ -552,20 +452,6 @@ class SentinelNativePlugin : Plugin() {
         call.resolve(buildPortalStateObject())
     }
 
-    @PermissionCallback
-    fun smsPermissionCallback(call: PluginCall) {
-        val readGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_SMS
-        ) == PackageManager.PERMISSION_GRANTED
-        prefs.globalAllowSmsRelay = false
-        if (readGranted) {
-            prefs.appendLog("security", "Autorisation lecture SMS accordée.")
-        }
-        CameraForegroundService.syncAccessChannels(context)
-        call.resolve(buildPortalStateObject())
-    }
-
     @PluginMethod
     fun requestScreenSharePermission(call: PluginCall) {
         try {
@@ -613,9 +499,6 @@ class SentinelNativePlugin : Plugin() {
             prefs.globalAllowScreenShare = v
             if (!v) CameraForegroundService.revokeScreenShareConsent()
         }
-        if (call.data.has("allowContacts")) {
-            prefs.globalAllowContacts = call.getBoolean("allowContacts", false) ?: false
-        }
         if (call.data.has("allowLocation")) {
             val enabled = call.getBoolean("allowLocation", false) ?: false
             prefs.globalAllowLocation = enabled
@@ -639,14 +522,6 @@ class SentinelNativePlugin : Plugin() {
         }
         if (call.data.has("allowIntercom")) {
             prefs.globalAllowIntercom = call.getBoolean("allowIntercom", true) ?: true
-        }
-        if (call.data.has("allowSmsRelay")) {
-            val enabled = call.getBoolean("allowSmsRelay", false) ?: false
-            prefs.globalAllowSmsRelay = enabled
-            prefs.appendLog(
-                "security",
-                if (enabled) "Envoi SMS activé." else "Envoi SMS désactivé."
-            )
         }
         if (call.data.has("allowDeviceControl")) {
             val enabled = call.getBoolean("allowDeviceControl", true) ?: true
@@ -968,25 +843,6 @@ class SentinelNativePlugin : Plugin() {
         val label = call.getString("label")?.trim().orEmpty().ifEmpty { "Modification demandée" }
         val minutes = (call.getInt("requestedMinutes", 15) ?: 15).coerceIn(5, 120)
         CameraForegroundService.submitTimeExtensionRequest(context, targetKey, label, minutes)
-        call.resolve(buildPortalStateObject())
-    }
-
-    @PluginMethod
-    fun setAiShieldSettings(call: PluginCall) {
-        if (prefs.parentManaged) {
-            call.reject("Géré à distance par l’administrateur.")
-            return
-        }
-        if (call.data.has("blurFaces")) {
-            prefs.aiBlurFaces = call.getBoolean("blurFaces", false) ?: false
-        }
-        if (call.data.has("blurNsfw")) {
-            prefs.aiBlurNsfw = call.getBoolean("blurNsfw", false) ?: false
-        }
-        if (call.data.has("nsfwStrict")) {
-            prefs.aiNsfwStrict = call.getBoolean("nsfwStrict", false) ?: false
-        }
-        CameraForegroundService.syncAccessChannels(context)
         call.resolve(buildPortalStateObject())
     }
 
@@ -1586,11 +1442,6 @@ class SentinelNativePlugin : Plugin() {
             true
         }
 
-        val contactsGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_CONTACTS
-        ) == PackageManager.PERMISSION_GRANTED
-
         val locationGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION
@@ -1609,12 +1460,6 @@ class SentinelNativePlugin : Plugin() {
             locationGranted
         }
 
-        val readSmsGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_SMS
-        ) == PackageManager.PERMISSION_GRANTED
-        val smsGranted = readSmsGranted
-
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val batteryIgnored = pm.isIgnoringBatteryOptimizations(context.packageName)
 
@@ -1623,13 +1468,8 @@ class SentinelNativePlugin : Plugin() {
             put("microphone", micGranted)
             put("notifications", notifGranted)
             put("batteryOptimizationIgnored", batteryIgnored)
-            put("contacts", contactsGranted)
             put("location", locationGranted)
             put("backgroundLocation", bgLocationGranted)
-            put("sms", smsGranted)
-            put("readSms", readSmsGranted)
-            put("callLog", CallLogHelper.hasCallLogPermission(context))
-            put("callScreening", CallLogHelper.hasCallScreeningRole(context))
             put("writeSettings", SystemControlHelper.canWriteSystemSettings(context))
             put("notificationListener", SentinelNotificationService.isNotificationAccessEnabled(context))
             put("gallery", GalleryHelper.hasGalleryPermission(context))
@@ -1713,15 +1553,13 @@ class SentinelNativePlugin : Plugin() {
 
         val globalSharesObj = JSObject().apply {
             put("allowScreenShare", prefs.globalAllowScreenShare)
-            put("allowContacts", prefs.globalAllowContacts)
             put("allowLocation", prefs.globalAllowLocation)
             put("allowLocationHistory", prefs.globalAllowLocationHistory)
             put("gpsTrackingMode", prefs.gpsTrackingMode)
             put("allowDeviceInfo", prefs.globalAllowDeviceInfo)
             put("allowIntercom", prefs.globalAllowIntercom)
-            put("allowSmsRelay", prefs.globalAllowSmsRelay)
             put("allowDeviceControl", prefs.globalAllowDeviceControl)
-            put("allowGallery", prefs.globalAllowGallery)
+            put("allowGallery", false)
             put("screenShareReady", CameraForegroundService.hasActiveScreenProjectionConsent())
         }
 
@@ -1763,11 +1601,6 @@ class SentinelNativePlugin : Plugin() {
             put("blockSettingsAndStore", prefs.blockSettingsAndStore)
             put("schoolModeUntilMs", prefs.schoolModeUntilMs.takeIf { it > System.currentTimeMillis() } ?: 0L)
             put("securityAlertsCount", prefs.getSecurityEvents().size)
-            put("aiBlurFaces", prefs.aiBlurFaces)
-            put("aiBlurNsfw", prefs.aiBlurNsfw)
-            put("aiNsfwStrict", prefs.aiNsfwStrict)
-            put("aiShieldRunning", CameraForegroundService.aiShieldActive)
-            put("aiShieldAutonomous", CameraForegroundService.aiShieldAutonomous)
             put("timelineCaptureEnabled", prefs.timelineCaptureEnabled)
             put("timelineRunning", CameraForegroundService.timelineActive)
             put("parentManaged", prefs.parentManaged)
@@ -1802,120 +1635,5 @@ class SentinelNativePlugin : Plugin() {
             put("activeViewerRole", CameraForegroundService.activeViewerRole ?: JSONObject.NULL)
             put("activeViewerExpiresAt", CameraForegroundService.activeViewerExpiresAt ?: JSONObject.NULL)
         }
-    }
-
-    @PluginMethod
-    fun localAiAction(call: PluginCall) {
-        val action = call.getString("action", "status") ?: "status"
-        Thread {
-            try {
-                val appCtx = context.applicationContext
-                val store = com.sentinelcam.app.ai.LocalAiStore(appCtx)
-                var opOk = true
-                var opMessage: String? = null
-
-                when (action) {
-                    "update_config" -> {
-                        if (call.data.has("enabled")) store.enabled = call.getBoolean("enabled", store.enabled) ?: store.enabled
-                        if (call.data.has("autonomousLoopEnabled")) store.autonomousLoopEnabled = call.getBoolean("autonomousLoopEnabled", store.autonomousLoopEnabled) ?: store.autonomousLoopEnabled
-                        if (call.data.has("allowFullControl")) store.allowFullControl = call.getBoolean("allowFullControl", store.allowFullControl) ?: store.allowFullControl
-                        call.getString("engineMode")?.takeIf { it.isNotBlank() }?.let { store.engineMode = it }
-                        call.getString("aiName")?.takeIf { it.isNotBlank() }?.let { store.aiName = it }
-                        call.getString("cloudProvider")?.takeIf { it.isNotBlank() }?.let { store.cloudProvider = it }
-                        if (call.data.has("cloudApiKey")) store.cloudApiKey = call.getString("cloudApiKey", "") ?: ""
-                        if (call.data.has("cloudModel")) store.cloudModel = call.getString("cloudModel", "") ?: ""
-                        if (call.data.has("cloudBaseUrl")) store.cloudBaseUrl = call.getString("cloudBaseUrl", "") ?: ""
-                        call.getString("selectedModelId")?.takeIf { it.isNotBlank() }?.let { store.selectedModelId = it }
-                        call.getString("backendPreference")?.takeIf { it.isNotBlank() }?.let { store.backendPreference = it }
-                        call.getString("personality")?.takeIf { it.isNotBlank() }?.let { store.personality = it }
-                        if (call.data.has("customDirective")) store.customDirective = call.getString("customDirective", "") ?: ""
-                        if (call.data.has("checkIntervalSec")) store.checkIntervalSec = call.getInt("checkIntervalSec", store.checkIntervalSec) ?: store.checkIntervalSec
-                        if (!store.enabled || store.engineMode != "local_lite") {
-                            com.sentinelcam.app.ai.LocalLlmEngine.unload()
-                        }
-                        if (store.enabled) {
-                            CameraForegroundService.ensureRunningSafely(appCtx)
-                        }
-                        opMessage = "Configuration IA enregistrée."
-                    }
-                    "test_cloud" -> {
-                        val (ok, info) = com.sentinelcam.app.ai.CloudLlmClient.testConnection(
-                            provider = store.cloudProvider,
-                            apiKey = store.cloudApiKey,
-                            customBaseUrl = store.cloudBaseUrl,
-                            customModel = store.cloudModel
-                        )
-                        opOk = ok; opMessage = info
-                    }
-                    "cleanup_legacy_models" -> {
-                        val n = com.sentinelcam.app.ai.LocalAiModelManager.cleanupLegacyHeavyModels(appCtx)
-                        opMessage = if (n > 0) "$n ancien(s) modèle(s) lourd(s) supprimé(s)." else "Aucun ancien modèle lourd trouvé."
-                    }
-                    "download_model" -> {
-                        val mId = call.getString("modelId")?.takeIf { it.isNotBlank() } ?: store.selectedModelId
-                        store.selectedModelId = mId
-                        val (ok, info) = com.sentinelcam.app.ai.LocalAiModelManager.startDownload(appCtx, mId)
-                        opOk = ok; opMessage = info
-                    }
-                    "cancel_download" -> {
-                        com.sentinelcam.app.ai.LocalAiModelManager.cancelDownload()
-                        opMessage = "Téléchargement mis en pause."
-                    }
-                    "delete_model" -> {
-                        val mId = call.getString("modelId") ?: store.selectedModelId
-                        val (ok, info) = com.sentinelcam.app.ai.LocalAiModelManager.deleteModel(appCtx, mId)
-                        opOk = ok; opMessage = info
-                    }
-                    "load_model" -> {
-                        val mId = call.getString("modelId")?.takeIf { it.isNotBlank() } ?: store.selectedModelId
-                        store.selectedModelId = mId
-                        val (ok, info) = com.sentinelcam.app.ai.LocalLlmEngine.ensureLoaded(appCtx, mId, store.backendPreference)
-                        opOk = ok; opMessage = info
-                    }
-                    "unload_model" -> {
-                        com.sentinelcam.app.ai.LocalLlmEngine.unload()
-                        opMessage = "Modèle déchargé de la RAM."
-                    }
-                    "chat" -> {
-                        val txt = call.getString("text", "")?.trim().orEmpty()
-                        if (txt.isNotEmpty()) {
-                            com.sentinelcam.app.ai.AutonomousHumanAiController.handleUserChatMessage(appCtx, txt)
-                        }
-                    }
-                    "analyze_now" -> {
-                        com.sentinelcam.app.ai.AutonomousHumanAiController.runAutonomousEvaluation(
-                            context = appCtx,
-                            trigger = "manual_analyze",
-                            forceNow = true
-                        )
-                        opMessage = "Analyse IA Locale terminée."
-                    }
-                    "release_all" -> {
-                        val (ok, info) = com.sentinelcam.app.ai.AutonomousHumanAiController.releaseAllAiControls(appCtx)
-                        opOk = ok; opMessage = info
-                    }
-                    "clear_chat" -> store.clearChat()
-                    "clear_decisions" -> store.clearDecisions()
-                    "clear_memory" -> {
-                        store.clearMemoryNotes()
-                        store.clearActivePromise()
-                        store.trustScore = 65
-                        store.mood = "calme"
-                        opMessage = "Mémoire réinitialisée."
-                    }
-                }
-
-                val resJson = store.buildFullStatusJson().apply {
-                    put("type", "DATA_LOCAL_AI_STATUS")
-                    put("requestId", "native")
-                    put("ok", opOk)
-                    if (!opMessage.isNullOrBlank()) put("message", opMessage)
-                }
-                val ret = JSObject(resJson.toString())
-                call.resolve(ret)
-            } catch (t: Throwable) {
-                call.reject("Erreur IA Locale : ${t.message}")
-            }
-        }.start()
     }
 }

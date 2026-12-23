@@ -6,7 +6,6 @@ import {
   Battery,
   BatteryCharging,
   Bell,
-  Brain,
   Camera,
   CheckCircle2,
   Clock,
@@ -22,7 +21,6 @@ import {
   MessageCircleHeart,
   MessageSquare,
   Moon,
-  Phone,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -68,8 +66,6 @@ import type {
   AppUsageEntry,
   AuthErrMsg,
   CameraFacingMode,
-  DataCallLogMsg,
-  DataLocalAiStatusMsg,
   DataRecordingsMsg,
   DataRemoteClipboardMsg,
   DataRemoteScreenFrameMsg,
@@ -85,25 +81,20 @@ import type {
   OfflineRecordingItem,
   PortalOperationalState,
   SharedLocationData,
-  SmsMessageItem,
-  SmsThreadItem,
   SnapshotItem,
   SocialThreadItem,
 } from '../types/sentinel';
 import { BlackboxRecorderTab } from './BlackboxRecorderTab';
-import { CallsTab } from './CallsTab';
 import { DnsFirewallCard } from './DnsFirewallCard';
 import { FamilyChatTab } from './FamilyChatTab';
 import { KidsloxAppsTab, type AppsInnerSection } from './KidsloxAppsTab';
 import { KidsloxTimeTab, type TimeInnerSection } from './KidsloxTimeTab';
 import { LiveMediaTab, type LiveInnerView } from './LiveMediaTab';
-import { LocalAiTab } from './LocalAiTab';
 import { MobileHomeView } from './MobileHomeView';
 import { NavigationDrawer, type DrawerTarget } from './NavigationDrawer';
 import { ParentFamilyHub } from './ParentFamilyHub';
 import { ParentPushAlertsCard } from './ParentPushAlertsCard';
 import { SimpleLocationView } from './SimpleLocationView';
-import { SmsMessagesTab } from './SmsMessagesTab';
 import { SocialMessagesTab } from './SocialMessagesTab';
 import { SystemCommandCard } from './SystemCommandCard';
 import { WallpaperCard } from './WallpaperCard';
@@ -116,9 +107,9 @@ interface ControlStationViewProps {
 
 type ViewerTab = 'home' | 'rules' | 'comms' | 'media' | 'device';
 type RulesSubTab = 'time' | 'apps' | 'web';
-type CommsSubTab = 'chat' | 'sms' | 'calls' | 'social';
+type CommsSubTab = 'chat' | 'social';
 type MediaSubTab = 'live' | 'location' | 'blackbox' | 'wallpaper';
-type DeviceSubTab = 'ai' | 'controls' | 'security' | 'emergency' | 'logs';
+type DeviceSubTab = 'controls' | 'security' | 'emergency' | 'logs';
 
 const THEME_KEY = 'sentinelcam_ui_theme_v27';
 
@@ -155,10 +146,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [commsSubTab, setCommsSubTab] = useState<CommsSubTab>('chat');
   const [mediaSubTab, setMediaSubTab] = useState<MediaSubTab>('live');
   const [liveInnerView, setLiveInnerView] = useState<LiveInnerView>('remote');
-  const [deviceSubTab, setDeviceSubTab] = useState<DeviceSubTab>('ai');
+  const [deviceSubTab, setDeviceSubTab] = useState<DeviceSubTab>('controls');
   const [newPinInput, setNewPinInput] = useState('');
-  const [localAiStatus, setLocalAiStatus] = useState<DataLocalAiStatusMsg | null>(null);
-  const [localAiLoading, setLocalAiLoading] = useState(false);
 
   // Burger Drawer, P2P DataChannel (#13), Zero-Wait Cache (#14) & PWA Notifications (#18)
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -208,16 +197,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [systemStatus, setSystemStatus] = useState<DataSystemStatusMsg | null>(null);
   const [systemStatusLoading, setSystemStatusLoading] = useState(false);
 
-  // SMS, Call Log & Social State
-  const [smsThreads, setSmsThreads] = useState<SmsThreadItem[]>([]);
-  const [smsThreadsLoading, setSmsThreadsLoading] = useState(false);
-  const [smsThreadsError, setSmsThreadsError] = useState<string | null>(null);
-  const [activeSmsThread, setActiveSmsThread] = useState<SmsThreadItem | null>(null);
-  const [smsMessages, setSmsMessages] = useState<SmsMessageItem[]>([]);
-  const [smsMessagesLoading, setSmsMessagesLoading] = useState(false);
-  const [smsMessagesError, setSmsMessagesError] = useState<string | null>(null);
-  const [callLogData, setCallLogData] = useState<DataCallLogMsg | null>(null);
-  const [callLogLoading, setCallLogLoading] = useState(false);
+  // Social Notifications State
   const [socialThreadsData, setSocialThreadsData] = useState<DataSocialThreadsMsg | null>(null);
   const [socialMessagesData, setSocialMessagesData] = useState<DataSocialMessagesMsg | null>(null);
   const [socialThreadsLoading, setSocialThreadsLoading] = useState(false);
@@ -249,9 +229,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [locationHistory, setLocationHistory] = useState<LocationHistoryBundle | null>(null);
   const [locationHistoryLoading, setLocationHistoryLoading] = useState(false);
   const [lostMessageInput, setLostMessageInput] = useState(
-    'Ce téléphone est égaré. Merci d’appeler le numéro ci-dessous.'
+    'Ce téléphone est égaré. Merci de contacter le propriétaire.'
   );
-  const [lostPhoneInput, setLostPhoneInput] = useState('');
 
   // Screen Time, Schedules, Apps & DNS Rules
   const [screenTime, setScreenTime] = useState<DataScreenTimeMsg | null>(null);
@@ -376,7 +355,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           setScreenTimeLoading(true);
           void ctrl.requestScreenTime();
           void ctrl.sendSystemControl({ action: 'get_status' });
-          void ctrl.sendLocalAiAction({ action: 'status' });
           void ctrl.performFamilyChatAction({ action: 'list' });
           window.setTimeout(() => setScreenTimeLoading(false), 8000);
 
@@ -384,15 +362,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
           const curTab = viewerTabRef.current;
           if (curTab === 'comms') {
             const curComms = commsSubTabRef.current;
-            if (curComms === 'sms') {
-              setSmsThreadsLoading(true);
-              void ctrl.requestSmsThreads();
-              window.setTimeout(() => setSmsThreadsLoading(false), 9000);
-            } else if (curComms === 'calls') {
-              setCallLogLoading(true);
-              void ctrl.requestCallLog();
-              window.setTimeout(() => setCallLogLoading(false), 9000);
-            } else if (curComms === 'social') {
+            if (curComms === 'social') {
               setSocialThreadsLoading(true);
               void ctrl.performSocialAction({ action: 'list_threads', appFilter: '' });
               window.setTimeout(() => setSocialThreadsLoading(false), 9000);
@@ -448,28 +418,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       onLocationHistoryData: (bundle) => {
         setLocationHistoryLoading(false);
         setLocationHistory(bundle);
-      },
-      onSmsThreadsData: (data) => {
-        setSmsThreadsLoading(false);
-        if (data.error) {
-          setSmsThreadsError(data.error);
-        } else {
-          setSmsThreadsError(null);
-          setSmsThreads(data.threads || []);
-        }
-      },
-      onSmsMessagesData: (data) => {
-        setSmsMessagesLoading(false);
-        if (data.error) {
-          setSmsMessagesError(data.error);
-        } else {
-          setSmsMessagesError(null);
-          setSmsMessages(data.messages || []);
-        }
-      },
-      onCallLogData: (data) => {
-        setCallLogLoading(false);
-        setCallLogData(data);
       },
       onSocialThreadsData: (data) => {
         setSocialThreadsLoading(false);
@@ -553,10 +501,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       onRemoteClipboardData: (clip) => {
         setRemoteClipboard(clip);
       },
-      onLocalAiStatusData: (aiData) => {
-        setLocalAiLoading(false);
-        setLocalAiStatus(aiData);
-      },
       onFamilyChatData: (messages) => {
         setFamilyChatLoading(false);
         setFamilyChatMessages(messages);
@@ -636,11 +580,9 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             flash_screen: res.error || 'Affiché sur l’écran.',
             advanced_controls: res.error || 'Réglage appliqué.',
             set_wallpaper: res.error || 'Fond d’écran appliqué.',
-            call_block: res.error || 'Filtrage d’appels mis à jour.',
             system_control: res.error || 'Commande système appliquée.',
             recording_action: res.error || 'Boîte noire mise à jour.',
             remote_control: res.error || 'Commande écran envoyée.',
-            local_ai: res.error || 'IA Locale mise à jour.',
           };
           setControlFeedback({ ok: true, text: labels[res.action] || 'Enregistré.' });
         } else {
@@ -715,12 +657,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setMediaSubTab('live');
     setLiveInnerView('remote');
     setDeviceSubTab('controls');
-    setSmsThreads([]);
-    setSmsThreadsError(null);
-    setActiveSmsThread(null);
-    setSmsMessages([]);
-    setSmsMessagesError(null);
-    setCallLogData(null);
     setSocialThreadsData(null);
     setSocialMessagesData(null);
     setSocialReplyFeedback(null);
@@ -730,7 +666,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setRemoteScreenFrame(null);
     setRemoteUiTree(null);
     setRemoteClipboard(null);
-    setLocalAiStatus(null);
     setRecordingsData(null);
     setActiveClipMedia(null);
     setSosUnreadCount(0);
@@ -814,7 +749,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setRemoteScreenFrame(null);
     setRemoteUiTree(null);
     setRemoteClipboard(null);
-    setLocalAiStatus(null);
     setActiveCode('');
     if (prevCode && !accountRef.current) {
       removePairedDevice(prevCode);
@@ -965,28 +899,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     window.setTimeout(() => setScreenTimeLoading(false), 8000);
   };
 
-  const handleFetchSmsThreads = async () => {
-    setSmsThreadsLoading(true);
-    setSmsThreadsError(null);
-    await controllerRef.current?.requestSmsThreads();
-    window.setTimeout(() => setSmsThreadsLoading(false), 9000);
-  };
-
-  const handleOpenSmsThread = async (thread: SmsThreadItem) => {
-    setActiveSmsThread(thread);
-    setSmsMessages([]);
-    setSmsMessagesLoading(true);
-    setSmsMessagesError(null);
-    await controllerRef.current?.requestSmsMessages(thread.threadId, thread.address);
-    window.setTimeout(() => setSmsMessagesLoading(false), 9000);
-  };
-
-  const handleFetchCallLog = async () => {
-    setCallLogLoading(true);
-    await controllerRef.current?.requestCallLog();
-    window.setTimeout(() => setCallLogLoading(false), 9000);
-  };
-
   const handleFetchSocialThreads = async (appFilter = '') => {
     setSocialThreadsLoading(true);
     await controllerRef.current?.performSocialAction({ action: 'list_threads', appFilter });
@@ -1006,16 +918,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     setSystemStatusLoading(true);
     await controllerRef.current?.sendSystemControl({ action: 'get_status' });
     window.setTimeout(() => setSystemStatusLoading(false), 9000);
-  };
-
-  const handleLocalAiAction = async (
-    opts: Parameters<SentinelWebRtcController['sendLocalAiAction']>[0]
-  ) => {
-    if (opts.action === 'status' || opts.action === 'analyze_now' || opts.action === 'load_model') {
-      setLocalAiLoading(true);
-      window.setTimeout(() => setLocalAiLoading(false), 12_000);
-    }
-    await controllerRef.current?.sendLocalAiAction(opts);
   };
 
   const handlePingLocation = async () => {
@@ -1144,10 +1046,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       if (familyChatMessages.length === 0 && !familyChatLoading) {
         void handleFetchFamilyChat();
       }
-    } else if (sub === 'sms' && smsThreads.length === 0 && !smsThreadsLoading) {
-      void handleFetchSmsThreads();
-    } else if (sub === 'calls' && !callLogData && !callLogLoading) {
-      void handleFetchCallLog();
     } else if (sub === 'social' && !socialThreadsData && !socialThreadsLoading) {
       void handleFetchSocialThreads();
     }
@@ -1173,9 +1071,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     } else if (tab === 'device') {
       if (!systemStatus && !systemStatusLoading) {
         void handleFetchSystemStatus();
-      }
-      if (!localAiStatus && !localAiLoading) {
-        void handleLocalAiAction({ action: 'status' });
       }
     }
   };
@@ -1211,12 +1106,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       }
     } else if (target.tab === 'comms') {
       const nextSub: CommsSubTab =
-        target.sub === 'chat' ||
-        target.sub === 'sms' ||
-        target.sub === 'calls' ||
-        target.sub === 'social'
-          ? target.sub
-          : 'chat';
+        target.sub === 'chat' || target.sub === 'social' ? target.sub : 'chat';
       openCommsSubTab(nextSub);
     } else if (target.tab === 'media') {
       if (target.innerSub === 'camera' || target.innerSub === 'remote') {
@@ -1232,7 +1122,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       openMediaSubTab(nextSub);
     } else if (target.tab === 'device') {
       if (
-        target.sub === 'ai' ||
         target.sub === 'controls' ||
         target.sub === 'security' ||
         target.sub === 'emergency' ||
@@ -1242,9 +1131,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       }
       if (!systemStatus && !systemStatusLoading) {
         void handleFetchSystemStatus();
-      }
-      if (!localAiStatus && !localAiLoading) {
-        void handleLocalAiAction({ action: 'status' });
       }
     }
   };
@@ -1301,8 +1187,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       void handleFetchScreenTime();
     } else if (viewerTab === 'comms') {
       if (commsSubTab === 'chat') void handleFetchFamilyChat();
-      else if (commsSubTab === 'sms') void handleFetchSmsThreads();
-      else if (commsSubTab === 'calls') void handleFetchCallLog();
       else void handleFetchSocialThreads();
     } else if (viewerTab === 'media') {
       if (mediaSubTab === 'location') void handlePingLocation();
@@ -1310,7 +1194,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
       else void handleFetchScreenTime();
     } else {
       void handleFetchSystemStatus();
-      void handleLocalAiAction({ action: 'status' });
       void handleFetchScreenTime();
     }
   };
@@ -1844,10 +1727,10 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 3: COMMS (CHAT & SOS | SMS | APPELS | RÉSEAUX) */}
+          {/* TAB 3: COMMS (CHAT & SOS | RÉSEAUX) */}
           {viewerTab === 'comms' && (
             <div className="space-y-3.5">
-                  <div className="sc-segment grid-cols-4">
+                  <div className="sc-segment grid-cols-2">
                     {[
                       {
                         id: 'chat' as const,
@@ -1855,8 +1738,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                         Icon: MessageCircleHeart,
                         badge: sosUnreadCount > 0 ? sosUnreadCount : 0,
                       },
-                      { id: 'sms' as const, label: 'SMS', Icon: MessageSquare, badge: 0 },
-                      { id: 'calls' as const, label: 'Appels', Icon: Phone, badge: 0 },
                       { id: 'social' as const, label: 'Réseaux', Icon: Bell, badge: 0 },
                     ].map(({ id, label, Icon, badge }) => (
                       <button
@@ -1894,61 +1775,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       }}
                       onClearChat={async () => {
                         await controllerRef.current?.performFamilyChatAction({ action: 'clear' });
-                      }}
-                    />
-                  )}
-
-                  {commsSubTab === 'sms' && (
-                    <SmsMessagesTab
-                      threads={smsThreads}
-                      threadsLoading={smsThreadsLoading}
-                      threadsError={smsThreadsError}
-                      activeThread={activeSmsThread}
-                      messages={smsMessages}
-                      messagesLoading={smsMessagesLoading}
-                      messagesError={smsMessagesError}
-                      onRefreshThreads={handleFetchSmsThreads}
-                      onOpenThread={handleOpenSmsThread}
-                      onCloseThread={() => setActiveSmsThread(null)}
-                    />
-                  )}
-
-                  {commsSubTab === 'calls' && (
-                    <CallsTab
-                      data={callLogData}
-                      loading={callLogLoading}
-                      onRefresh={handleFetchCallLog}
-                      onAddBlock={async (number, label) => {
-                        await controllerRef.current?.updateCallBlockRule({
-                          action: 'add_block',
-                          number,
-                          label,
-                        });
-                      }}
-                      onRemoveBlock={async (number) => {
-                        await controllerRef.current?.updateCallBlockRule({
-                          action: 'remove_block',
-                          number,
-                        });
-                      }}
-                      onAddAllow={async (number, label) => {
-                        await controllerRef.current?.updateCallBlockRule({
-                          action: 'add_allow',
-                          number,
-                          label,
-                        });
-                      }}
-                      onRemoveAllow={async (number) => {
-                        await controllerRef.current?.updateCallBlockRule({
-                          action: 'remove_allow',
-                          number,
-                        });
-                      }}
-                      onSetFlags={async (opts) => {
-                        await controllerRef.current?.updateCallBlockRule({
-                          action: 'set_flags',
-                          ...opts,
-                        });
                       }}
                     />
                   )}
@@ -2145,12 +1971,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
             </div>
           )}
 
-          {/* TAB 5: APPAREIL & IA LOCALE (IA LOCALE | SYSTÈME | SÉCURITÉ | URGENCE | JOURNAL) */}
+          {/* TAB 5: APPAREIL (SYSTÈME | SÉCURITÉ | URGENCE | JOURNAL) */}
           {viewerTab === 'device' && (
             <div className="space-y-3.5">
-              <div className="sc-segment grid-cols-5">
+              <div className="sc-segment grid-cols-4">
                 {[
-                  { id: 'ai' as const, label: 'IA Locale', Icon: Brain },
                   { id: 'controls' as const, label: 'Système', Icon: Sliders },
                   { id: 'security' as const, label: 'Sécurité', Icon: KeyRound },
                   { id: 'emergency' as const, label: 'Urgence', Icon: ShieldAlert },
@@ -2163,10 +1988,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => {
-                      setDeviceSubTab(id);
-                      if (id === 'ai') void handleLocalAiAction({ action: 'status' });
-                    }}
+                    onClick={() => setDeviceSubTab(id)}
                     className={`inline-flex items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:text-xs ${
                       deviceSubTab === id
                         ? 'bg-white text-gray-900 shadow-sm dark:bg-[#232a38] dark:text-white'
@@ -2178,15 +2000,6 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                   </button>
                 ))}
               </div>
-
-              {/* SUB-TAB 0: IA LOCALE AUTONOME (100% HORS-LIGNE, ZERO QUOTA) */}
-              {deviceSubTab === 'ai' && (
-                <LocalAiTab
-                  status={localAiStatus}
-                  loading={localAiLoading}
-                  onAction={handleLocalAiAction}
-                />
-              )}
 
               {/* SUB-TAB 1: SYSTÈME (VOLUME, SONNERIE, LUMINOSITÉ) */}
               {deviceSubTab === 'controls' && (
@@ -2338,7 +2151,7 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                               Mode Téléphone Perdu
                             </h3>
                             <p className="text-xs text-gray-500 dark:text-gray-400">
-                              Verrouille l’appareil avec un message et un numéro d’appel d’urgence
+                              Verrouille l’appareil avec un message d’alerte plein écran
                             </p>
                           </div>
                         </div>
@@ -2365,13 +2178,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                             message:
                               lostMessageInput.trim() ||
                               screenTime?.lostMode?.message ||
-                              'Ce téléphone est égaré. Merci d’appeler le propriétaire.',
-                            phoneNumber:
-                              lostPhoneInput.trim() || screenTime?.lostMode?.phoneNumber || '',
+                              'Ce téléphone est égaré. Merci de contacter le propriétaire.',
                             ringNow: true,
                           });
                         }}
-                        className="space-y-2"
+                        className="flex gap-2"
                       >
                         <input
                           type="text"
@@ -2379,26 +2190,14 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                           value={lostMessageInput}
                           onChange={(e) => setLostMessageInput(e.target.value)}
                           placeholder="Message affiché sur l’écran verrouillé…"
-                          className="sc-input w-full"
+                          className="sc-input min-w-0 flex-1"
                         />
-                        <div className="flex gap-2">
-                          <input
-                            type="tel"
-                            maxLength={24}
-                            value={lostPhoneInput}
-                            onChange={(e) => setLostPhoneInput(e.target.value)}
-                            placeholder={
-                              screenTime?.lostMode?.phoneNumber || 'Numéro à appeler (optionnel)'
-                            }
-                            className="sc-input min-w-0 flex-1 font-mono"
-                          />
-                          <button
-                            type="submit"
-                            className="shrink-0 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-rose-700"
-                          >
-                            Activer & sonner
-                          </button>
-                        </div>
+                        <button
+                          type="submit"
+                          className="shrink-0 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white sc-solid-white transition hover:bg-rose-700"
+                        >
+                          Activer & sonner
+                        </button>
                       </form>
                     </div>
                   )}

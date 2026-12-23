@@ -19,6 +19,7 @@ android/local.properties
 *.aab
 *.keystore
 *.jks
+*.p12
 
 # IDE & OS
 .idea/
@@ -46,6 +47,7 @@ sillon-android/
 sillon-github/
 sillon-ios/
 sillon-windows/
+tilecloak-android/
 transmute-converter-android/
 vif-capture-android/
 xmarks-android/

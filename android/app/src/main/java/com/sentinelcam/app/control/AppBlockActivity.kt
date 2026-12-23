@@ -4,7 +4,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -253,13 +252,7 @@ class AppBlockActivity : AppCompatActivity() {
                     "Cet appareil a été déclaré perdu. Merci de contacter le propriétaire."
                 }
                 subtitleView.visibility = View.VISIBLE
-                val phone = prefs.lostModePhone.trim()
-                if (phone.isNotEmpty()) {
-                    callOwnerBtn.text = "Appeler $phone"
-                    callOwnerBtn.visibility = View.VISIBLE
-                } else {
-                    callOwnerBtn.visibility = View.GONE
-                }
+                callOwnerBtn.visibility = View.GONE
                 requestMoreBtn.visibility = View.GONE
                 homeBtn.visibility = View.GONE
             }
@@ -436,13 +429,6 @@ class AppBlockActivity : AppCompatActivity() {
                     CameraForegroundService.notifySecurityEventExternal()
                     finish()
                     return@setOnClickListener
-                }
-                val phone = prefs.lostModePhone.trim()
-                if (phone.isNotEmpty()) {
-                    try {
-                        startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
-                    } catch (_: Throwable) {
-                    }
                 }
             }
         }

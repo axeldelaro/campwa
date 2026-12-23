@@ -17,17 +17,13 @@ import type {
   ActiveAccessGrant,
   AuthErrMsg,
   CameraFacingMode,
-  CmdLocalAiMsg,
   CmdRemoteControlMsg,
-  DataCallLogMsg,
-  DataContactsMsg,
   DataControlResultMsg,
   DataDeviceInfoMsg,
   DataDrivingReportMsg,
   DataGalleryMsg,
   DataGalleryPhotoMsg,
   DataInsightsMsg,
-  DataLocalAiStatusMsg,
   DataLocationHistoryMsg,
   DataLocationMsg,
   DataQuarantineListMsg,
@@ -37,9 +33,6 @@ import type {
   DataRemoteScreenFrameMsg,
   DataRemoteUiTreeMsg,
   DataScreenTimeMsg,
-  DataSmsMessagesMsg,
-  DataSmsResultMsg,
-  DataSmsThreadsMsg,
   DataSocialMessagesMsg,
   DataSocialThreadsMsg,
   DataSystemStatusMsg,
@@ -91,13 +84,9 @@ export interface ControllerCallbacks {
   onAuthError: (err: AuthErrMsg) => void;
   onRemoteStream: (stream: MediaStream | null) => void;
   onStatsUpdate: (stats: StreamRealtimeStats | null) => void;
-  onContactsData?: (data: DataContactsMsg) => void;
   onLocationData?: (data: DataLocationMsg) => void;
   onLocationHistoryData?: (data: LocationHistoryBundle) => void;
   onDeviceInfoData?: (data: DataDeviceInfoMsg) => void;
-  onSmsResult?: (data: DataSmsResultMsg) => void;
-  onSmsThreadsData?: (data: DataSmsThreadsMsg) => void;
-  onSmsMessagesData?: (data: DataSmsMessagesMsg) => void;
   onScreenTimeData?: (data: DataScreenTimeMsg) => void;
   onControlResult?: (data: DataControlResultMsg) => void;
   onGalleryData?: (data: DataGalleryMsg) => void;
@@ -111,10 +100,8 @@ export interface ControllerCallbacks {
   onRemoteScreenFrameData?: (data: DataRemoteScreenFrameMsg) => void;
   onRemoteUiTreeData?: (data: DataRemoteUiTreeMsg) => void;
   onRemoteClipboardData?: (data: DataRemoteClipboardMsg) => void;
-  onLocalAiStatusData?: (data: DataLocalAiStatusMsg) => void;
   onFamilyChatData?: (messages: FamilyChatMessageItem[]) => void;
   onP2pStateChange?: (open: boolean) => void;
-  onCallLogData?: (data: DataCallLogMsg) => void;
   onRecordingsData?: (data: DataRecordingsMsg) => void;
   onRecordingFileProgress?: (info: { recordingId: string; received: number; total: number }) => void;
   onRecordingFileData?: (info: {
@@ -584,19 +571,6 @@ export class SentinelWebRtcController {
     }
   }
 
-  public async requestContacts(query = ''): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_GET_CONTACTS',
-        requestId: randomHex(8),
-        query: query.trim(),
-        ts: Date.now(),
-      },
-      'sess'
-    );
-  }
-
   public async requestLocation(): Promise<void> {
     if (!this.signaling || !this.authenticated) return;
     await this.signaling.send(
@@ -858,7 +832,6 @@ export class SentinelWebRtcController {
   public async setRemoteLostMode(opts: {
     enabled: boolean;
     message?: string;
-    phoneNumber?: string;
     ringNow?: boolean;
   }): Promise<void> {
     await this.sendOrQueueControlCommand(
@@ -1003,17 +976,6 @@ export class SentinelWebRtcController {
     });
   }
 
-  public async sendLocalAiAction(
-    opts: Omit<CmdLocalAiMsg, 'type' | 'requestId' | 'ts'>
-  ): Promise<void> {
-    await this.sendViaP2pOrSignaling({
-      type: 'CMD_LOCAL_AI',
-      requestId: randomHex(8),
-      ...opts,
-      ts: Date.now(),
-    });
-  }
-
   public async performFamilyChatAction(opts: {
     action: 'list' | 'send' | 'clear';
     text?: string;
@@ -1046,30 +1008,10 @@ export class SentinelWebRtcController {
     });
   }
 
-  public async setRemoteAiShield(opts: {
-    blurFaces?: boolean;
-    blurNsfw?: boolean;
-    nsfwStrict?: boolean;
-  }): Promise<void> {
-    await this.sendOrQueueControlCommand(
-      {
-        type: 'CMD_SET_AI_SHIELD',
-        requestId: randomHex(8),
-        ...opts,
-        ts: Date.now(),
-      },
-      'Filtre visuel IA',
-      'ai_shield'
-    );
-  }
-
   public async setRemotePolicy(opts: {
     allowLocation?: boolean;
     allowLocationHistory?: boolean;
     gpsTrackingMode?: GpsTrackingMode;
-    allowContacts?: boolean;
-    allowSmsRelay?: boolean;
-    allowGallery?: boolean;
     allowIntercom?: boolean;
     allowDeviceInfo?: boolean;
   }): Promise<void> {
@@ -1092,32 +1034,6 @@ export class SentinelWebRtcController {
         type: 'CMD_UNPAIR_DECISION',
         requestId: randomHex(8),
         approve,
-        ts: Date.now(),
-      },
-      'sess'
-    );
-  }
-
-  public async requestSmsThreads(): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_GET_SMS_THREADS',
-        requestId: randomHex(8),
-        ts: Date.now(),
-      },
-      'sess'
-    );
-  }
-
-  public async requestSmsMessages(threadId: string, address = ''): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_GET_SMS_MESSAGES',
-        requestId: randomHex(8),
-        threadId,
-        address,
         ts: Date.now(),
       },
       'sess'
@@ -1201,37 +1117,6 @@ export class SentinelWebRtcController {
         requestId: randomHex(8),
         mode: 'dismiss',
         durationSec: 0,
-        ts: Date.now(),
-      },
-      'sess'
-    );
-  }
-
-  public async requestCallLog(): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_GET_CALL_LOG',
-        requestId: randomHex(8),
-        ts: Date.now(),
-      },
-      'sess'
-    );
-  }
-
-  public async updateCallBlockRule(opts: {
-    action: 'add_block' | 'remove_block' | 'add_allow' | 'remove_allow' | 'set_flags';
-    number?: string;
-    label?: string;
-    blockUnknownCalls?: boolean;
-    callWhitelistOnly?: boolean;
-  }): Promise<void> {
-    if (!this.signaling || !this.authenticated) return;
-    await this.signaling.send(
-      {
-        type: 'CMD_CALL_BLOCK_RULE',
-        requestId: randomHex(8),
-        ...opts,
         ts: Date.now(),
       },
       'sess'
@@ -1549,10 +1434,6 @@ export class SentinelWebRtcController {
         this.handleStreamState(msg);
         break;
 
-      case 'DATA_CONTACTS':
-        this.callbacks.onContactsData?.(msg);
-        break;
-
       case 'DATA_LOCATION':
         this.callbacks.onLocationData?.(msg);
         break;
@@ -1563,18 +1444,6 @@ export class SentinelWebRtcController {
 
       case 'DATA_DEVICE_INFO':
         this.callbacks.onDeviceInfoData?.(msg);
-        break;
-
-      case 'DATA_SMS_RESULT':
-        this.callbacks.onSmsResult?.(msg);
-        break;
-
-      case 'DATA_SMS_THREADS':
-        this.callbacks.onSmsThreadsData?.(msg);
-        break;
-
-      case 'DATA_SMS_MESSAGES':
-        this.callbacks.onSmsMessagesData?.(msg);
         break;
 
       case 'DATA_SCREEN_TIME':
@@ -1595,10 +1464,6 @@ export class SentinelWebRtcController {
 
       case 'DATA_GALLERY_PHOTO':
         this.handleGalleryPhotoChunk(msg);
-        break;
-
-      case 'DATA_CALL_LOG':
-        this.callbacks.onCallLogData?.(msg);
         break;
 
       case 'DATA_RECORDINGS':
@@ -1647,10 +1512,6 @@ export class SentinelWebRtcController {
 
       case 'DATA_REMOTE_CLIPBOARD':
         this.callbacks.onRemoteClipboardData?.(msg);
-        break;
-
-      case 'DATA_LOCAL_AI_STATUS':
-        this.callbacks.onLocalAiStatusData?.(msg);
         break;
 
       case 'DATA_FAMILY_CHAT':

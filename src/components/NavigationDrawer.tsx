@@ -6,7 +6,6 @@ import {
   BatteryCharging,
   Bell,
   BellRing,
-  Brain,
   Camera,
   Clock,
   Disc,
@@ -17,9 +16,7 @@ import {
   Layers,
   MapPin,
   MessageCircleHeart,
-  MessageSquare,
   Moon,
-  Phone,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -322,22 +319,6 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => go({ tab: 'comms', sub: 'sms' })}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-gray-700 transition hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-white/[0.04]"
-            >
-              <MessageSquare className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-              <span>Messages SMS</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => go({ tab: 'comms', sub: 'calls' })}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-gray-700 transition hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-white/[0.04]"
-            >
-              <Phone className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>Journal & Filtrage d’appels</span>
-            </button>
-            <button
-              type="button"
               onClick={() => go({ tab: 'comms', sub: 'social' })}
               className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-gray-700 transition hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-white/[0.04]"
             >
@@ -349,21 +330,8 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
           {/* Group 4: Système & Sécurité */}
           <div className="space-y-1">
             <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
-              IA Locale, Appareil & Sécurité
+              Appareil & Sécurité
             </div>
-            <button
-              type="button"
-              onClick={() => go({ tab: 'device', sub: 'ai' })}
-              className="flex w-full items-center justify-between rounded-xl bg-indigo-50/80 px-2.5 py-2 font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/20"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <Brain className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                <span>IA Locale Autonome</span>
-              </span>
-              <span className="rounded-md bg-indigo-600 px-1.5 py-0.5 text-[9px] font-bold text-white sc-solid-white">
-                LLM
-              </span>
-            </button>
             <button
               type="button"
               onClick={() => go({ tab: 'device', sub: 'controls' })}

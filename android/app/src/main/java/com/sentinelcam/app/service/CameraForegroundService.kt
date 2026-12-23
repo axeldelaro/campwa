@@ -25,10 +25,6 @@ import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sentinelcam.app.MainActivity
-import com.sentinelcam.app.ai.AutonomousHumanAiController
-import com.sentinelcam.app.ai.LocalAiModelManager
-import com.sentinelcam.app.ai.LocalAiStore
-import com.sentinelcam.app.ai.LocalLlmEngine
 import com.sentinelcam.app.control.AppLockMonitor
 import com.sentinelcam.app.control.DeviceSecurityMonitor
 import com.sentinelcam.app.control.FlashOverlayManager
@@ -41,12 +37,10 @@ import com.sentinelcam.app.control.SystemControlHelper
 import com.sentinelcam.app.crypto.BootstrapKeys
 import com.sentinelcam.app.crypto.CryptoProtocol
 import com.sentinelcam.app.data.BlackboxRecorderHelper
-import com.sentinelcam.app.data.CallLogHelper
 import com.sentinelcam.app.data.DeviceActionHelper
 import com.sentinelcam.app.data.DeviceDataHelper
 import com.sentinelcam.app.data.FamilyChatStore
 import com.sentinelcam.app.data.GalleryHelper
-import com.sentinelcam.app.data.SmsInboxHelper
 import com.sentinelcam.app.data.SocialMessageStore
 import com.sentinelcam.app.location.LocationHistoryStore
 import com.sentinelcam.app.location.SmartLocationTracker
@@ -131,7 +125,6 @@ class CameraForegroundService : Service() {
     private var screenStateReceiverRegistered: Boolean = false
 
     private var remoteScreenPushJob: kotlinx.coroutines.Job? = null
-    private var localAiLoopJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var remoteScreenPushLeaseUntilMs: Long = 0L
     @Volatile
@@ -230,7 +223,14 @@ class CameraForegroundService : Service() {
         }
         appLockMonitor = AppLockMonitor(applicationContext, prefs).also { it.start() }
         SentinelAccessibilityService.addConnectionListener(accessibilityConnectionListener)
-        DeviceSecurityMonitor.checkSimState(applicationContext, prefs)
+        // v72.0: Auto-cleanup any leftover on-device AI model files from previous builds
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                applicationContext.getExternalFilesDir("ai_models")?.deleteRecursively()
+                java.io.File(applicationContext.filesDir, "ai_models").deleteRecursively()
+            } catch (_: Throwable) {
+            }
+        }
         // v34: Retire Self-Control & global Play Store/Settings locks so general Settings & Play Store stay 100% open
         try {
             com.sentinelcam.app.selfcontrol.SelfControlStore(applicationContext).selfControlEnabled = false
@@ -276,7 +276,7 @@ class CameraForegroundService : Service() {
         val fromUi = intent?.getBooleanExtra(EXTRA_FROM_UI, false) ?: false
         val promoteScreen = intent?.action == ACTION_PROMOTE_MEDIA_PROJECTION &&
             screenProjectionIntent != null &&
-            (prefs.aiBlurFaces || prefs.aiBlurNsfw || prefs.timelineCaptureEnabled)
+            prefs.timelineCaptureEnabled
 
         if (!startInForegroundSafely(promoteCamera = fromUi, promoteScreen = promoteScreen)) {
             isRunning = false
@@ -319,7 +319,6 @@ class CameraForegroundService : Service() {
         } catch (_: Throwable) {
         }
         ParentAlertPushHelper.syncParentPhoneSubscriber(applicationContext, prefs)
-        ensureLocalAiAutonomousLoopRunning()
         notifyStateListeners()
         return START_STICKY
     }
@@ -365,8 +364,6 @@ class CameraForegroundService : Service() {
         activeBrokerLabel = if (shouldRevive) "Reconnexion..." else "En pause"
 
         serviceScope.cancel()
-        localAiLoopJob = null
-        LocalLlmEngine.unload()
 
         val sig = signalingEngine
         signalingEngine = null
@@ -385,8 +382,6 @@ class CameraForegroundService : Service() {
         try { appLockMonitor?.destroy() } catch (_: Throwable) {}
         appLockMonitor = null
         timelineActive = false
-        aiShieldActive = false
-        aiShieldAutonomous = false
         SentinelAccessibilityService.removeConnectionListener(accessibilityConnectionListener)
         if (screenStateReceiverRegistered) {
             try { unregisterReceiver(screenStateReceiver) } catch (_: Throwable) {}
@@ -794,11 +789,9 @@ class CameraForegroundService : Service() {
     private fun resolveGrant(channelId: String): ResolvedGrant {
         val managed = prefs.parentManaged
         val globalScreen = isScreenReadyNow()
-        val globalContacts = managed || prefs.globalAllowContacts
         val globalLocation = managed || prefs.globalAllowLocation
         val globalDevInfo = managed || prefs.globalAllowDeviceInfo
         val globalIntercom = managed || prefs.globalAllowIntercom
-        val globalSms = managed || prefs.globalAllowSmsRelay
         val globalControl = managed || prefs.globalAllowDeviceControl
 
         if (channelId == OWNER_CHANNEL_ID) {
@@ -810,11 +803,11 @@ class CameraForegroundService : Service() {
                 allowAudio = true,
                 allowSwitchCamera = true,
                 allowScreenShare = globalScreen,
-                allowContacts = globalContacts,
+                allowContacts = false,
                 allowLocation = globalLocation,
                 allowDeviceInfo = globalDevInfo,
                 allowIntercom = globalIntercom,
-                allowSmsRelay = globalSms,
+                allowSmsRelay = false,
                 allowDeviceControl = globalControl
             )
         }
@@ -857,11 +850,11 @@ class CameraForegroundService : Service() {
             allowAudio = prof.allowAudio,
             allowSwitchCamera = prof.allowSwitchCamera,
             allowScreenShare = globalScreen && prof.allowScreenShare,
-            allowContacts = globalContacts && prof.allowContacts,
+            allowContacts = false,
             allowLocation = globalLocation && prof.allowLocation,
             allowDeviceInfo = globalDevInfo && prof.allowDeviceInfo,
             allowIntercom = globalIntercom && prof.allowIntercom,
-            allowSmsRelay = globalSms && prof.allowSmsRelay,
+            allowSmsRelay = false,
             allowDeviceControl = globalControl && prof.allowDeviceControl
         )
     }
@@ -1123,10 +1116,6 @@ class CameraForegroundService : Service() {
         } catch (_: Throwable) {
             false
         }
-        val contacts = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) ==
-            PackageManager.PERMISSION_GRANTED
-        val readSms = SmsInboxHelper.hasReadSmsPermission(ctx)
-        val sendSms = SmsInboxHelper.hasSendSmsPermission(ctx)
         val deviceAdmin = ScreenTimeHelper.isDeviceAdminActive(ctx)
         val brand = (Build.MANUFACTURER ?: "Android").trim().replaceFirstChar { it.uppercase() }
 
@@ -1135,11 +1124,6 @@ class CameraForegroundService : Service() {
             put("microphone", mic)
             put("location", loc)
             put("backgroundLocation", bgLoc)
-            put("contacts", contacts)
-            put("readSms", readSms)
-            put("sendSms", sendSms)
-            put("callLog", CallLogHelper.hasCallLogPermission(ctx))
-            put("callScreening", CallLogHelper.hasCallScreeningRole(ctx))
             put("notificationListener", SentinelNotificationService.isNotificationAccessEnabled(ctx))
             put("writeSettings", SystemControlHelper.canWriteSystemSettings(ctx))
             put("gallery", gallery)
@@ -1347,9 +1331,7 @@ class CameraForegroundService : Service() {
                     prefs.globalAllowDeviceControl = true
                     prefs.globalAllowLocation = true
                     prefs.globalAllowLocationHistory = true
-                    prefs.globalAllowGallery = true
-                    prefs.globalAllowContacts = false
-                    prefs.globalAllowSmsRelay = false
+                    prefs.globalAllowGallery = false
                     prefs.globalAllowDeviceInfo = true
                     prefs.globalAllowIntercom = true
                     if (initialPin.length in 4..12) {
@@ -1697,15 +1679,13 @@ class CameraForegroundService : Service() {
 
                 "CMD_SEND_SMS" -> {
                     val reqId = msg.optString("requestId", "")
-                    val phone = msg.optString("phoneNumber", "")
                     signalingEngine?.send(
                         channelId = channelId,
                         payload = JSONObject().apply {
                             put("type", "DATA_SMS_RESULT")
                             put("requestId", reqId)
                             put("success", false)
-                            put("phoneNumber", phone)
-                            put("error", "Envoi de SMS à distance désactivé (lecture seule uniquement).")
+                            put("error", "Accès SMS retiré dans cette version.")
                             put("ts", System.currentTimeMillis())
                         },
                         mode = "sess"
@@ -2173,14 +2153,12 @@ class CameraForegroundService : Service() {
                     val reqId = msg.optString("requestId", "")
                     val enabled = msg.optBoolean("enabled", false)
                     val message = msg.optString("message", "").trim()
-                    val phone = msg.optString("phoneNumber", "").trim()
                     val ringNow = msg.optBoolean("ringNow", false)
                     if (!grant.allowDeviceControl) {
                         sendControlResult(channelId, reqId, "lost_mode", false, "Contrôle non autorisé.")
                     } else {
                         prefs.lostModeEnabled = enabled
                         if (message.isNotEmpty()) prefs.lostModeMessage = message
-                        prefs.lostModePhone = phone
                         appLockMonitor?.refreshSchedule()
                         if (enabled) {
                             if (ringNow) DeviceActionHelper.setRinging(applicationContext, true, 20)
@@ -2220,10 +2198,6 @@ class CameraForegroundService : Service() {
                                 }
                                 removed.packageName == "change:anti_bypass" -> {
                                     prefs.blockSettingsAndStore = false
-                                }
-                                removed.packageName == "change:ai_shield" -> {
-                                    prefs.aiBlurFaces = false
-                                    prefs.aiBlurNsfw = false
                                 }
                                 removed.packageName == "change:lost_mode" -> {
                                     prefs.lostModeEnabled = false
@@ -2350,9 +2324,6 @@ class CameraForegroundService : Service() {
                         }
                         if (msg.has("allowLocationHistory")) prefs.globalAllowLocationHistory = msg.optBoolean("allowLocationHistory")
                         if (msg.has("gpsTrackingMode")) prefs.gpsTrackingMode = msg.optString("gpsTrackingMode", "eco")
-                        if (msg.has("allowContacts")) prefs.globalAllowContacts = msg.optBoolean("allowContacts")
-                        if (msg.has("allowSmsRelay")) prefs.globalAllowSmsRelay = msg.optBoolean("allowSmsRelay")
-                        if (msg.has("allowGallery")) prefs.globalAllowGallery = msg.optBoolean("allowGallery")
                         if (msg.has("allowIntercom")) prefs.globalAllowIntercom = msg.optBoolean("allowIntercom")
                         if (msg.has("allowDeviceInfo")) prefs.globalAllowDeviceInfo = msg.optBoolean("allowDeviceInfo")
                         if (msg.has("allowScreenShare")) prefs.globalAllowScreenShare = msg.optBoolean("allowScreenShare")
@@ -2371,7 +2342,6 @@ class CameraForegroundService : Service() {
                         // 1. Stop every active remote feature immediately (camera, overlay, ring, torch, GPS)
                         try { webRtcEngine?.stopStream() } catch (_: Throwable) {}
                         timelineActive = false
-                        aiShieldActive = false
                         screenProjectionIntent = null
                         mediaProjectionFgsPromoted = false
                         try { FlashOverlayManager.dismissNow() } catch (_: Throwable) {}
@@ -2426,58 +2396,36 @@ class CameraForegroundService : Service() {
 
                 "CMD_GET_SMS_THREADS" -> {
                     val reqId = msg.optString("requestId", "")
-                    if (!grant.allowDeviceControl) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_SMS_THREADS")
-                                put("requestId", reqId)
-                                put("error", "Accès non autorisé.")
-                                put("threads", org.json.JSONArray())
-                                put("hasReadPermission", false)
-                                put("hasSendPermission", false)
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = SmsInboxHelper.listConversations(applicationContext, 60)
-                            resp.put("type", "DATA_SMS_THREADS")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_SMS_THREADS")
+                            put("requestId", reqId)
+                            put("error", "Accès SMS retiré dans cette version.")
+                            put("threads", org.json.JSONArray())
+                            put("hasReadPermission", false)
+                            put("hasSendPermission", false)
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_GET_SMS_MESSAGES" -> {
                     val reqId = msg.optString("requestId", "")
-                    val threadId = msg.optString("threadId", "")
-                    val address = msg.optString("address", "")
-                    if (!grant.allowDeviceControl) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_SMS_MESSAGES")
-                                put("requestId", reqId)
-                                put("threadId", threadId)
-                                put("address", address)
-                                put("error", "Accès non autorisé.")
-                                put("messages", org.json.JSONArray())
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = SmsInboxHelper.getThreadMessages(applicationContext, threadId, address, 150)
-                            resp.put("type", "DATA_SMS_MESSAGES")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_SMS_MESSAGES")
+                            put("requestId", reqId)
+                            put("threadId", "")
+                            put("address", "")
+                            put("error", "Accès SMS retiré dans cette version.")
+                            put("messages", org.json.JSONArray())
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_GALLERY_ACTION" -> {
@@ -2575,66 +2523,28 @@ class CameraForegroundService : Service() {
 
                 "CMD_GET_CALL_LOG" -> {
                     val reqId = msg.optString("requestId", "")
-                    if (!grant.allowDeviceControl) {
-                        signalingEngine?.send(
-                            channelId = channelId,
-                            payload = JSONObject().apply {
-                                put("type", "DATA_CALL_LOG")
-                                put("requestId", reqId)
-                                put("error", "Accès non autorisé.")
-                                put("calls", org.json.JSONArray())
-                                put("blockedNumbers", org.json.JSONArray())
-                                put("allowedNumbers", org.json.JSONArray())
-                                put("blockUnknownCalls", false)
-                                put("callWhitelistOnly", false)
-                                put("hasCallLogPermission", false)
-                                put("hasCallScreeningRole", false)
-                                put("ts", System.currentTimeMillis())
-                            },
-                            mode = "sess"
-                        )
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = CallLogHelper.readCallLogAndBlockConfig(applicationContext, prefs, 120)
-                            resp.put("type", "DATA_CALL_LOG")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                        }
-                    }
+                    signalingEngine?.send(
+                        channelId = channelId,
+                        payload = JSONObject().apply {
+                            put("type", "DATA_CALL_LOG")
+                            put("requestId", reqId)
+                            put("error", "Accès aux appels et numéros de téléphone retiré dans cette version.")
+                            put("calls", org.json.JSONArray())
+                            put("blockedNumbers", org.json.JSONArray())
+                            put("allowedNumbers", org.json.JSONArray())
+                            put("blockUnknownCalls", false)
+                            put("callWhitelistOnly", false)
+                            put("hasCallLogPermission", false)
+                            put("hasCallScreeningRole", false)
+                            put("ts", System.currentTimeMillis())
+                        },
+                        mode = "sess"
+                    )
                 }
 
                 "CMD_CALL_BLOCK_RULE" -> {
                     val reqId = msg.optString("requestId", "")
-                    val action = msg.optString("action", "")
-                    val number = msg.optString("number", "")
-                    val label = msg.optString("label", "")
-                    if (!grant.allowDeviceControl) {
-                        sendControlResult(channelId, reqId, "call_block", false, "Contrôle non autorisé.")
-                    } else {
-                        when (action) {
-                            "add_block" -> prefs.addBlockedNumber(number, label)
-                            "remove_block" -> prefs.removeBlockedNumber(number)
-                            "add_allow" -> prefs.addAllowedCallNumber(number, label)
-                            "remove_allow" -> prefs.removeAllowedCallNumber(number)
-                            "set_flags" -> {
-                                if (msg.has("blockUnknownCalls")) {
-                                    prefs.blockUnknownCalls = msg.optBoolean("blockUnknownCalls", false)
-                                }
-                                if (msg.has("callWhitelistOnly")) {
-                                    prefs.callWhitelistOnly = msg.optBoolean("callWhitelistOnly", false)
-                                }
-                            }
-                        }
-                        serviceScope.launch(Dispatchers.IO) {
-                            val resp = CallLogHelper.readCallLogAndBlockConfig(applicationContext, prefs, 120)
-                            resp.put("type", "DATA_CALL_LOG")
-                            resp.put("requestId", reqId)
-                            resp.put("ts", System.currentTimeMillis())
-                            signalingEngine?.send(channelId, resp, mode = "sess")
-                            sendControlResult(channelId, reqId, "call_block", true, "Filtrage d’appels mis à jour.")
-                        }
-                    }
+                    sendControlResult(channelId, reqId, "call_block", false, "Filtrage d’appels retiré dans cette version.")
                 }
 
                 "CMD_RECORDING_ACTION" -> {
@@ -2948,14 +2858,7 @@ class CameraForegroundService : Service() {
 
                 "CMD_LOCAL_AI" -> {
                     val reqId = msg.optString("requestId", "")
-                    val action = msg.optString("action", "status")
-                    if (!grant.allowDeviceControl && action != "status") {
-                        sendControlResult(channelId, reqId, "local_ai", false, "Contrôle non autorisé.")
-                    } else {
-                        serviceScope.launch(Dispatchers.IO) {
-                            handleLocalAiCommand(channelId, reqId, action, msg)
-                        }
-                    }
+                    sendControlResult(channelId, reqId, "local_ai", false, "Module IA retiré dans cette version.")
                 }
 
                 "CMD_SYSTEM_CONTROL" -> {
@@ -4100,206 +4003,6 @@ class CameraForegroundService : Service() {
         remoteScreenPushJob = null
     }
 
-    private fun ensureLocalAiAutonomousLoopRunning() {
-        if (localAiLoopJob?.isActive == true) return
-        localAiLoopJob = serviceScope.launch(Dispatchers.IO) {
-            delay(12_000L)
-            while (isActive && isRunning) {
-                val store = LocalAiStore(applicationContext)
-                val waitSec = store.checkIntervalSec.coerceIn(30, 600)
-                if (store.enabled && store.autonomousLoopEnabled) {
-                    try {
-                        AutonomousHumanAiController.runAutonomousEvaluation(
-                            context = applicationContext,
-                            trigger = "autonomous",
-                            forceNow = false
-                        ) {
-                            pushLocalAiStatusToActiveChannel()
-                            pushScreenTimeSnapshotToAllControlChannels()
-                            notifyStateListeners()
-                        }
-                    } catch (_: Throwable) {
-                    }
-                }
-                delay(waitSec * 1_000L)
-            }
-        }
-    }
-
-    private fun pushLocalAiStatusToActiveChannel(reqId: String = "push") {
-        try {
-            val payload = LocalAiStore(applicationContext).buildFullStatusJson().apply {
-                put("type", "DATA_LOCAL_AI_STATUS")
-                put("requestId", reqId)
-            }
-            sendSessionPayload(activeStreamChannelId, payload)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun handleLocalAiCommand(channelId: String, reqId: String, action: String, msg: JSONObject) {
-        val store = LocalAiStore(applicationContext)
-        val pushStatus: () -> Unit = {
-            val payload = store.buildFullStatusJson().apply {
-                put("type", "DATA_LOCAL_AI_STATUS")
-                put("requestId", reqId)
-            }
-            sendSessionPayload(channelId, payload)
-            notifyStateListeners()
-        }
-
-        when (action) {
-            "status" -> {
-                pushStatus()
-            }
-            "update_config" -> {
-                if (msg.has("enabled")) store.enabled = msg.optBoolean("enabled", store.enabled)
-                if (msg.has("autonomousLoopEnabled")) store.autonomousLoopEnabled = msg.optBoolean("autonomousLoopEnabled", store.autonomousLoopEnabled)
-                if (msg.has("allowFullControl")) store.allowFullControl = msg.optBoolean("allowFullControl", store.allowFullControl)
-                if (msg.has("engineMode")) {
-                    val em = msg.optString("engineMode", "").trim()
-                    if (em.isNotEmpty()) store.engineMode = em
-                }
-                if (msg.has("aiName")) {
-                    val n = msg.optString("aiName", "").trim()
-                    if (n.isNotEmpty()) store.aiName = n
-                }
-                if (msg.has("cloudProvider")) {
-                    val cp = msg.optString("cloudProvider", "").trim()
-                    if (cp.isNotEmpty()) store.cloudProvider = cp
-                }
-                if (msg.has("cloudApiKey")) {
-                    store.cloudApiKey = msg.optString("cloudApiKey", "")
-                }
-                if (msg.has("cloudModel")) {
-                    store.cloudModel = msg.optString("cloudModel", "")
-                }
-                if (msg.has("cloudBaseUrl")) {
-                    store.cloudBaseUrl = msg.optString("cloudBaseUrl", "")
-                }
-                if (msg.has("selectedModelId")) {
-                    val mId = msg.optString("selectedModelId", "").trim()
-                    if (mId.isNotEmpty()) store.selectedModelId = mId
-                }
-                if (msg.has("backendPreference")) store.backendPreference = msg.optString("backendPreference", "cpu")
-                if (msg.has("personality")) store.personality = msg.optString("personality", "girlfriend")
-                if (msg.has("customDirective")) store.customDirective = msg.optString("customDirective", "")
-                if (msg.has("checkIntervalSec")) store.checkIntervalSec = msg.optInt("checkIntervalSec", 90)
-                if (!store.enabled || store.engineMode != "local_lite") {
-                    LocalLlmEngine.unload { pushStatus() }
-                }
-                if (store.enabled) {
-                    ensureLocalAiAutonomousLoopRunning()
-                }
-                pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", true, "Configuration IA enregistrée.")
-            }
-            "test_cloud" -> {
-                val (ok, info) = com.sentinelcam.app.ai.CloudLlmClient.testConnection(
-                    provider = store.cloudProvider,
-                    apiKey = store.cloudApiKey,
-                    customBaseUrl = store.cloudBaseUrl,
-                    customModel = store.cloudModel
-                )
-                pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", ok, info)
-            }
-            "cleanup_legacy_models" -> {
-                val n = LocalAiModelManager.cleanupLegacyHeavyModels(applicationContext)
-                pushStatus()
-                sendControlResult(
-                    channelId,
-                    reqId,
-                    "local_ai",
-                    true,
-                    if (n > 0) "$n ancien(s) modèle(s) lourd(s) supprimé(s)." else "Aucun ancien modèle lourd à nettoyer."
-                )
-            }
-            "download_model" -> {
-                val modelId = msg.optString("modelId", store.selectedModelId).ifBlank { store.selectedModelId }
-                store.selectedModelId = modelId
-                val (ok, info) = LocalAiModelManager.startDownload(applicationContext, modelId) {
-                    pushStatus()
-                }
-                pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", ok, info)
-            }
-            "cancel_download" -> {
-                LocalAiModelManager.cancelDownload()
-                pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", true, "Téléchargement mis en pause.")
-            }
-            "delete_model" -> {
-                val modelId = msg.optString("modelId", store.selectedModelId)
-                val (ok, info) = LocalAiModelManager.deleteModel(applicationContext, modelId)
-                pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", ok, info)
-            }
-            "load_model" -> {
-                val modelId = msg.optString("modelId", store.selectedModelId).ifBlank { store.selectedModelId }
-                store.selectedModelId = modelId
-                val (ok, info) = LocalLlmEngine.ensureLoaded(
-                    context = applicationContext,
-                    modelId = modelId,
-                    backendPref = store.backendPreference
-                ) { pushStatus() }
-                pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", ok, info)
-            }
-            "unload_model" -> {
-                LocalLlmEngine.unload { pushStatus() }
-                pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", true, "Modèle déchargé de la RAM.")
-            }
-            "chat" -> {
-                val text = msg.optString("text", "").trim()
-                if (text.isNotEmpty()) {
-                    AutonomousHumanAiController.handleUserChatMessage(applicationContext, text) {
-                        pushStatus()
-                        pushScreenTimeSnapshotToAllControlChannels()
-                    }
-                } else {
-                    pushStatus()
-                }
-            }
-            "analyze_now" -> {
-                AutonomousHumanAiController.runAutonomousEvaluation(
-                    context = applicationContext,
-                    trigger = "manual_analyze",
-                    forceNow = true
-                ) {
-                    pushStatus()
-                    pushScreenTimeSnapshotToAllControlChannels()
-                }
-                sendControlResult(channelId, reqId, "local_ai", true, "Analyse IA Locale terminée.")
-            }
-            "release_all" -> {
-                val (ok, info) = AutonomousHumanAiController.releaseAllAiControls(applicationContext) {
-                    pushStatus()
-                    pushScreenTimeSnapshotToAllControlChannels()
-                }
-                sendControlResult(channelId, reqId, "local_ai", ok, info)
-            }
-            "clear_chat" -> {
-                store.clearChat()
-                pushStatus()
-            }
-            "clear_decisions" -> {
-                store.clearDecisions()
-                pushStatus()
-            }
-            "clear_memory" -> {
-                store.clearMemoryNotes()
-                store.clearActivePromise()
-                store.trustScore = 65
-                store.mood = "calme"
-                pushStatus()
-                sendControlResult(channelId, reqId, "local_ai", true, "Mémoire comportementale réinitialisée.")
-            }
-            else -> pushStatus()
-        }
-    }
-
     private fun readBatteryInfo(): Pair<Int, Boolean> {
         return try {
             val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -4380,14 +4083,6 @@ class CameraForegroundService : Service() {
 
         @Volatile
         var intercomActive: Boolean = false
-            private set
-
-        @Volatile
-        var aiShieldActive: Boolean = false
-            private set
-
-        @Volatile
-        var aiShieldAutonomous: Boolean = false
             private set
 
         @Volatile
@@ -4732,7 +4427,6 @@ class CameraForegroundService : Service() {
             } catch (_: Throwable) {
             }
             timelineActive = false
-            aiShieldActive = false
             screenProjectionIntent = null
 
             try { FlashOverlayManager.dismissNow() } catch (_: Throwable) {}

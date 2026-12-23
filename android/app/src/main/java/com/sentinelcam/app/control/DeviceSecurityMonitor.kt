@@ -17,7 +17,6 @@ import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
-import android.telephony.TelephonyManager
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import com.sentinelcam.app.storage.PortalPreferences
@@ -33,58 +32,11 @@ import kotlin.math.sqrt
 
 /**
  * Local Zero-Server Device Security Monitor:
- * - SIM card removal / operator change detection (non-privileged API, Android 8–15 safe)
  * - Geofencing safe-zone entry/exit evaluation with hysteresis
  * - Critical battery (<10%) alert tracking
  * - Discreet Camera2 front snapshot on failed unlock / wrong Admin PIN (<= 15 KB JPEG)
  */
 object DeviceSecurityMonitor {
-
-    fun checkSimState(context: Context, prefs: PortalPreferences): SecurityEventItem? {
-        return try {
-            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return null
-            val state = tm.simState
-            val op = tm.simOperator.orEmpty()
-            val opName = tm.simOperatorName.orEmpty()
-            val country = tm.simCountryIso.orEmpty()
-            val fp = "$state|$op|$opName|$country"
-
-            val previous = prefs.lastSimFingerprint
-            if (previous.isEmpty()) {
-                prefs.lastSimFingerprint = fp
-                return null
-            }
-            if (previous == fp) return null
-
-            val prevState = previous.substringBefore("|").toIntOrNull() ?: TelephonyManager.SIM_STATE_UNKNOWN
-            prefs.lastSimFingerprint = fp
-
-            when {
-                state == TelephonyManager.SIM_STATE_ABSENT && prevState == TelephonyManager.SIM_STATE_READY -> {
-                    prefs.appendSecurityEvent(
-                        kind = "sim",
-                        title = "Carte SIM retirée",
-                        detail = "La carte SIM a été retirée ou n’est plus détectée."
-                    )
-                }
-
-                state == TelephonyManager.SIM_STATE_READY &&
-                    prevState == TelephonyManager.SIM_STATE_READY &&
-                    op.isNotEmpty() &&
-                    !previous.contains("|$op|") -> {
-                    prefs.appendSecurityEvent(
-                        kind = "sim",
-                        title = "Changement de carte SIM",
-                        detail = "Nouvel opérateur détecté : ${opName.ifBlank { op }}."
-                    )
-                }
-
-                else -> null
-            }
-        } catch (_: Throwable) {
-            null
-        }
-    }
 
     fun evaluateBattery(level: Int, isCharging: Boolean, prefs: PortalPreferences): SecurityEventItem? {
         if (level <= 0) return null

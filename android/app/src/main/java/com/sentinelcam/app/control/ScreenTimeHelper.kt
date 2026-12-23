@@ -587,7 +587,6 @@ object ScreenTimeHelper {
         val lostJson = JSONObject().apply {
             put("enabled", prefs.lostModeEnabled)
             put("message", prefs.lostModeMessage)
-            put("phoneNumber", prefs.lostModePhone)
         }
 
         val reqsArr = JSONArray()

@@ -1,8 +1,6 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type {
   AccessProfileInput,
-  CmdLocalAiMsg,
-  DataLocalAiStatusMsg,
   DataScreenTimeMsg,
   FamilyChatMessageItem,
   GpsTrackingMode,
@@ -16,12 +14,8 @@ export interface SentinelNativePluginContract {
   requestAllPermissions(): Promise<NativePermissionStatus>;
   requestBatteryExemption(): Promise<{ batteryOptimizationIgnored: boolean }>;
   openManufacturerBatterySettings(): Promise<NativePortalState>;
-  requestContactsPermission(): Promise<NativePortalState>;
   requestLocationPermission(): Promise<NativePortalState>;
   requestBackgroundLocationPermission(): Promise<NativePortalState>;
-  requestSmsPermission(): Promise<NativePortalState>;
-  requestCallLogPermission(): Promise<NativePortalState>;
-  requestCallScreeningRole(): Promise<NativePortalState>;
   requestNotificationListenerPermission(): Promise<NativePortalState>;
   requestWriteSettingsPermission(): Promise<NativePortalState>;
   requestInstallUpdatesPermission(): Promise<NativePortalState>;
@@ -63,23 +57,16 @@ export interface SentinelNativePluginContract {
     clear?: boolean;
     test?: boolean;
   }): Promise<NativePortalState>;
-  setAiShieldSettings(options: {
-    blurFaces?: boolean;
-    blurNsfw?: boolean;
-    nsfwStrict?: boolean;
-  }): Promise<NativePortalState>;
   clearLocationHistory(): Promise<NativePortalState>;
   requestScreenSharePermission(): Promise<NativePortalState>;
   revokeScreenSharePermission(): Promise<NativePortalState>;
   setGlobalShareSettings(options: {
     allowScreenShare?: boolean;
-    allowContacts?: boolean;
     allowLocation?: boolean;
     allowLocationHistory?: boolean;
     gpsTrackingMode?: GpsTrackingMode;
     allowDeviceInfo?: boolean;
     allowIntercom?: boolean;
-    allowSmsRelay?: boolean;
     allowDeviceControl?: boolean;
     allowGallery?: boolean;
   }): Promise<NativePortalState>;
@@ -123,9 +110,6 @@ export interface SentinelNativePluginContract {
   requestVpnPermission(): Promise<SelfControlState>;
   requestActivityRecognitionPermission(): Promise<NativePortalState>;
   getInstalledUserApps(): Promise<{ apps: Array<{ packageName: string; appName: string }> }>;
-  localAiAction(
-    options: Omit<CmdLocalAiMsg, 'type' | 'requestId' | 'ts'>
-  ): Promise<DataLocalAiStatusMsg>;
   addListener(
     eventName: 'portalStateChanged',
     listenerFunc: (state: NativePortalState) => void

@@ -9,7 +9,6 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Base64
@@ -87,34 +86,31 @@ class SentinelNotificationService : NotificationListenerService() {
         val notif = sbn.notification ?: return
         if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
-        val knownApp = KNOWN_SOCIAL_APPS[pkg]
+        // Strictly ignore ALL SMS, MMS, Phone, Dialer, and Telecom apps (zero SMS/phone-number access!)
+        if (isBlockedSmsOrPhonePackage(pkg)) return
+
+        // Only capture explicitly allowed social chat apps (never arbitrary SMS/phone notifications)
+        val knownApp = KNOWN_SOCIAL_APPS[pkg] ?: return
         val replyPair = extractReplyActionFromNotification(notif)
         // Skip pure empty summary placeholders UNLESS they carry a reply action or useful text lines
         val isSummary = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
         if (isSummary && replyPair == null) return
-        if (knownApp == null && replyPair == null) return
 
         val extras = notif.extras ?: return
         val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-        val title = convTitle.ifEmpty { rawTitle }
+        val title = sanitizePhoneNumber(convTitle.ifEmpty { rawTitle })
         if (title.isEmpty()) return
 
-        val appLabel = knownApp ?: ScreenTimeHelper.resolveAppName(packageManager, pkg)
-        val defaultSmsPkg = try {
-            Telephony.Sms.getDefaultSmsPackage(applicationContext)
-        } catch (_: Throwable) {
-            null
-        }
-        val isDefaultSms = !defaultSmsPkg.isNullOrBlank() && pkg == defaultSmsPkg
+        val appLabel = knownApp
 
         val previewThumb = extractPictureThumbnailBase64(extras)
         val extractedEntries = extractRichMessages(extras, convTitle, rawTitle, sbn.postTime)
         if (extractedEntries.isEmpty()) return
 
         val threadKey = SocialMessageStore.makeThreadKey(pkg, title)
-        if (replyPair != null && !isDefaultSms) {
+        if (replyPair != null) {
             SocialMessageStore.registerReplyAction(
                 threadKey = threadKey,
                 sbnKey = sbn.key.orEmpty(),
@@ -129,11 +125,7 @@ class SentinelNotificationService : NotificationListenerService() {
             val cleanBody = entry.body.trim()
             if (cleanBody.isEmpty() || isGenericPlaceholder(cleanBody)) continue
 
-            if (isDefaultSms) {
-                checkSensitiveKeywords(prefs, "SMS", entry.author.ifEmpty { title }, cleanBody)
-                continue
-            }
-
+            val safeAuthor = sanitizePhoneNumber(entry.author)
             val attachThumb = if (index == extractedEntries.lastIndex) previewThumb else ""
             val saved = SocialMessageStore.appendMessage(
                 context = applicationContext,
@@ -143,13 +135,13 @@ class SentinelNotificationService : NotificationListenerService() {
                 body = cleanBody,
                 timestamp = entry.timestamp,
                 direction = "in",
-                author = entry.author,
-                subText = subText,
+                author = safeAuthor,
+                subText = sanitizePhoneNumber(subText),
                 mediaType = entry.mediaType,
                 thumbBase64 = attachThumb
             )
             if (saved != null) {
-                checkSensitiveKeywords(prefs, appLabel, entry.author.ifEmpty { title }, cleanBody)
+                checkSensitiveKeywords(prefs, appLabel, safeAuthor.ifEmpty { title }, cleanBody)
             }
         }
     }
@@ -323,6 +315,32 @@ class SentinelNotificationService : NotificationListenerService() {
     companion object {
         @Volatile
         private var activeInstance: SentinelNotificationService? = null
+
+        private val PHONE_NUMBER_REGEX = Regex("(?:\\+?\\d[\\d\\s().-]{6,}\\d)")
+
+        private fun isBlockedSmsOrPhonePackage(pkg: String): Boolean {
+            val low = pkg.lowercase(Locale.US)
+            return low.contains("mms") ||
+                low.contains("sms") && !low.contains("securesms") ||
+                low.contains("messaging") ||
+                low.contains("dialer") ||
+                low.contains("incallui") ||
+                low.contains("telecom") ||
+                low == "com.android.phone" ||
+                low == "com.android.contacts" ||
+                low == "com.google.android.contacts"
+        }
+
+        private fun sanitizePhoneNumber(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            val digitsOnly = trimmed.count { it.isDigit() }
+            if (digitsOnly >= 7 && PHONE_NUMBER_REGEX.containsMatchIn(trimmed)) {
+                val replaced = PHONE_NUMBER_REGEX.replace(trimmed, "Contact masqué").trim()
+                return replaced.ifEmpty { "Contact masqué" }
+            }
+            return trimmed
+        }
 
         private val KNOWN_SOCIAL_APPS = mapOf(
             "com.whatsapp" to "WhatsApp",

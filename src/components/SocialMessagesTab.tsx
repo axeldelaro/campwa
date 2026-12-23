@@ -261,7 +261,7 @@ export const SocialMessagesTab: React.FC<SocialMessagesTabProps> = ({
               Alertes sur mots sensibles
             </span>
             <span className="text-[10px] text-amber-700/80 dark:text-amber-300/70">
-              Réseaux sociaux & SMS
+              Réseaux sociaux
             </span>
           </div>
 

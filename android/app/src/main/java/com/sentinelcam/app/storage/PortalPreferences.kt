@@ -69,16 +69,10 @@ data class TimeExtensionRequest(
 data class SecurityEventItem(
     val id: String,
     val timestamp: Long,
-    val kind: String, // "intruder" | "sim" | "geofence" | "battery" | "bypass" | "request" | "admin" | "call" | "speed"
+    val kind: String, // "intruder" | "geofence" | "battery" | "bypass" | "request" | "admin" | "speed"
     val title: String,
     val detail: String,
     val photoBase64: String? = null
-)
-
-data class PhoneRuleEntry(
-    val number: String,
-    val label: String,
-    val addedAt: Long
 )
 
 data class AccessProfileRecord(
@@ -322,12 +316,6 @@ class PortalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_GLOBAL_SCREEN, value).commit()
         }
 
-    var globalAllowContacts: Boolean
-        get() = prefs.getBoolean(KEY_GLOBAL_CONTACTS, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_GLOBAL_CONTACTS, value).commit()
-        }
-
     var globalAllowLocation: Boolean
         get() = prefs.getBoolean(KEY_GLOBAL_LOCATION, false)
         set(value) {
@@ -360,13 +348,6 @@ class PortalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_GLOBAL_INTERCOM, value).commit()
         }
 
-    /** Strictly opt-in (OFF by default): Lost-Phone Emergency SMS Relay via native SIM */
-    var globalAllowSmsRelay: Boolean
-        get() = prefs.getBoolean(KEY_GLOBAL_SMS_RELAY, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_GLOBAL_SMS_RELAY, value).commit()
-        }
-
     var globalAllowDeviceControl: Boolean
         get() = prefs.getBoolean(KEY_GLOBAL_DEVICE_CONTROL, true)
         set(value) {
@@ -374,30 +355,12 @@ class PortalPreferences(context: Context) {
         }
 
     var globalAllowGallery: Boolean
-        get() = prefs.getBoolean(KEY_GLOBAL_GALLERY, true)
+        get() = prefs.getBoolean(KEY_GLOBAL_GALLERY, false)
         set(value) {
             prefs.edit().putBoolean(KEY_GLOBAL_GALLERY, value).commit()
         }
 
-    /* ==================== V15 ON-DEVICE AI BLUR SHIELD & PARENT BINDING ==================== */
-
-    var aiBlurFaces: Boolean
-        get() = prefs.getBoolean(KEY_AI_BLUR_FACES, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_AI_BLUR_FACES, value).commit()
-        }
-
-    var aiBlurNsfw: Boolean
-        get() = prefs.getBoolean(KEY_AI_BLUR_NSFW, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_AI_BLUR_NSFW, value).commit()
-        }
-
-    var aiNsfwStrict: Boolean
-        get() = prefs.getBoolean(KEY_AI_NSFW_STRICT, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_AI_NSFW_STRICT, value).commit()
-        }
+    /* ==================== PARENT BINDING ==================== */
 
     var parentManaged: Boolean
         get() = prefs.getBoolean(KEY_PARENT_MANAGED, false)
@@ -923,18 +886,6 @@ class PortalPreferences(context: Context) {
             prefs.edit().putString(KEY_LOST_MODE_MSG, value.trim().take(240)).commit()
         }
 
-    var lostModePhone: String
-        get() = prefs.getString(KEY_LOST_MODE_PHONE, "") ?: ""
-        set(value) {
-            prefs.edit().putString(KEY_LOST_MODE_PHONE, value.trim().take(32)).commit()
-        }
-
-    var lastSimFingerprint: String
-        get() = prefs.getString(KEY_LAST_SIM_FP, "") ?: ""
-        set(value) {
-            prefs.edit().putString(KEY_LAST_SIM_FP, value).commit()
-        }
-
     var lowBatteryAlertSent: Boolean
         get() = prefs.getBoolean(KEY_LOW_BAT_ALERT_SENT, false)
         set(value) {
@@ -1153,106 +1104,6 @@ class PortalPreferences(context: Context) {
             storeDb.clearSecurityEvents()
             prefs.edit().remove(KEY_SECURITY_EVENTS).commit()
         }
-    }
-
-    /* ==================== V23 CALL BLOCKING (BLACKLIST, UNKNOWN & WHITELIST) ==================== */
-
-    var blockUnknownCalls: Boolean
-        get() = prefs.getBoolean(KEY_BLOCK_UNKNOWN_CALLS, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_BLOCK_UNKNOWN_CALLS, value).commit()
-        }
-
-    var callWhitelistOnly: Boolean
-        get() = prefs.getBoolean(KEY_CALL_WHITELIST_ONLY, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_CALL_WHITELIST_ONLY, value).commit()
-        }
-
-    fun getBlockedNumbers(): List<PhoneRuleEntry> = readPhoneRuleList(KEY_BLOCKED_NUMBERS)
-
-    fun addBlockedNumber(number: String, label: String = "") {
-        val clean = number.trim().take(32)
-        if (clean.isEmpty()) return
-        synchronized(LOCK) {
-            val current = readPhoneRuleList(KEY_BLOCKED_NUMBERS)
-                .filterNot { it.number.equals(clean, ignoreCase = true) }
-                .toMutableList()
-            current.add(0, PhoneRuleEntry(clean, label.trim().take(40), System.currentTimeMillis()))
-            writePhoneRuleList(KEY_BLOCKED_NUMBERS, current.take(100))
-        }
-    }
-
-    fun removeBlockedNumber(number: String) {
-        val clean = number.trim()
-        synchronized(LOCK) {
-            val updated = readPhoneRuleList(KEY_BLOCKED_NUMBERS)
-                .filterNot { it.number.equals(clean, ignoreCase = true) }
-            writePhoneRuleList(KEY_BLOCKED_NUMBERS, updated)
-        }
-    }
-
-    fun getAllowedCallNumbers(): List<PhoneRuleEntry> = readPhoneRuleList(KEY_ALLOWED_CALL_NUMBERS)
-
-    fun addAllowedCallNumber(number: String, label: String = "") {
-        val clean = number.trim().take(32)
-        if (clean.isEmpty()) return
-        synchronized(LOCK) {
-            val current = readPhoneRuleList(KEY_ALLOWED_CALL_NUMBERS)
-                .filterNot { it.number.equals(clean, ignoreCase = true) }
-                .toMutableList()
-            current.add(0, PhoneRuleEntry(clean, label.trim().take(40), System.currentTimeMillis()))
-            writePhoneRuleList(KEY_ALLOWED_CALL_NUMBERS, current.take(100))
-        }
-    }
-
-    fun removeAllowedCallNumber(number: String) {
-        val clean = number.trim()
-        synchronized(LOCK) {
-            val updated = readPhoneRuleList(KEY_ALLOWED_CALL_NUMBERS)
-                .filterNot { it.number.equals(clean, ignoreCase = true) }
-            writePhoneRuleList(KEY_ALLOWED_CALL_NUMBERS, updated)
-        }
-    }
-
-    private fun readPhoneRuleList(key: String): List<PhoneRuleEntry> {
-        synchronized(LOCK) {
-            val raw = prefs.getString(key, null) ?: return emptyList()
-            return try {
-                val arr = JSONArray(raw)
-                val out = ArrayList<PhoneRuleEntry>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val num = o.optString("number", "").trim()
-                    if (num.isNotEmpty()) {
-                        out.add(
-                            PhoneRuleEntry(
-                                number = num,
-                                label = o.optString("label", ""),
-                                addedAt = o.optLong("addedAt", 0L)
-                            )
-                        )
-                    }
-                }
-                out
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        }
-    }
-
-    private fun writePhoneRuleList(key: String, list: List<PhoneRuleEntry>) {
-        val arr = JSONArray()
-        for (item in list) {
-            arr.put(
-                JSONObject().apply {
-                    put("number", item.number)
-                    put("label", item.label)
-                    put("addedAt", item.addedAt)
-                }
-            )
-        }
-        prefs.edit().putString(key, arr.toString()).commit()
     }
 
     /* ==================== V24 SOCIAL KEYWORDS & VISUAL TIMELINE CAPTURE ==================== */
