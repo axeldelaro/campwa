@@ -122,16 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v73.0.${{ github.run_number }}
-          name: "AdminHub v73.0.${{ github.run_number }} — Correctif Connexion Totale (Double Broker Actif, Auto-Resync PFS, Anti-Veille Doze & Direct Boot)"
+          tag_name: v74.0.${{ github.run_number }}
+          name: "AdminHub v74.0.${{ github.run_number }} — Prise en Main à Distance Ultra-Rapide (Zéro Thrashing, Encodage JPEG SIMD, Push Précis & WebRTC Basse Latence)"
           body: |
-            ### AdminHub v73.0 (`v73.0.${{ github.run_number }}`)
+            ### AdminHub v74.0 (`v74.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif, `versionCode 80`).
+            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif, `versionCode 81`).
 
-            - **Double broker MQTT toujours actif (`HiveMQ` + `EMQX`) & sauvegarde compte parent fiable** : résolution du rejet des messages `retain` sur EMQX public, priorité HiveMQ + attente PUBACK + backup local chiffré.
-            - **Zéro désynchronisation de clé de session PFS** : déduplication `HELLO_WAKE` double-broker, trousseau multi-clés Web + signal `SESSION_RESYNC_REQUIRED` automatique si le service redémarre, et tolérance à la dérive d’horloge.
-            - **Stabilité 24h/24 sur Android (Doze, 4G↔Wi-Fi, redémarrage & premier appairage)** : garde d’identité WebSocket (fin des boucles de reconnexion), vérification `PINGRESP`, maintien du réveil `ntfy.sh` avec mise à jour du topic après appairage, battement Doze 3 min + wake-lock court, gestion `ACTION_USER_UNLOCKED` (Direct Boot Keystore), file d’attente des candidats ICE WebRTC et démarrage atomique de l’appairage par Intent.
+            - **Correction du thrashing de flux PWA** : stabilisation des callbacks dans `ControlStationView` & `LiveMediaTab` (le flux push Android n'est plus coupé/redémarré à chaque image reçue).
+            - **Encodage 10x plus rapide & fin des blocages de 2-3 s** : passage de `WEBP_LOSSY` CPU (~250 ms) à `JPEG` SIMD (~15 ms), correction du bug qui réinitialisait le cooldown OS en cas de collision `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT`, et suppression des appels IPC synchrones (`PackageManager` / `Settings.System` / `WakeLock`) à chaque image.
+            - **Boucle Push zéro temps mort + réveil immédiat après clic** : sommeil calibré exactement sur le cooldown OS restant + réveil instantané via canal `CONFLATED` dès qu'un geste arrive, passthrough tactile 0 ms sur clics en rafale, qualité adaptative légère sur relais MQTT QoS 0 (broker unique le plus rapide), et latence minimale (`playoutDelayHint = 0`) sur le flux vidéo HD 30 FPS WebRTC.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false

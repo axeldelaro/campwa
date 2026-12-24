@@ -1193,7 +1193,27 @@ class SentinelAccessibilityService : AccessibilityService() {
         var remoteKeepAwakeEnabled: Boolean = false
             private set
 
-        private const val OS_MIN_SCREENSHOT_INTERVAL_MS = 1_010L
+        @Volatile
+        private var lastRemoteWakeAcquireMs: Long = 0L
+        @Volatile
+        private var cachedBrightnessPct: Int = 50
+        @Volatile
+        private var cachedRotationMode: String = "auto"
+        @Volatile
+        private var cachedKeyguardLocked: Boolean = false
+        @Volatile
+        private var lastDisplayMetaReadMs: Long = 0L
+
+        private const val OS_MIN_SCREENSHOT_INTERVAL_MS = 1_005L
+
+        fun msUntilNextScreenshot(): Long {
+            val elapsed = System.currentTimeMillis() - lastScreenshotAtMs
+            return (OS_MIN_SCREENSHOT_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+        }
+
+        fun invalidateDisplayMetaCache() {
+            lastDisplayMetaReadMs = 0L
+        }
 
         private val captureInFlight = AtomicBoolean(false)
         private val captureExecutor = Executors.newSingleThreadExecutor { r ->
@@ -1469,7 +1489,12 @@ class SentinelAccessibilityService : AccessibilityService() {
                         override fun onFailure(errorCode: Int) {
                             captureInFlight.set(false)
                             if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                                lastScreenshotAtMs = System.currentTimeMillis()
+                                // NEVER overwrite lastScreenshotAtMs with now() — no screenshot was taken!
+                                // Push a tiny 160 ms safety floor so retry succeeds right when OS cooldown lifts.
+                                val minNextFloor = System.currentTimeMillis() - OS_MIN_SCREENSHOT_INTERVAL_MS + 160L
+                                if (lastScreenshotAtMs < minNextFloor) {
+                                    lastScreenshotAtMs = minNextFloor
+                                }
                                 onResult(null, errorCode, null)
                                 return
                             }
@@ -1602,7 +1627,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                     return
                 }
                 if (retryDepth == 0) {
-                    val waitMs = (OS_MIN_SCREENSHOT_INTERVAL_MS - elapsed).coerceIn(80L, 1_060L)
+                    val waitMs = (OS_MIN_SCREENSHOT_INTERVAL_MS - elapsed).coerceIn(50L, 1_015L)
                     pendingRemoteCaptureRunnable?.let { svc.mainHandler.removeCallbacks(it) }
                     val r = Runnable {
                         pendingRemoteCaptureRunnable = null
@@ -1650,7 +1675,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                         } else if (retryDepth == 0) {
                             svc.mainHandler.postDelayed({
                                 captureRemotePreviewJpeg(maxWidth, quality, clientLastHash, forceFresh, needBase64, 1, onResult)
-                            }, 1_050L)
+                            }, 200L)
                         } else {
                             onResult(RemoteFrameResult())
                         }
@@ -1676,16 +1701,11 @@ class SentinelAccessibilityService : AccessibilityService() {
                         )
                         return@captureScreenBitmapWithError
                     }
-                    val out = ByteArrayOutputStream(28_000)
-                    val qClamped = quality.coerceIn(42, 88)
-                    val mime: String
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        bmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, qClamped, out)
-                        mime = "image/webp"
-                    } else {
-                        bmp.compress(Bitmap.CompressFormat.JPEG, qClamped, out)
-                        mime = "image/jpeg"
-                    }
+                    val out = ByteArrayOutputStream(24_000)
+                    val qClamped = quality.coerceIn(42, 86)
+                    // SIMD libjpeg-turbo JPEG encodes in ~12-25ms vs ~180-350ms for CPU WEBP_LOSSY!
+                    bmp.compress(Bitmap.CompressFormat.JPEG, qClamped, out)
+                    val mime = "image/jpeg"
                     val raw = out.toByteArray()
                     val b64 = if (needBase64) Base64.encodeToString(raw, Base64.NO_WRAP) else null
                     lastCachedFrameBytes = raw
@@ -1717,17 +1737,55 @@ class SentinelAccessibilityService : AccessibilityService() {
         private var remoteWakeLock: PowerManager.WakeLock? = null
 
         fun isDeviceKeyguardLocked(context: Context): Boolean {
-            return try {
+            refreshDisplayMetaIfStale(context)
+            return cachedKeyguardLocked
+        }
+
+        private fun refreshDisplayMetaIfStale(context: Context) {
+            val now = System.currentTimeMillis()
+            if (now - lastDisplayMetaReadMs < 2_200L) return
+            lastDisplayMetaReadMs = now
+            try {
                 val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
-                km?.isKeyguardLocked == true
+                cachedKeyguardLocked = km?.isKeyguardLocked == true
             } catch (_: Throwable) {
-                false
+            }
+            try {
+                val v = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                cachedBrightnessPct = ((v.coerceIn(1, 255) * 100) / 255).coerceIn(1, 100)
+            } catch (_: Throwable) {
+            }
+            try {
+                val auto = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
+                cachedRotationMode = if (auto == 1) {
+                    "auto"
+                } else {
+                    val rot = Settings.System.getInt(context.contentResolver, Settings.System.USER_ROTATION, 0)
+                    if (rot == 1 || rot == 3) "landscape" else "portrait"
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        private fun releaseRemoteWakeLockOnly() {
+            try {
+                val wl = remoteWakeLock
+                remoteWakeLock = null
+                if (wl != null && wl.isHeld) {
+                    wl.release()
+                }
+            } catch (_: Throwable) {
             }
         }
 
         fun acquireRemoteScreenWake(context: Context, durationMs: Long = 90_000L): Boolean {
             return try {
-                releaseRemoteScreenWake()
+                val now = System.currentTimeMillis()
+                val existing = remoteWakeLock
+                if (existing != null && existing.isHeld && (now - lastRemoteWakeAcquireMs) < 25_000L) {
+                    return true
+                }
+                releaseRemoteWakeLockOnly()
                 val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
                 @Suppress("DEPRECATION")
                 val wl = pm.newWakeLock(
@@ -1739,6 +1797,7 @@ class SentinelAccessibilityService : AccessibilityService() {
                 wl.setReferenceCounted(false)
                 wl.acquire(durationMs.coerceIn(5_000L, 120_000L))
                 remoteWakeLock = wl
+                lastRemoteWakeAcquireMs = now
                 true
             } catch (_: Throwable) {
                 false
@@ -1747,37 +1806,18 @@ class SentinelAccessibilityService : AccessibilityService() {
 
         fun releaseRemoteScreenWake() {
             remoteKeepAwakeEnabled = false
-            try {
-                val wl = remoteWakeLock
-                remoteWakeLock = null
-                if (wl != null && wl.isHeld) {
-                    wl.release()
-                }
-            } catch (_: Throwable) {
-            }
+            lastRemoteWakeAcquireMs = 0L
+            releaseRemoteWakeLockOnly()
         }
 
         fun getCurrentBrightnessPct(context: Context): Int {
-            return try {
-                val v = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-                ((v.coerceIn(1, 255) * 100) / 255).coerceIn(1, 100)
-            } catch (_: Throwable) {
-                50
-            }
+            refreshDisplayMetaIfStale(context)
+            return cachedBrightnessPct
         }
 
         fun getCurrentRotationMode(context: Context): String {
-            return try {
-                val auto = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
-                if (auto == 1) {
-                    "auto"
-                } else {
-                    val rot = Settings.System.getInt(context.contentResolver, Settings.System.USER_ROTATION, 0)
-                    if (rot == 1 || rot == 3) "landscape" else "portrait"
-                }
-            } catch (_: Throwable) {
-                "auto"
-            }
+            refreshDisplayMetaIfStale(context)
+            return cachedRotationMode
         }
 
         fun readClipboardDirect(): Pair<String, String?> {
@@ -2444,13 +2484,13 @@ class SentinelAccessibilityService : AccessibilityService() {
                 val p2 = Path().apply { moveTo(tx, ty) }
                 val dtGesture = try {
                     GestureDescription.Builder()
-                        .addStroke(GestureDescription.StrokeDescription(p1, 0L, 45L))
-                        .addStroke(GestureDescription.StrokeDescription(p2, 115L, 45L))
+                        .addStroke(GestureDescription.StrokeDescription(p1, 0L, 30L))
+                        .addStroke(GestureDescription.StrokeDescription(p2, 85L, 30L))
                         .build()
                 } catch (t: Throwable) {
                     return Pair(false, t.message)
                 }
-                dispatchGestureWithPassthrough(svc, dtGesture, 180L)
+                dispatchGestureWithPassthrough(svc, dtGesture, 130L)
                 return Pair(true, null)
             }
 
@@ -2615,8 +2655,8 @@ class SentinelAccessibilityService : AccessibilityService() {
             }
             val strokeDuration = when (effAction) {
                 "long_press" -> durationMs.coerceIn(480L, 1_500L)
-                "swipe" -> if (action == "swipe_unlock") 280L else durationMs.coerceIn(120L, 800L)
-                else -> 55L
+                "swipe" -> if (action == "swipe_unlock") 240L else durationMs.coerceIn(100L, 750L)
+                else -> 32L
             }
 
             val gesture = try {

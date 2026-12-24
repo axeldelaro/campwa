@@ -186,7 +186,10 @@ object ReadOnlyScreenOverlay {
                 return@post
             }
             activePassthroughCount++
-            detachShieldTemporarilyInternal()
+            val wasAttached = shieldAttached
+            if (wasAttached) {
+                detachShieldTemporarilyInternal()
+            }
             mainHandler.removeCallbacks(restoreTouchShieldRunnable)
             val failsafeMs = (gestureDurationMs + 480L).coerceIn(550L, 2_500L)
             mainHandler.postDelayed(restoreTouchShieldRunnable, failsafeMs)
@@ -199,14 +202,20 @@ object ReadOnlyScreenOverlay {
                     activePassthroughCount = (activePassthroughCount - 1).coerceAtLeast(0)
                     if (activePassthroughCount == 0) {
                         mainHandler.removeCallbacks(restoreTouchShieldRunnable)
-                        mainHandler.postDelayed(restoreTouchShieldRunnable, 50L)
+                        // Brief 180 ms grace window so consecutive parent taps run with 0 ms passthrough delay
+                        mainHandler.postDelayed(restoreTouchShieldRunnable, 180L)
                     }
                 }
             }
 
-            mainHandler.postDelayed({
+            if (wasAttached) {
+                mainHandler.postDelayed({
+                    dispatch(onDone)
+                }, 22L)
+            } else {
+                // Shield already detached from previous gesture -> 0 ms dispatch!
                 dispatch(onDone)
-            }, 32L)
+            }
         }
     }
 

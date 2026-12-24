@@ -809,7 +809,8 @@ class MqttSignalingEngine(
         channelId: String,
         payload: JSONObject,
         mode: String = "boot",
-        toPresence: Boolean = false
+        toPresence: Boolean = false,
+        fastSingleBroker: Boolean = false
     ) {
         if (destroyed) return
         val rt = channelsById[channelId] ?: return
@@ -821,6 +822,23 @@ class MqttSignalingEngine(
                 val rawEnvelope = CryptoProtocol.encryptEnvelope(payload, key, mode, senderId)
                 val targetTopic = if (toPresence) rt.presenceTopic else rt.outboundTopic
                 val msgBytes = rawEnvelope.toByteArray(Charsets.UTF_8)
+
+                if (fastSingleBroker) {
+                    // For volatile real-time screen frames over MQTT fallback: send QoS 0 to the single
+                    // healthiest connected broker (halves 4G uplink load & eliminates QoS 1 PUBACK stalls).
+                    val best = allNodes
+                        .filter { it.mqttReady && it.ws != null }
+                        .maxByOrNull { it.lastActivityMs }
+                    val sock = best?.ws
+                    if (sock != null) {
+                        try {
+                            val pkt = buildMqttPublishPacket(targetTopic, msgBytes, 0, 0)
+                            sock.send(pkt.toByteString())
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    return@launch
+                }
 
                 for (node in allNodes) {
                     val sock = node.ws

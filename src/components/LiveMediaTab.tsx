@@ -88,10 +88,10 @@ const QUALITY_PRESETS: Record<
   RemoteQualityPreset,
   { label: string; maxWidth: number; quality: number }
 > = {
-  eco: { label: 'Éco', maxWidth: 440, quality: 50 },
-  balanced: { label: 'Std', maxWidth: 640, quality: 64 },
-  sharp: { label: 'Net', maxWidth: 880, quality: 78 },
-  ultra: { label: 'Ultra', maxWidth: 1080, quality: 84 },
+  eco: { label: 'Éco', maxWidth: 420, quality: 48 },
+  balanced: { label: 'Std', maxWidth: 540, quality: 62 },
+  sharp: { label: 'Net', maxWidth: 760, quality: 74 },
+  ultra: { label: 'Ultra', maxWidth: 1020, quality: 82 },
 };
 
 interface LiveMediaTabProps {
@@ -186,7 +186,7 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   const [view, setView] = useState<LiveInnerView>(activeView);
   const [silentLiveActive, setSilentLiveActive] = useState(activeView === 'remote');
   const [cockpitFullscreen, setCockpitFullscreen] = useState(false);
-  const [qualityPreset, setQualityPreset] = useState<RemoteQualityPreset>('sharp');
+  const [qualityPreset, setQualityPreset] = useState<RemoteQualityPreset>('balanced');
   const [hdPreset, setHdPreset] = useState<HdQualityPreset>('hd');
   const [hdSharpText, setHdSharpText] = useState(false);
   const [pointerMode, setPointerMode] = useState<PointerControlMode>('direct');
@@ -227,6 +227,13 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   const nextFrameTimerRef = useRef<number | null>(null);
   const qualityPresetRef = useRef<RemoteQualityPreset>(qualityPreset);
   qualityPresetRef.current = qualityPreset;
+  const sendRemoteRef = useRef(onSendRemoteControl);
+  sendRemoteRef.current = onSendRemoteControl;
+  const ensureP2pRef = useRef(onEnsureP2p);
+  ensureP2pRef.current = onEnsureP2p;
+  const silentLiveActiveRef = useRef(silentLiveActive);
+  silentLiveActiveRef.current = silentLiveActive;
+  const hasRemoteControlFn = Boolean(onSendRemoteControl);
   const lastFrameHashRef = useRef<string>('');
   const forceFreshNextRef = useRef<boolean>(false);
   const userStoppedHdRef = useRef<boolean>(false);
@@ -342,10 +349,10 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       return;
     }
     if (!p2pOpen && !isWebRtcScreen) {
-      onEnsureP2p?.();
+      ensureP2pRef.current?.();
       const retry = window.setInterval(() => {
         if (!document.hidden) {
-          onEnsureP2p?.();
+          ensureP2pRef.current?.();
         }
       }, 7_500);
       return () => window.clearInterval(retry);
@@ -354,12 +361,13 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   }, [view, canControlScreen, canViewScreen, p2pOpen, isWebRtcScreen]);
 
   const fireGetFrameNow = (forceFull = false) => {
-    if (!onSendRemoteControl) return;
+    const sendFn = sendRemoteRef.current;
+    if (!sendFn) return;
     const preset = QUALITY_PRESETS[qualityPresetRef.current];
     const wantFresh = forceFull || forceFreshNextRef.current;
     forceFreshNextRef.current = false;
     lastFrameReqAtRef.current = Date.now();
-    void onSendRemoteControl({
+    void sendFn({
       action: 'get_frame',
       maxWidth: preset.maxWidth,
       quality: preset.quality,
@@ -369,10 +377,11 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   };
 
   const sendPushLease = (enabled: boolean, forceFresh = false) => {
-    if (!onSendRemoteControl) return;
+    const sendFn = sendRemoteRef.current;
+    if (!sendFn) return;
     const preset = QUALITY_PRESETS[qualityPresetRef.current];
     if (enabled) lastFrameReqAtRef.current = Date.now();
-    void onSendRemoteControl({
+    void sendFn({
       action: 'set_stream_push',
       enabled,
       maxWidth: preset.maxWidth,
@@ -382,13 +391,13 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
   };
 
   const requestFreshFrameRespectingCooldown = (minDelayMs = 0) => {
-    if (isWebRtcScreen || !onSendRemoteControl) return;
+    if (isWebRtcScreen || !sendRemoteRef.current) return;
     if (nextFrameTimerRef.current !== null) {
       window.clearTimeout(nextFrameTimerRef.current);
       nextFrameTimerRef.current = null;
     }
     const elapsed = Date.now() - lastFrameReqAtRef.current;
-    const targetIntervalMs = p2pOpen ? 1_015 : 1_080;
+    const targetIntervalMs = p2pOpen ? 1_010 : 1_060;
     const waitMs = Math.max(minDelayMs, targetIntervalMs - elapsed);
     nextFrameTimerRef.current = window.setTimeout(() => {
       nextFrameTimerRef.current = null;
@@ -397,14 +406,14 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     }, waitMs);
   };
 
-  // Native zero-polling server-push stream (with automatic fallback to get_frame for older APKs)
+  // Native zero-polling server-push stream (stable effect: NEVER restarts on frame updates!)
   useEffect(() => {
-    if (view !== 'remote' || !silentLiveActive || isWebRtcScreen || !onSendRemoteControl) {
+    if (view !== 'remote' || !silentLiveActive || isWebRtcScreen || !hasRemoteControlFn) {
       if (nextFrameTimerRef.current !== null) {
         window.clearTimeout(nextFrameTimerRef.current);
         nextFrameTimerRef.current = null;
       }
-      if (onSendRemoteControl && (view !== 'remote' || !silentLiveActive || isWebRtcScreen)) {
+      if (hasRemoteControlFn && (view !== 'remote' || !silentLiveActive || isWebRtcScreen)) {
         sendPushLease(false);
       }
       return;
@@ -415,14 +424,14 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       if (!document.hidden) {
         sendPushLease(true, false);
       }
-    }, 4_500);
+    }, 5_000);
 
     const fallbackWatchdog = window.setInterval(() => {
       if (document.hidden) return;
-      if (Date.now() - lastFrameRecvAtRef.current >= 2_800) {
+      if (Date.now() - lastFrameRecvAtRef.current >= 2_600) {
         fireGetFrameNow(false);
       }
-    }, 1_600);
+    }, 1_500);
 
     return () => {
       window.clearInterval(leaseTimer);
@@ -434,7 +443,15 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
       sendPushLease(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, silentLiveActive, isWebRtcScreen, onSendRemoteControl, p2pOpen]);
+  }, [view, silentLiveActive, isWebRtcScreen, hasRemoteControlFn]);
+
+  // When P2P DataChannel opens mid-session, smoothly refresh push lease without stopping/restarting!
+  useEffect(() => {
+    if (p2pOpen && view === 'remote' && silentLiveActive && !isWebRtcScreen && hasRemoteControlFn) {
+      sendPushLease(true, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p2pOpen]);
 
   // Measure live FPS & RTT whenever a frame arrives
   useEffect(() => {
@@ -443,7 +460,8 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     lastFrameRecvAtRef.current = now;
     if (lastFrameReqAtRef.current > 0) {
       const rtt = now - lastFrameReqAtRef.current;
-      if (rtt > 0 && rtt < 10_000) setLastRttMs(rtt);
+      lastFrameReqAtRef.current = 0;
+      if (rtt > 0 && rtt < 5_000) setLastRttMs(rtt);
     }
     const tsList = frameTimestampsRef.current;
     tsList.push(now);
@@ -458,17 +476,17 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
     }
   }, [remoteFrame?.ts]);
 
-  // Auto-refresh UI Accessibility Tree when enabled
+  // Auto-refresh UI Accessibility Tree when enabled (stable dependency: never re-fires per frame!)
   useEffect(() => {
-    if (view !== 'remote' || !showUiTargets || !onSendRemoteControl) return;
-    void onSendRemoteControl({ action: 'inspect_ui_tree' });
+    if (view !== 'remote' || !showUiTargets || !hasRemoteControlFn) return;
+    void sendRemoteRef.current?.({ action: 'inspect_ui_tree' });
     const t = window.setInterval(() => {
       if (!document.hidden) {
-        void onSendRemoteControl({ action: 'inspect_ui_tree' });
+        void sendRemoteRef.current?.({ action: 'inspect_ui_tree' });
       }
     }, 2_600);
     return () => window.clearInterval(t);
-  }, [view, showUiTargets, onSendRemoteControl]);
+  }, [view, showUiTargets, hasRemoteControlFn]);
 
   // Flush buffered PC keystrokes cleanly
   const flushBufferedKeys = () => {
@@ -494,11 +512,15 @@ export const LiveMediaTab: React.FC<LiveMediaTabProps> = ({
 
   const scheduleQuickFrameRefresh = () => {
     forceFreshNextRef.current = true;
-    requestFreshFrameRespectingCooldown(85);
-    if (showUiTargets && onSendRemoteControl) {
+    // When native Android push stream is active, Android wakes its push loop automatically right after
+    // the gesture lands (zero collision with OS screenshot cooldown!). Only fire manual get_frame if paused.
+    if (!silentLiveActiveRef.current) {
+      requestFreshFrameRespectingCooldown(85);
+    }
+    if (showUiTargets && sendRemoteRef.current) {
       window.setTimeout(() => {
-        void onSendRemoteControl({ action: 'inspect_ui_tree' });
-      }, 420);
+        void sendRemoteRef.current?.({ action: 'inspect_ui_tree' });
+      }, 360);
     }
   };
 

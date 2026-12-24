@@ -150,6 +150,10 @@ class CameraForegroundService : Service() {
     private var remoteScreenPushLastHash: Long = 0L
     @Volatile
     private var remoteScreenPushForceNext: Boolean = false
+    private val remotePushWakeSignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private val appNameCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile
+    private var lastStreamingLocksAtMs: Long = 0L
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -180,14 +184,23 @@ class CameraForegroundService : Service() {
         }
     }
 
-    private fun sendSessionPayload(channelId: String, payload: JSONObject) {
+    private fun sendSessionPayload(
+        channelId: String,
+        payload: JSONObject,
+        fastSingleBroker: Boolean = false
+    ) {
         val rtc = webRtcEngine
         if (rtc != null && rtc.isP2pDataOpen && channelId == activeStreamChannelId) {
             if (rtc.sendDataChannelJson(payload)) {
                 return
             }
         }
-        signalingEngine?.send(channelId = channelId, payload = payload, mode = "sess")
+        signalingEngine?.send(
+            channelId = channelId,
+            payload = payload,
+            mode = "sess",
+            fastSingleBroker = fastSingleBroker
+        )
     }
 
     private val accessibilityConnectionListener: () -> Unit = {
@@ -442,6 +455,11 @@ class CameraForegroundService : Service() {
     }
 
     private fun acquireStreamingLocks() {
+        val now = System.currentTimeMillis()
+        if (wakeLock?.isHeld == true && wifiLock?.isHeld == true && (now - lastStreamingLocksAtMs) < 30_000L) {
+            return
+        }
+        lastStreamingLocksAtMs = now
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (wakeLock?.isHeld != true) {
@@ -570,10 +588,14 @@ class CameraForegroundService : Service() {
                 }
             },
             onDataChannelMessage = { p2pMsg ->
-                // Security: P2P DataChannel messages only execute on active authenticated control channel
+                // Security: P2P DataChannel messages only execute on active authenticated control channel.
+                // Dispatch off WebRTC's native SCTP thread so taps/swipes never block frame I/O!
                 if (activeStreamChannelId != PAIRING_CHANNEL_ID && resolveGrant(activeStreamChannelId).allowed) {
                     lastViewerSeenMs = System.currentTimeMillis()
-                    handleDecryptedSignal(activeStreamChannelId, p2pMsg)
+                    val chId = activeStreamChannelId
+                    serviceScope.launch(Dispatchers.Default) {
+                        handleDecryptedSignal(chId, p2pMsg)
+                    }
                 }
             },
             onDataChannelStateChanged = { isOpen ->
@@ -2900,6 +2922,10 @@ class CameraForegroundService : Service() {
                                     packageName = msg.optString("packageName", "")
                                 )
                                 remoteScreenPushForceNext = true
+                                remotePushWakeSignal.trySend(Unit)
+                                if (action == "set_brightness" || action == "set_rotation" || action == "lock" || action == "unlock_pin" || action == "unlock_pattern") {
+                                    SentinelAccessibilityService.invalidateDisplayMetaCache()
+                                }
                                 if (action == "lock") {
                                     stopRemoteScreenPush()
                                 }
@@ -3995,9 +4021,12 @@ class CameraForegroundService : Service() {
         onComplete: ((Long) -> Unit)? = null
     ) {
         val useP2pBin = webRtcEngine?.isP2pDataOpen == true && channelId == activeStreamChannelId
+        // Over MQTT cloud relay, cap resolution/quality so every JPEG stays ~14-24 KB & never clogs taps!
+        val effMaxW = if (useP2pBin) maxWidth else maxWidth.coerceAtMost(460)
+        val effQual = if (useP2pBin) quality else quality.coerceAtMost(54)
         SentinelAccessibilityService.captureRemotePreviewJpeg(
-            maxWidth = maxWidth,
-            quality = quality,
+            maxWidth = effMaxW,
+            quality = effQual,
             clientLastHash = lastHash,
             forceFresh = forceFresh,
             needBase64 = !useP2pBin
@@ -4005,7 +4034,9 @@ class CameraForegroundService : Service() {
             val keyguard = SentinelAccessibilityService.isDeviceKeyguardLocked(applicationContext)
             val activePkg = SentinelAccessibilityService.lastWindowPackage.orEmpty()
             val activeApp = if (activePkg.isNotEmpty()) {
-                try { ScreenTimeHelper.resolveAppName(packageManager, activePkg) } catch (_: Throwable) { activePkg }
+                appNameCache.getOrPut(activePkg) {
+                    try { ScreenTimeHelper.resolveAppName(packageManager, activePkg) } catch (_: Throwable) { activePkg }
+                }
             } else {
                 ""
             }
@@ -4066,7 +4097,8 @@ class CameraForegroundService : Service() {
                     if (activeApp.isNotEmpty()) put("activeAppName", activeApp)
                     if (activePkg.isNotEmpty()) put("activeAppPackage", activePkg)
                     put("ts", System.currentTimeMillis())
-                }
+                },
+                fastSingleBroker = true
             )
             onComplete?.invoke(nextHash)
         }
@@ -4083,10 +4115,11 @@ class CameraForegroundService : Service() {
         remoteScreenPushChannelId = channelId
         remoteScreenPushMaxW = maxWidth
         remoteScreenPushQuality = quality
-        remoteScreenPushLeaseUntilMs = System.currentTimeMillis() + 8_000L
+        remoteScreenPushLeaseUntilMs = System.currentTimeMillis() + 12_000L
         if (forceFresh || prevW != maxWidth || prevQ != quality) {
             remoteScreenPushLastHash = 0L
             remoteScreenPushForceNext = true
+            remotePushWakeSignal.trySend(Unit)
         }
         if (remoteScreenPushJob?.isActive == true) return
         remoteScreenPushJob = serviceScope.launch(Dispatchers.IO) {
@@ -4096,7 +4129,7 @@ class CameraForegroundService : Service() {
                     continue
                 }
                 if (!deviceScreenInteractive) {
-                    delay(700L)
+                    delay(650L)
                     continue
                 }
                 val force = remoteScreenPushForceNext
@@ -4113,14 +4146,27 @@ class CameraForegroundService : Service() {
                     doneSignal.complete(nextH)
                 }
                 val newHash = try {
-                    kotlinx.coroutines.withTimeoutOrNull(2_500L) { doneSignal.await() }
+                    kotlinx.coroutines.withTimeoutOrNull(2_000L) { doneSignal.await() }
                 } catch (_: Throwable) {
                     null
                 }
                 if (newHash != null && newHash != 0L) {
                     remoteScreenPushLastHash = newHash
                 }
-                delay(1_015L)
+                // Sleep ONLY the exact remaining OS cooldown (never add an extra 1,015ms after capture!)
+                // and wake immediately if a parent tap/swipe arrives!
+                val remainingOsMs = SentinelAccessibilityService.msUntilNextScreenshot().coerceIn(35L, 1_015L)
+                val wokenEarly = kotlinx.coroutines.withTimeoutOrNull(remainingOsMs) {
+                    remotePushWakeSignal.receive()
+                    true
+                } == true
+                if (wokenEarly) {
+                    // Let the UI animate the gesture (~85ms) while respecting exact OS cooldown
+                    val postGestureWait = maxOf(85L, SentinelAccessibilityService.msUntilNextScreenshot())
+                    if (postGestureWait > 0L) {
+                        delay(postGestureWait)
+                    }
+                }
             }
         }
     }

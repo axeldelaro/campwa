@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   AppWindow,
@@ -249,6 +249,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<SentinelWebRtcController | null>(null);
+  const handleSendRemoteControl = useCallback(
+    async (opts: Parameters<SentinelWebRtcController['sendRemoteControl']>[0]) => {
+      await controllerRef.current?.sendRemoteControl(opts);
+    },
+    []
+  );
+  const handleEnsureP2p = useCallback(() => {
+    void controllerRef.current?.ensureP2pDataChannel();
+  }, []);
   const autoConnectedInitialRef = useRef(false);
   const pendingUnpairCodeRef = useRef<string | null>(null);
   const unpairFallbackTimerRef = useRef<number | null>(null);
@@ -1985,12 +1994,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                           void controllerRef.current?.startTalkie();
                         }
                       }}
-                      onSendRemoteControl={async (opts) => {
-                        await controllerRef.current?.sendRemoteControl(opts);
-                      }}
-                      onEnsureP2p={() => {
-                        void controllerRef.current?.ensureP2pDataChannel();
-                      }}
+                      onSendRemoteControl={handleSendRemoteControl}
+                      onEnsureP2p={handleEnsureP2p}
                     />
                   )}
             </div>

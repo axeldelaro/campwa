@@ -590,9 +590,9 @@ class NativeWebRtcEngine(
                 RtpParameters.DegradationPreference.BALANCED
             }
             val bitrateBps = when {
-                lastQualityPreset == "uhd" -> 4_500_000
-                lastQualityPreset == "sd" -> 1_200_000
-                else -> 2_800_000
+                lastQualityPreset == "uhd" -> 3_400_000
+                lastQualityPreset == "sd" -> 900_000
+                else -> 1_800_000
             }
             val maxFps = if (lastScreenSharpText) 24 else 30
             for (enc in params.encodings) {
@@ -808,9 +808,9 @@ class NativeWebRtcEngine(
                                 RtpParameters.DegradationPreference.BALANCED
                             }
                             val bitrateBps = when (lastQualityPreset) {
-                                "uhd" -> 4_500_000
-                                "sd" -> 1_200_000
-                                else -> 2_800_000
+                                "uhd" -> 3_400_000
+                                "sd" -> 900_000
+                                else -> 1_800_000
                             }
                             for (enc in params.encodings) {
                                 enc.maxBitrateBps = bitrateBps
