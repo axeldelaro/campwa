@@ -40,16 +40,23 @@ import {
 } from '../services/deviceStateCache';
 import { removePairedDevice } from '../services/deviceVault';
 import {
+  completeParentTotpLogin,
+  disableParentTotp,
+  enableParentTotp,
+  isParentConsoleLocked,
   loadParentAccountSession,
   loginParentAccount,
   logoutParentAccount,
   registerParentAccount,
   removeAccountChild,
   renameAccountChild,
+  setParentConsoleLocked,
   syncParentAccountLive,
+  unlockParentConsoleWithTotp,
   upsertAccountChild,
   type ChildLiveStatus,
   type ParentAccountSession,
+  type PendingTotpLogin,
 } from '../services/parentAccountService';
 import { clearOfflineQueue } from '../services/offlineCommandQueue';
 import { ParentPairingSession } from '../services/parentPairingService';
@@ -94,6 +101,7 @@ import { MobileHomeView } from './MobileHomeView';
 import { NavigationDrawer, type DrawerTarget } from './NavigationDrawer';
 import { ParentFamilyHub } from './ParentFamilyHub';
 import { ParentPushAlertsCard } from './ParentPushAlertsCard';
+import { ParentTotpSecurityCard } from './ParentTotpSecurityCard';
 import { SimpleLocationView } from './SimpleLocationView';
 import { SocialMessagesTab } from './SocialMessagesTab';
 import { SystemCommandCard } from './SystemCommandCard';
@@ -122,6 +130,13 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const [account, setAccount] = useState<ParentAccountSession | null>(() =>
     loadParentAccountSession()
   );
+  const [pendingTotpLogin, setPendingTotpLogin] = useState<PendingTotpLogin | null>(null);
+  const [consoleLocked, setConsoleLocked] = useState<boolean>(() =>
+    isParentConsoleLocked(loadParentAccountSession())
+  );
+  const [unlockCodeInput, setUnlockCodeInput] = useState('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlockBusy, setUnlockBusy] = useState(false);
   const accountRef = useRef<ParentAccountSession | null>(account);
   accountRef.current = account;
   const [liveStatuses, setLiveStatuses] = useState<Record<string, ChildLiveStatus>>({});
@@ -768,13 +783,75 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   };
 
   const handleLoginParentAccount = async (email: string, password: string) => {
-    const { session, liveStatuses: fresh } = await loginParentAccount({
+    const outcome = await loginParentAccount({
       email,
       password,
       onLiveChild: (st) => setLiveStatuses((prev) => ({ ...prev, [st.deviceCode]: st })),
     });
+    if (outcome.status === 'totp_required') {
+      setPendingTotpLogin(outcome.pending);
+      return;
+    }
+    setPendingTotpLogin(null);
+    setConsoleLocked(false);
+    setAccount(outcome.session);
+    setLiveStatuses(outcome.liveStatuses);
+  };
+
+  const handleCompleteTotpLogin = async (code: string) => {
+    if (!pendingTotpLogin) return;
+    const { session, liveStatuses: fresh } = await completeParentTotpLogin(pendingTotpLogin, code);
+    setPendingTotpLogin(null);
+    setConsoleLocked(false);
     setAccount(session);
     setLiveStatuses(fresh);
+  };
+
+  const handleEnableTotp = async (
+    secret: string,
+    verificationCode: string,
+    recoveryCodes: string[]
+  ) => {
+    if (!accountRef.current) return;
+    const updated = await enableParentTotp(
+      accountRef.current,
+      secret,
+      verificationCode,
+      recoveryCodes
+    );
+    setAccount(updated);
+  };
+
+  const handleDisableTotp = async (verificationCode: string) => {
+    if (!accountRef.current) return;
+    const updated = await disableParentTotp(accountRef.current, verificationCode);
+    setAccount(updated);
+    setConsoleLocked(false);
+  };
+
+  const handleLockConsoleNow = () => {
+    if (!accountRef.current?.totpEnabled) return;
+    setParentConsoleLocked(true);
+    setConsoleLocked(true);
+    setUnlockCodeInput('');
+    setUnlockError(null);
+  };
+
+  const handleUnlockConsoleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accountRef.current) return;
+    setUnlockError(null);
+    setUnlockBusy(true);
+    try {
+      const updated = await unlockParentConsoleWithTotp(accountRef.current, unlockCodeInput);
+      setAccount(updated);
+      setConsoleLocked(false);
+      setUnlockCodeInput('');
+    } catch (err) {
+      setUnlockError(err instanceof Error ? err.message : 'Code invalide.');
+    } finally {
+      setUnlockBusy(false);
+    }
   };
 
   const handleRegisterParentAccount = async (
@@ -783,6 +860,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     displayName: string
   ) => {
     const session = await registerParentAccount({ email, password, displayName });
+    setPendingTotpLogin(null);
+    setConsoleLocked(false);
     setAccount(session);
     setLiveStatuses({});
   };
@@ -791,6 +870,8 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
     pairingSessionRef.current?.stop();
     setPairingActiveCode(null);
     setPairingStatus(null);
+    setPendingTotpLogin(null);
+    setConsoleLocked(false);
     logoutParentAccount();
     setAccount(null);
     setLiveStatuses({});
@@ -992,6 +1073,61 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
   const isOnline = portalState !== 'offline' && portalState !== 'connecting';
 
   /* ==================== SCREEN 1: ADMIN LOGIN & DEVICES HUB ==================== */
+  if (consoleLocked && account?.totpEnabled) {
+    return (
+      <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-sm flex-col justify-center px-4 py-8">
+        <div className="sc-card space-y-5 p-6">
+          <div className="text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900 text-white sc-solid-white shadow-sm dark:bg-blue-600">
+              <KeyRound className="h-6 w-6" />
+            </div>
+            <h1 className="mt-3.5 text-lg font-bold tracking-tight text-gray-900 dark:text-white">
+              Console verrouillée (2FA)
+            </h1>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              Saisissez le code à 6 chiffres depuis <strong>Apple Mots de passe</strong> ou{' '}
+              <strong>Google Authenticator</strong> pour continuer.
+            </p>
+          </div>
+          <form onSubmit={(e) => void handleUnlockConsoleSubmit(e)} className="space-y-3">
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              maxLength={12}
+              value={unlockCodeInput}
+              onChange={(e) => setUnlockCodeInput(e.target.value.trim().slice(0, 12))}
+              placeholder="000000"
+              className="sc-input text-center font-mono text-lg font-bold tracking-[0.3em]"
+            />
+            {unlockError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                {unlockError}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={unlockBusy || unlockCodeInput.length < 6}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-blue-700 disabled:opacity-45"
+            >
+              {unlockBusy ? 'Vérification…' : 'Déverrouiller'}
+            </button>
+          </form>
+          <div className="border-t border-gray-100 pt-3 text-center dark:border-white/[0.06]">
+            <button
+              type="button"
+              onClick={handleLogoutParentAccount}
+              className="text-xs font-medium text-gray-500 hover:text-rose-600 dark:text-gray-400 dark:hover:text-rose-300"
+            >
+              Se déconnecter du compte
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!isSessionOpen) {
     return (
       <ParentFamilyHub
@@ -1004,9 +1140,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
         pushSentFeedback={pushSentFeedback}
         pairingActiveCode={pairingActiveCode}
         pairingStatus={pairingStatus}
+        pendingTotpLogin={pendingTotpLogin}
         onLogin={handleLoginParentAccount}
+        onCompleteTotpLogin={handleCompleteTotpLogin}
+        onCancelTotpLogin={() => setPendingTotpLogin(null)}
         onRegister={handleRegisterParentAccount}
         onLogout={handleLogoutParentAccount}
+        onEnableTotp={handleEnableTotp}
+        onDisableTotp={handleDisableTotp}
+        onLockConsoleNow={handleLockConsoleNow}
         onSyncLive={() => handleSyncAccountLive()}
         onSelectChild={(code) => void handleConnect(code)}
         onRenameChild={handleRenameChild}
@@ -2074,11 +2216,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       </div>
                       <div>
                         <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
-                          Protection chirurgicale & Accessibilité
+                          Protection des Réglages & Accessibilité (Anti-Redémarrage)
                         </h3>
                         <p className="text-xs text-gray-500 dark:text-gray-400">
-                          Paramètres généraux & Play Store ouverts · AdminHub & onglet
-                          Administrateur verrouillés par PIN
+                          Accès aux Réglages Android protégé par code PIN y compris juste après un
+                          redémarrage, sans verrouiller le reste du téléphone.
                         </p>
                       </div>
                     </div>
@@ -2157,6 +2299,15 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       </button>
                     </form>
                   </div>
+
+                  {account && (
+                    <ParentTotpSecurityCard
+                      account={account}
+                      onEnableTotp={handleEnableTotp}
+                      onDisableTotp={handleDisableTotp}
+                      onLockConsoleNow={handleLockConsoleNow}
+                    />
+                  )}
                 </div>
               )}
 

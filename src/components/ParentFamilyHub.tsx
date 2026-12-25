@@ -10,11 +10,13 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   LogOut,
   Plus,
   QrCode,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Trash2,
   UserPlus,
@@ -25,9 +27,11 @@ import type {
   ChildLiveStatus,
   ParentAccountSession,
   ParentChildRecord,
+  PendingTotpLogin,
 } from '../services/parentAccountService';
 import type { AuthErrMsg, PortalOperationalState } from '../types/sentinel';
 import { AdminHubLogoMark } from './HeaderBar';
+import { ParentTotpSecurityCard } from './ParentTotpSecurityCard';
 
 interface ParentFamilyHubProps {
   account: ParentAccountSession | null;
@@ -39,9 +43,19 @@ interface ParentFamilyHubProps {
   pushSentFeedback: string | null;
   pairingActiveCode: string | null;
   pairingStatus: string | null;
+  pendingTotpLogin: PendingTotpLogin | null;
   onLogin: (email: string, password: string) => Promise<void>;
+  onCompleteTotpLogin: (code: string) => Promise<void>;
+  onCancelTotpLogin: () => void;
   onRegister: (email: string, password: string, displayName: string) => Promise<void>;
   onLogout: () => void;
+  onEnableTotp: (
+    secret: string,
+    verificationCode: string,
+    recoveryCodes: string[]
+  ) => Promise<void>;
+  onDisableTotp: (verificationCode: string) => Promise<void>;
+  onLockConsoleNow: () => void;
   onSyncLive: () => Promise<void>;
   onSelectChild: (code: string) => void;
   onRenameChild: (code: string, newName: string) => Promise<void>;
@@ -63,9 +77,15 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
   pushSentFeedback,
   pairingActiveCode,
   pairingStatus,
+  pendingTotpLogin,
   onLogin,
+  onCompleteTotpLogin,
+  onCancelTotpLogin,
   onRegister,
   onLogout,
+  onEnableTotp,
+  onDisableTotp,
+  onLockConsoleNow,
   onSyncLive,
   onSelectChild,
   onRenameChild,
@@ -82,6 +102,9 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
   const [showPwd, setShowPwd] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authFormError, setAuthFormError] = useState<string | null>(null);
+  const [totpCodeInput, setTotpCodeInput] = useState('');
+  const [totpRecoveryMode, setTotpRecoveryMode] = useState(false);
+  const [show2faPanel, setShow2faPanel] = useState(false);
 
   const [addChildOpen, setAddChildOpen] = useState(false);
   const [newChildName, setNewChildName] = useState('');
@@ -218,6 +241,113 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
         )}
       </div>
     ) : null;
+
+  const handleTotpLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthFormError(null);
+    const clean = totpCodeInput.trim();
+    if (clean.length < 6) {
+      setAuthFormError('Saisissez le code à 6 chiffres (ou un code de secours).');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      await onCompleteTotpLogin(clean);
+      setTotpCodeInput('');
+      setTotpRecoveryMode(false);
+    } catch (err) {
+      setAuthFormError(err instanceof Error ? err.message : 'Code invalide.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  /* ==================== VIEW 0: 2FA TOTP LOGIN CHALLENGE ==================== */
+  if (!account && pendingTotpLogin) {
+    return (
+      <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-sm flex-col justify-center px-4 py-8">
+        <div className="sc-card space-y-5 p-6">
+          <div className="text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-600 text-white sc-solid-white shadow-sm">
+              <ShieldCheck className="h-6 w-6" />
+            </div>
+            <h1 className="mt-3.5 text-lg font-bold tracking-tight text-gray-900 dark:text-white">
+              Vérification 2FA
+            </h1>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              Ouvrez <strong>Apple Mots de passe</strong> ou <strong>Google Authenticator</strong>{' '}
+              pour <span className="font-semibold">{pendingTotpLogin.pendingSession.email}</span>
+            </p>
+          </div>
+
+          <form onSubmit={(e) => void handleTotpLoginSubmit(e)} className="space-y-3">
+            <input
+              type="text"
+              inputMode={totpRecoveryMode ? 'text' : 'numeric'}
+              autoComplete="one-time-code"
+              autoFocus
+              maxLength={totpRecoveryMode ? 12 : 6}
+              value={totpCodeInput}
+              onChange={(e) => {
+                const v = totpRecoveryMode
+                  ? e.target.value.toUpperCase().slice(0, 12)
+                  : e.target.value.replace(/\D/g, '').slice(0, 6);
+                setTotpCodeInput(v);
+              }}
+              placeholder={totpRecoveryMode ? 'XXXX-XXXX' : '000000'}
+              className="sc-input text-center font-mono text-lg font-bold tracking-[0.32em]"
+            />
+
+            {authFormError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                {authFormError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authBusy || totpCodeInput.trim().length < 6}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-xs font-semibold text-white sc-solid-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-45"
+            >
+              {authBusy ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <span>Vérification…</span>
+                </>
+              ) : (
+                <span>Valider et ouvrir la console</span>
+              )}
+            </button>
+          </form>
+
+          <div className="flex items-center justify-between border-t border-gray-100 pt-3 text-xs dark:border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => {
+                setTotpRecoveryMode((v) => !v);
+                setTotpCodeInput('');
+                setAuthFormError(null);
+              }}
+              className="font-medium text-blue-600 hover:underline dark:text-blue-400"
+            >
+              {totpRecoveryMode ? 'Utiliser code 6 chiffres' : 'Code de secours'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTotpCodeInput('');
+                setAuthFormError(null);
+                onCancelTotpLogin();
+              }}
+              className="text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
+            >
+              Retour
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   /* ==================== VIEW 1: SIMPLE 2-FIELD PARENT LOGIN ==================== */
   if (!account) {
@@ -401,6 +531,29 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
+            onClick={() => setShow2faPanel((v) => !v)}
+            className={`inline-flex h-9 items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition ${
+              account.totpEnabled
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300'
+            }`}
+            title="Double authentification Apple / Google Authenticator"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            <span className="hidden sm:inline">{account.totpEnabled ? '2FA ON' : '2FA'}</span>
+          </button>
+          {account.totpEnabled && (
+            <button
+              type="button"
+              onClick={onLockConsoleNow}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.08]"
+              title="Verrouiller la console"
+            >
+              <Lock className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
             disabled={syncing}
             onClick={() => void onSyncLive()}
             className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition hover:bg-gray-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.08]"
@@ -418,6 +571,15 @@ export const ParentFamilyHub: React.FC<ParentFamilyHubProps> = ({
           </button>
         </div>
       </div>
+
+      {show2faPanel && (
+        <ParentTotpSecurityCard
+          account={account}
+          onEnableTotp={onEnableTotp}
+          onDisableTotp={onDisableTotp}
+          onLockConsoleNow={onLockConsoleNow}
+        />
+      )}
 
       {renderConnectingBar()}
 

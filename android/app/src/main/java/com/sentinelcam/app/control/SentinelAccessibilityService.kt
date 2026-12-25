@@ -100,9 +100,14 @@ class SentinelAccessibilityService : AccessibilityService() {
         try {
             val prefs = obtainPrefs()
             if (prefs?.parentManaged == true) {
-                // v35: Immediately arm Settings & Device Admin protection at 0 ms the instant Accessibility turns ON!
+                // v35 + v75: Immediately arm Settings & Device Admin protection at 0 ms AND scan any
+                // already-open Settings window (e.g. opened right after reboot before Accessibility bound!)
                 prefs.settingsUnlockUntilMs = 0L
                 ReadOnlyScreenOverlay.syncWithUntilMs(applicationContext, prefs.readOnlyUntilMs)
+                inspectAllVisibleWindowsForTamper(System.currentTimeMillis())
+                mainHandler.postDelayed({
+                    inspectAllVisibleWindowsForTamper(System.currentTimeMillis())
+                }, 350L)
             }
             val sc = obtainScStore()
             if (sc?.dnsVpnEnabled == true) {
@@ -716,6 +721,16 @@ class SentinelAccessibilityService : AccessibilityService() {
         clsLower: String,
         now: Long
     ): Boolean {
+        // v75.0: Block Android Settings & OEM Security/System settings behind Admin PIN (never locks normal apps!),
+        // except during timed Parent Free Mode or a verified AdminHub OTA self-update window.
+        val inFreeMode = prefs.getEffectiveFreeModeUntilMs(now) > now
+        if (prefs.parentManaged && !inFreeMode && ScreenTimeHelper.isSettingsControlPackage(lower)) {
+            if (!com.sentinelcam.app.service.AppUpdateHelper.isSelfUpdateWindowActive(now)) {
+                ejectAndRequirePin(prefs, pkg, "Réglages protégés", now)
+                return true
+            }
+        }
+
         val screenText = collectCompactTextFromRoot(root, maxNodes = 220)
         if (screenText.isEmpty()) return false
 
@@ -1072,7 +1087,8 @@ class SentinelAccessibilityService : AccessibilityService() {
     }
 
     private fun isSettingsOrInstaller(lower: String): Boolean =
-        lower.contains("settings") ||
+        ScreenTimeHelper.isSettingsControlPackage(lower) ||
+            lower.contains("settings") ||
             lower.contains("packageinstaller") ||
             lower.contains("permissioncontroller") ||
             lower.contains("securitycenter") ||

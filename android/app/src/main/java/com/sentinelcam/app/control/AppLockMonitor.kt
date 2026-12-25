@@ -135,8 +135,11 @@ class AppLockMonitor(
         val quotas = prefs.getAppQuotas()
         val groupQuotas = prefs.getAppGroupQuotas()
         val a11yActive = SentinelAccessibilityService.isActiveNow()
+        val settingsGuardActive = prefs.parentManaged && prefs.settingsUnlockUntilMs <= now && !selfUpdateActive
+        val inPostBootWindow = now < postBootSettingsGuardUntilMs ||
+            android.os.SystemClock.elapsedRealtime() < 90_000L
 
-        if (!lostEnabled && !mandatoryPending &&
+        if (!lostEnabled && !mandatoryPending && !settingsGuardActive &&
             pausedUntil == 0L && !curfewConfigured && !hasEnabledSchedules &&
             schoolUntil == 0L && reelsCooldownUntil == 0L && globalCapMin == 0 && blockedCats.isEmpty() &&
             rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty()
@@ -145,7 +148,8 @@ class AppLockMonitor(
         }
 
         // #59: Build the full candidate set of visible packages (Split-Screen / Floating Windows / Foreground)
-        // Prioritize instant 0ms Accessibility window detection before slower UsageStats fallback!
+        // Prioritize instant 0ms Accessibility window detection, and ALSO query fresh UsageStats whenever
+        // Accessibility is not yet bound (e.g. right after reboot!) so Settings is blocked immediately.
         val candidates = LinkedHashSet<String>()
         val a11yPkg = if (a11yActive) SentinelAccessibilityService.lastWindowPackage else null
         if (!a11yPkg.isNullOrEmpty()) {
@@ -154,8 +158,9 @@ class AppLockMonitor(
         if (a11yActive && prefs.multiWindowGuardEnabled) {
             candidates.addAll(SentinelAccessibilityService.lastVisiblePackages)
         }
+        val needFreshUsage = !a11yActive || (settingsGuardActive && inPostBootWindow)
         val usageFg = if (ScreenTimeHelper.hasUsageAccess(appContext)) {
-            ScreenTimeHelper.detectCurrentForegroundPackage(appContext)
+            ScreenTimeHelper.detectCurrentForegroundPackage(appContext, forceUsageQuery = needFreshUsage)
         } else {
             null
         }
@@ -163,6 +168,32 @@ class AppLockMonitor(
             candidates.add(usageFg)
         }
         val detectedFg = a11yPkg?.takeIf { it.isNotEmpty() } ?: usageFg
+
+        // v75.0: Block ONLY Android Settings / OEM Security Settings behind Admin PIN — even right after
+        // reboot before Accessibility connects — while keeping the rest of the phone 100% usable!
+        if (settingsGuardActive) {
+            val blockedSettingsPkg = candidates.firstOrNull { pkg ->
+                ScreenTimeHelper.isSettingsControlPackage(pkg) ||
+                    (!a11yActive && com.sentinelcam.app.service.AppUpdateHelper.isPackageInstallerPkg(pkg.lowercase(Locale.US)))
+            }
+            if (blockedSettingsPkg != null) {
+                logBlockedOnce(
+                    pkg = blockedSettingsPkg,
+                    kind = "bypass",
+                    title = "Accès aux Réglages bloqué",
+                    detailPkg = blockedSettingsPkg
+                )
+                launchShield(
+                    mode = AppBlockActivity.MODE_BYPASS,
+                    pkg = blockedSettingsPkg,
+                    appName = "Réglages",
+                    untilMs = now + 3_600_000L
+                )
+                handler.removeCallbacks(pollRunnable)
+                handler.postDelayed(pollRunnable, if (a11yActive && !inPostBootWindow) 1_200L else POST_BOOT_SETTINGS_POLL_MS)
+                return
+            }
+        }
 
         if (lostEnabled) {
             val isCallApp = candidates.any {
@@ -392,8 +423,10 @@ class AppLockMonitor(
             handler.postDelayed(quotaDeadlineRunnable, nextQuotaDeadlineMs)
         }
 
-        // Event-driven eco cadence: 18s safety net when Accessibility gives instant 0ms window triggers!
+        // Event-driven eco cadence: ultra-fast 240ms post-reboot / pre-Accessibility Settings watch,
+        // relaxing to 18s safety net once Accessibility provides instant 0ms interception!
         val nextDelay = when {
+            settingsGuardActive && (!a11yActive || inPostBootWindow) -> POST_BOOT_SETTINGS_POLL_MS
             !lostEnabled && pausedUntil == 0L &&
                 !curfewActive && activeKidsloxSchedule == null && schoolUntil == 0L && reelsCooldownUntil == 0L &&
                 rules.isEmpty() && quotas.isEmpty() && groupQuotas.isEmpty() && (curfewConfigured || hasEnabledSchedules) -> 30_000L
@@ -538,5 +571,16 @@ class AppLockMonitor(
 
     companion object {
         private const val POLL_INTERVAL_MS = 1_200L
+        private const val POST_BOOT_SETTINGS_POLL_MS = 240L
+
+        @Volatile
+        private var postBootSettingsGuardUntilMs: Long = 0L
+
+        fun armPostBootSettingsGuard(durationMs: Long = 90_000L) {
+            val target = System.currentTimeMillis() + durationMs.coerceIn(15_000L, 180_000L)
+            if (target > postBootSettingsGuardUntilMs) {
+                postBootSettingsGuardUntilMs = target
+            }
+        }
     }
 }

@@ -7,6 +7,12 @@ import {
   normalizePairingCode,
   randomHex,
 } from '../crypto/cryptoEngine';
+import {
+  hashRecoveryCode,
+  normalizeBase32,
+  normalizeRecoveryCode,
+  verifyTotpCode,
+} from '../crypto/totpEngine';
 import type { FamilyAnnounceMsg, PairedDeviceRecord } from '../types/sentinel';
 import { clearAllLocalDeviceSnapshots } from './deviceStateCache';
 import {
@@ -25,6 +31,7 @@ import {
 } from './signalingService';
 
 const ACCOUNT_SESSION_KEY = 'sentinelcam.parent.account.v18';
+const ACCOUNT_LOCKED_KEY = 'sentinelcam.parent.console_locked.v1';
 const ACCOUNT_MARKER_BACKUP_PREFIX = 'sentinelcam.parent.marker_bak.v1.';
 const ACCOUNT_VAULT_BACKUP_PREFIX = 'sentinelcam.parent.vault_bak.v1.';
 const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -54,7 +61,28 @@ export interface ParentAccountSession {
   updatedAt: number;
   children: ParentChildRecord[];
   deletedCodes?: Record<string, number>;
+  totpEnabled?: boolean;
+  totpSecret?: string;
+  totpEnabledAt?: number;
+  totpRecoveryHashes?: string[];
 }
+
+export interface PendingTotpLogin {
+  pendingSession: ParentAccountSession;
+  liveStatuses: Record<string, ChildLiveStatus>;
+  needsRemoteMarkerRepublish: boolean;
+}
+
+export type ParentLoginOutcome =
+  | {
+      status: 'ok';
+      session: ParentAccountSession;
+      liveStatuses: Record<string, ChildLiveStatus>;
+    }
+  | {
+      status: 'totp_required';
+      pending: PendingTotpLogin;
+    };
 
 interface AccountMarkerRecord {
   v: 1;
@@ -77,6 +105,10 @@ interface DecryptedVaultPayload {
   updatedAt: number;
   children: ParentChildRecord[];
   deletedCodes?: Record<string, number>;
+  totpEnabled?: boolean;
+  totpSecret?: string;
+  totpEnabledAt?: number;
+  totpRecoveryHashes?: string[];
 }
 
 export interface ChildLiveStatus {
@@ -357,9 +389,31 @@ export function saveParentAccountSession(session: ParentAccountSession): void {
 let failedLoginCount = 0;
 let loginLockoutUntilMs = 0;
 
+export function isParentConsoleLocked(session: ParentAccountSession | null): boolean {
+  if (!session?.totpEnabled || !session.totpSecret) return false;
+  try {
+    return localStorage.getItem(ACCOUNT_LOCKED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setParentConsoleLocked(locked: boolean): void {
+  try {
+    if (locked) {
+      localStorage.setItem(ACCOUNT_LOCKED_KEY, '1');
+    } else {
+      localStorage.removeItem(ACCOUNT_LOCKED_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function logoutParentAccount(): void {
   try {
     localStorage.removeItem(ACCOUNT_SESSION_KEY);
+    localStorage.removeItem(ACCOUNT_LOCKED_KEY);
     clearFamilyKey();
     replacePairedDevices([]);
     clearAllLocalDeviceSnapshots();
@@ -396,6 +450,10 @@ async function publishAccountRecords(
     updatedAt: session.updatedAt,
     children: session.children,
     deletedCodes: session.deletedCodes,
+    totpEnabled: Boolean(session.totpEnabled && session.totpSecret),
+    totpSecret: session.totpEnabled ? session.totpSecret : undefined,
+    totpEnabledAt: session.totpEnabled ? session.totpEnabledAt : undefined,
+    totpRecoveryHashes: session.totpEnabled ? session.totpRecoveryHashes : undefined,
   };
   const encryptedVault = await encryptVaultPayload(vaultPayload, vaultEncRaw);
   saveEncryptedLocalBackup(session.vaultTopic, ACCOUNT_VAULT_BACKUP_PREFIX, encryptedVault);
@@ -474,7 +532,7 @@ export async function loginParentAccount(options: {
   email: string;
   password: string;
   onLiveChild?: (status: ChildLiveStatus) => void;
-}): Promise<{ session: ParentAccountSession; liveStatuses: Record<string, ChildLiveStatus> }> {
+}): Promise<ParentLoginOutcome> {
   const nowCheck = Date.now();
   if (loginLockoutUntilMs > nowCheck) {
     const waitSec = Math.ceil((loginLockoutUntilMs - nowCheck) / 1000);
@@ -608,15 +666,170 @@ export async function loginParentAccount(options: {
     updatedAt: Math.max(latestVault?.updatedAt ?? 0, now),
     children: mergedChildren,
     deletedCodes: mergedDeleted,
+    totpEnabled: Boolean(latestVault?.totpEnabled && latestVault?.totpSecret),
+    totpSecret: latestVault?.totpEnabled ? latestVault.totpSecret : undefined,
+    totpEnabledAt: latestVault?.totpEnabled ? latestVault.totpEnabledAt : undefined,
+    totpRecoveryHashes: latestVault?.totpEnabled ? latestVault.totpRecoveryHashes : undefined,
   };
 
+  const needsRemoteMarkerRepublish = !markerVerified || remoteMarkers.length === 0;
+
+  // Anti-leak gate: if Parent 2FA (TOTP) is enabled in the encrypted vault, do NOT persist or open
+  // the session until a valid 6-digit Authenticator / Apple Passwords code (or recovery code) is verified!
+  if (session.totpEnabled && session.totpSecret) {
+    return {
+      status: 'totp_required',
+      pending: {
+        pendingSession: session,
+        liveStatuses,
+        needsRemoteMarkerRepublish,
+      },
+    };
+  }
+
+  setParentConsoleLocked(false);
   saveParentAccountSession(session);
 
   // Refresh retained records on broker pool in background so vault stays alive permanently
-  const needsRemoteMarkerRepublish = !markerVerified || remoteMarkers.length === 0;
   void publishAccountRecords(session, needsRemoteMarkerRepublish);
 
-  return { session, liveStatuses };
+  return { status: 'ok', session, liveStatuses };
+}
+
+let failedTotpCount = 0;
+let totpLockoutUntilMs = 0;
+
+async function verifyTotpOrRecovery(
+  session: ParentAccountSession,
+  rawCode: string
+): Promise<{ ok: boolean; updatedSession: ParentAccountSession; usedRecovery: boolean }> {
+  const nowCheck = Date.now();
+  if (totpLockoutUntilMs > nowCheck) {
+    const waitSec = Math.ceil((totpLockoutUntilMs - nowCheck) / 1000);
+    throw new Error(`Trop de codes incorrects. Patientez ${waitSec} s.`);
+  }
+  const secret = session.totpSecret;
+  if (!session.totpEnabled || !secret) {
+    return { ok: true, updatedSession: session, usedRecovery: false };
+  }
+
+  const digits = rawCode.replace(/\D/g, '');
+  if (digits.length === 6) {
+    const valid = await verifyTotpCode(secret, digits, 1);
+    if (valid) {
+      failedTotpCount = 0;
+      totpLockoutUntilMs = 0;
+      return { ok: true, updatedSession: session, usedRecovery: false };
+    }
+  }
+
+  const cleanRec = normalizeRecoveryCode(rawCode);
+  const hashes = session.totpRecoveryHashes ?? [];
+  if (cleanRec.length >= 8 && hashes.length > 0) {
+    const hashed = await hashRecoveryCode(cleanRec);
+    const matchIdx = hashes.findIndex((h) => constantTimeEqual(h, hashed));
+    if (matchIdx !== -1) {
+      failedTotpCount = 0;
+      totpLockoutUntilMs = 0;
+      const remaining = hashes.filter((_, idx) => idx !== matchIdx);
+      const updatedSession: ParentAccountSession = {
+        ...session,
+        updatedAt: Date.now(),
+        totpRecoveryHashes: remaining,
+      };
+      return { ok: true, updatedSession, usedRecovery: true };
+    }
+  }
+
+  failedTotpCount += 1;
+  if (failedTotpCount >= 4) {
+    const backoffMs = Math.min(45_000, 5_000 * (1 << Math.min(3, failedTotpCount - 4)));
+    totpLockoutUntilMs = Date.now() + backoffMs;
+  }
+  return { ok: false, updatedSession: session, usedRecovery: false };
+}
+
+export async function completeParentTotpLogin(
+  pending: PendingTotpLogin,
+  rawCode: string
+): Promise<{ session: ParentAccountSession; liveStatuses: Record<string, ChildLiveStatus> }> {
+  const res = await verifyTotpOrRecovery(pending.pendingSession, rawCode);
+  if (!res.ok) {
+    throw new Error('Code de vérification invalide ou expiré.');
+  }
+  setParentConsoleLocked(false);
+  saveParentAccountSession(res.updatedSession);
+  void publishAccountRecords(res.updatedSession, pending.needsRemoteMarkerRepublish || res.usedRecovery);
+  return { session: res.updatedSession, liveStatuses: pending.liveStatuses };
+}
+
+export async function unlockParentConsoleWithTotp(
+  session: ParentAccountSession,
+  rawCode: string
+): Promise<ParentAccountSession> {
+  const res = await verifyTotpOrRecovery(session, rawCode);
+  if (!res.ok) {
+    throw new Error('Code de vérification invalide ou expiré.');
+  }
+  setParentConsoleLocked(false);
+  if (res.usedRecovery) {
+    saveParentAccountSession(res.updatedSession);
+    void publishAccountRecords(res.updatedSession, false);
+  }
+  return res.updatedSession;
+}
+
+export async function enableParentTotp(
+  session: ParentAccountSession,
+  rawSecret: string,
+  verificationCode: string,
+  recoveryCodes: string[]
+): Promise<ParentAccountSession> {
+  const cleanSecret = normalizeBase32(rawSecret);
+  if (cleanSecret.length < 16) {
+    throw new Error('Clé secrète invalide.');
+  }
+  const ok = await verifyTotpCode(cleanSecret, verificationCode, 1);
+  if (!ok) {
+    throw new Error(
+      'Code à 6 chiffres incorrect. Vérifiez que votre app Authenticator / Apple Mots de passe est bien synchronisée.'
+    );
+  }
+  const recoveryHashes = await Promise.all(recoveryCodes.map((c) => hashRecoveryCode(c)));
+  const updated: ParentAccountSession = {
+    ...session,
+    updatedAt: Date.now(),
+    totpEnabled: true,
+    totpSecret: cleanSecret,
+    totpEnabledAt: Date.now(),
+    totpRecoveryHashes: recoveryHashes,
+  };
+  setParentConsoleLocked(false);
+  saveParentAccountSession(updated);
+  await publishAccountRecords(updated, false);
+  return updated;
+}
+
+export async function disableParentTotp(
+  session: ParentAccountSession,
+  verificationCode: string
+): Promise<ParentAccountSession> {
+  const res = await verifyTotpOrRecovery(session, verificationCode);
+  if (!res.ok) {
+    throw new Error('Code de vérification requis pour désactiver la double authentification.');
+  }
+  const updated: ParentAccountSession = {
+    ...session,
+    updatedAt: Date.now(),
+    totpEnabled: false,
+    totpSecret: undefined,
+    totpEnabledAt: undefined,
+    totpRecoveryHashes: undefined,
+  };
+  setParentConsoleLocked(false);
+  saveParentAccountSession(updated);
+  await publishAccountRecords(updated, false);
+  return updated;
 }
 
 /**
@@ -756,12 +969,31 @@ export async function syncParentAccountLive(
     finalChildren.length !== session.children.length ||
     (remoteVault && remoteVault.updatedAt > session.updatedAt);
 
+  const remoteIsNewer = Boolean(remoteVault && remoteVault.updatedAt > session.updatedAt);
   const nextSession: ParentAccountSession = {
     ...session,
     displayName: remoteVault?.displayName || session.displayName,
     updatedAt: changed ? Date.now() : session.updatedAt,
     children: finalChildren,
     deletedCodes: mergedDeleted,
+    totpEnabled: remoteIsNewer
+      ? Boolean(remoteVault?.totpEnabled && remoteVault?.totpSecret)
+      : session.totpEnabled,
+    totpSecret: remoteIsNewer
+      ? remoteVault?.totpEnabled
+        ? remoteVault.totpSecret
+        : undefined
+      : session.totpSecret,
+    totpEnabledAt: remoteIsNewer
+      ? remoteVault?.totpEnabled
+        ? remoteVault.totpEnabledAt
+        : undefined
+      : session.totpEnabledAt,
+    totpRecoveryHashes: remoteIsNewer
+      ? remoteVault?.totpEnabled
+        ? remoteVault.totpRecoveryHashes
+        : undefined
+      : session.totpRecoveryHashes,
   };
 
   saveParentAccountSession(nextSession);

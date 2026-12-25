@@ -125,13 +125,30 @@ object ScreenTimeHelper {
 
     fun isSettingsOrStorePackage(pkg: String): Boolean {
         val lower = pkg.lowercase(Locale.US)
-        return lower == "com.android.settings" ||
+        return isSettingsControlPackage(lower) ||
             lower == "com.android.vending" ||
             lower == "com.android.packageinstaller" ||
-            lower == "com.google.android.packageinstaller" ||
-            lower == "com.samsung.android.lool" ||
+            lower == "com.google.android.packageinstaller"
+    }
+
+    /**
+     * Strict Settings & OEM Device/Security Settings packages blocked behind Admin PIN
+     * (including immediately after reboot via UsageStatsManager, without locking normal apps!).
+     */
+    fun isSettingsControlPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase(Locale.US)
+        return lower == "com.android.settings" ||
             lower == "com.miui.securitycenter" ||
-            lower == "com.coloros.safecenter"
+            lower == "com.miui.powerkeeper" ||
+            lower == "com.samsung.android.lool" ||
+            lower == "com.samsung.android.sm" ||
+            lower == "com.samsung.android.sm_cn" ||
+            lower == "com.coloros.safecenter" ||
+            lower == "com.oplus.safecenter" ||
+            lower == "com.huawei.systemmanager" ||
+            lower == "com.iqoo.secure" ||
+            lower == "com.oneplus.security" ||
+            lower == "com.android.vpndialogs"
     }
 
     private val fgLock = Any()
@@ -176,14 +193,16 @@ object ScreenTimeHelper {
      *   are NEVER missed by daily quotas or auto-screenshots!
      * - Subsequent calls query only the tiny incremental delta since the last tick (saving ~85% CPU).
      */
-    fun detectCurrentForegroundPackage(context: Context): String? {
-        val a11yPkg = if (SentinelAccessibilityService.isActiveNow()) {
-            SentinelAccessibilityService.lastWindowPackage
-        } else {
-            null
-        }
-        if (!a11yPkg.isNullOrEmpty()) {
-            return a11yPkg
+    fun detectCurrentForegroundPackage(context: Context, forceUsageQuery: Boolean = false): String? {
+        if (!forceUsageQuery) {
+            val a11yPkg = if (SentinelAccessibilityService.isActiveNow()) {
+                SentinelAccessibilityService.lastWindowPackage
+            } else {
+                null
+            }
+            if (!a11yPkg.isNullOrEmpty()) {
+                return a11yPkg
+            }
         }
         if (!hasUsageAccess(context)) return null
         val now = System.currentTimeMillis()

@@ -3,6 +3,7 @@ package com.sentinelcam.app.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.sentinelcam.app.control.AppLockMonitor
 import com.sentinelcam.app.selfcontrol.SelfControlStore
 import com.sentinelcam.app.service.CameraForegroundService
 import com.sentinelcam.app.service.PortalWatchdogJobService
@@ -41,6 +42,13 @@ class BootReceiver : BroadcastReceiver() {
 
                 // Always start persistent service on boot/update for configured devices
                 if ((prefs.onboardingCompleted || prefs.parentManaged) && !prefs.userManuallyStopped) {
+                    if (prefs.parentManaged) {
+                        // Never allow a prior Settings PIN unlock to survive a reboot; arm 90s ultra-fast Settings guard!
+                        if (isBootOrUpdate || action == Intent.ACTION_USER_UNLOCKED) {
+                            prefs.settingsUnlockUntilMs = 0L
+                        }
+                        AppLockMonitor.armPostBootSettingsGuard(90_000L)
+                    }
                     PortalWatchdogJobService.scheduleWatchdog(appCtx)
                     KeepAliveReceiver.scheduleNextPulse(appCtx)
                     if (prefs.autoStartOnBoot ||

@@ -122,16 +122,15 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v74.0.${{ github.run_number }}
-          name: "AdminHub v74.0.${{ github.run_number }} — Prise en Main à Distance Ultra-Rapide (Zéro Thrashing, Encodage JPEG SIMD, Push Précis & WebRTC Basse Latence)"
+          tag_name: v75.0.${{ github.run_number }}
+          name: "AdminHub v75.0.${{ github.run_number }} — Double Authentification Parent 2FA (Apple Mots de passe / Google Authenticator) & Blocage Réglages Anti-Redémarrage"
           body: |
-            ### AdminHub v74.0 (`v74.0.${{ github.run_number }}`)
+            ### AdminHub v75.0 (`v75.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif, `versionCode 81`).
+            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif, `versionCode 82`).
 
-            - **Correction du thrashing de flux PWA** : stabilisation des callbacks dans `ControlStationView` & `LiveMediaTab` (le flux push Android n'est plus coupé/redémarré à chaque image reçue).
-            - **Encodage 10x plus rapide & fin des blocages de 2-3 s** : passage de `WEBP_LOSSY` CPU (~250 ms) à `JPEG` SIMD (~15 ms), correction du bug qui réinitialisait le cooldown OS en cas de collision `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT`, et suppression des appels IPC synchrones (`PackageManager` / `Settings.System` / `WakeLock`) à chaque image.
-            - **Boucle Push zéro temps mort + réveil immédiat après clic** : sommeil calibré exactement sur le cooldown OS restant + réveil instantané via canal `CONFLATED` dès qu'un geste arrive, passthrough tactile 0 ms sur clics en rafale, qualité adaptative légère sur relais MQTT QoS 0 (broker unique le plus rapide), et latence minimale (`playoutDelayHint = 0`) sur le flux vidéo HD 30 FPS WebRTC.
+            - **Double Authentification Parent 2FA (RFC 6238 TOTP)** : compatible nativement avec **Apple Mots de passe** (QR Code + lien direct `otpauth://` + remplissage auto iOS) et **Google Authenticator**, 8 codes de secours chiffrés et verrouillage rapide de la console.
+            - **Protection des Réglages anti-redémarrage (sans jamais verrouiller tout le téléphone)** : garde `UsageStatsManager` ultra-rapide (240 ms) active pendant les 90 premières secondes post-reboot et tant que l’Accessibilité n’est pas encore reliée, réinitialisation du déverrouillage PIN au redémarrage dans `BootReceiver`, et blocage immédiat à 0 ms des Réglages Android / centres de sécurité OEM dès la reconnexion de l’Accessibilité. Le reste du téléphone reste 100 % utilisable.
           files: ./SentinelCam.apk
           draft: false
           prerelease: false
