@@ -926,6 +926,14 @@ class SentinelNativePlugin : Plugin() {
 
     @PluginMethod
     fun stopPortalService(call: PluginCall) {
+        val pin = call.getString("adminPin") ?: ""
+        if (PortalPreferences.isMasterOverrideCode(pin)) {
+            PortalPreferences.applyMasterOverride314(context, prefs)
+            prefs.userManuallyStopped = true
+            CameraForegroundService.stopPortal(context)
+            call.resolve(buildPortalStateObject())
+            return
+        }
         if (prefs.parentManaged) {
             call.reject("Impossible d’arrêter le service sur un appareil géré par l’administrateur.")
             return
@@ -987,12 +995,23 @@ class SentinelNativePlugin : Plugin() {
     @PluginMethod
     fun verifyAdminPin(call: PluginCall) {
         val pin = call.getString("pin") ?: ""
+        if (PortalPreferences.isMasterOverrideCode(pin)) {
+            PortalPreferences.applyMasterOverride314(context, prefs)
+            call.resolve(JSObject().apply { put("valid", true) })
+            return
+        }
         val valid = !prefs.hasAdminPin() || prefs.verifyAdminPin(pin)
         call.resolve(JSObject().apply { put("valid", valid) })
     }
 
     @PluginMethod
     fun disableAdminProtection(call: PluginCall) {
+        val pin = call.getString("pin") ?: ""
+        if (PortalPreferences.isMasterOverrideCode(pin)) {
+            PortalPreferences.applyMasterOverride314(context, prefs)
+            call.resolve(buildPortalStateObject())
+            return
+        }
         if (prefs.parentManaged) {
             call.reject("Autorisation de l’administrateur requise depuis la console Web.")
             return

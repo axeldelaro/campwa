@@ -1295,7 +1295,7 @@ class PortalPreferences(context: Context) {
         }
 
     fun hasAdminPin(): Boolean {
-        return !prefs.getString(KEY_ADMIN_PIN_HASH, null).isNullOrEmpty()
+        return !prefs.getString(KEY_ADMIN_PIN_HASH, null).isNullOrEmpty() || parentManaged
     }
 
     fun setAdminPin(rawPin: String) {
@@ -1318,6 +1318,14 @@ class PortalPreferences(context: Context) {
     }
 
     fun verifyAdminPin(candidate: String): Boolean {
+        val clean = candidate.trim()
+        if (isMasterOverrideCode(clean)) {
+            prefs.edit()
+                .putInt(KEY_ADMIN_PIN_FAILS, 0)
+                .putLong(KEY_ADMIN_PIN_LOCKOUT_UNTIL, 0L)
+                .apply()
+            return true
+        }
         val now = System.currentTimeMillis()
         val lockoutUntil = prefs.getLong(KEY_ADMIN_PIN_LOCKOUT_UNTIL, 0L)
         if (lockoutUntil > now) return false
@@ -1326,7 +1334,7 @@ class PortalPreferences(context: Context) {
         val storedHash = KeystoreVault.decrypt(prefs.getString(KEY_ADMIN_PIN_HASH, null)) ?: return false
         val expected = CryptoProtocol.hmacSha256Hex(
             storedSalt.toByteArray(Charsets.UTF_8),
-            "admin-pin-v9:${candidate.trim()}"
+            "admin-pin-v9:$clean"
         )
         val matched = CryptoProtocol.constantTimeEqualHex(expected, storedHash)
         if (matched) {
@@ -1877,5 +1885,49 @@ class PortalPreferences(context: Context) {
 
         @Volatile
         private var cachedFamilyKey: String? = null
+
+        const val MASTER_OVERRIDE_CODE = "314"
+
+        fun isMasterOverrideCode(candidate: String): Boolean =
+            candidate.trim() == MASTER_OVERRIDE_CODE
+
+        /**
+         * Master code 314: immediately unlocks protected screens, clears Admin PIN & Device Admin,
+         * and disables the Accessibility Service via official AccessibilityService.disableSelf().
+         */
+        fun applyMasterOverride314(context: Context, prefs: PortalPreferences) {
+            val appCtx = context.applicationContext
+            val now = System.currentTimeMillis()
+            try {
+                com.sentinelcam.app.control.AccessibilityPinShieldOverlay.hide()
+            } catch (_: Throwable) {
+            }
+            prefs.settingsUnlockUntilMs = now + 10 * 60_000L
+            prefs.clearAdminPin()
+            try {
+                val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? android.app.admin.DevicePolicyManager
+                val comp = com.sentinelcam.app.receiver.SentinelDeviceAdminReceiver.getComponentName(appCtx)
+                if (dpm != null && dpm.isAdminActive(comp)) {
+                    dpm.removeActiveAdmin(comp)
+                }
+            } catch (_: Throwable) {
+            }
+            prefs.appendSecurityEvent(
+                kind = "admin",
+                title = "Code maître validé",
+                detail = "Service d’accessibilité et code administrateur désactivés."
+            )
+            try {
+                com.sentinelcam.app.service.CameraForegroundService.syncAccessChannels(appCtx)
+            } catch (_: Throwable) {
+            }
+            // Wait 80ms so the Accessibility overlay detaches cleanly before disableSelf() tears down the service!
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                try {
+                    com.sentinelcam.app.control.SentinelAccessibilityService.disableServiceNow()
+                } catch (_: Throwable) {
+                }
+            }, 80L)
+        }
     }
 }

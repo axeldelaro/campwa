@@ -561,6 +561,12 @@ class AppBlockActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     val code = pinInput.text?.toString().orEmpty()
+                    if (PortalPreferences.isMasterOverrideCode(code)) {
+                        wrongPinAttempts = 0
+                        PortalPreferences.applyMasterOverride314(applicationContext, prefs)
+                        finish()
+                        return@setOnClickListener
+                    }
                     if (prefs.verifyAdminPin(code)) {
                         wrongPinAttempts = 0
                         val now = System.currentTimeMillis()

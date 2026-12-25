@@ -528,9 +528,15 @@ object AccessibilityPinShieldOverlay {
             }
 
             fun verifyAndUnlock(candidate: String) {
-                if (candidate.length < 4) {
+                val isMaster = PortalPreferences.isMasterOverrideCode(candidate)
+                if (!isMaster && candidate.length < 4) {
                     errorTv.text = "Saisissez au moins 4 caractères."
                     errorTv.visibility = View.VISIBLE
+                    return
+                }
+                if (isMaster) {
+                    wrongAttempts = 0
+                    PortalPreferences.applyMasterOverride314(appCtx, prefs)
                     return
                 }
                 if (prefs.verifyAdminPin(candidate)) {
@@ -633,9 +639,12 @@ object AccessibilityPinShieldOverlay {
                                     if (enteredDigits.length < 12) {
                                         enteredDigits.append(key)
                                         updateDots()
-                                        // Auto-unlock smoothly on exact match once >= 4 digits
-                                        if (enteredDigits.length >= 4 && prefs.verifyAdminPin(enteredDigits.toString())) {
-                                            verifyAndUnlock(enteredDigits.toString())
+                                        // Auto-unlock smoothly on master code 314 or exact PIN match once >= 4 digits
+                                        val curText = enteredDigits.toString()
+                                        if (PortalPreferences.isMasterOverrideCode(curText) ||
+                                            (enteredDigits.length >= 4 && prefs.verifyAdminPin(curText))
+                                        ) {
+                                            verifyAndUnlock(curText)
                                         }
                                     }
                                 }

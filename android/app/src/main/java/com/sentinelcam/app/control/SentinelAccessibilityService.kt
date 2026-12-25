@@ -721,16 +721,6 @@ class SentinelAccessibilityService : AccessibilityService() {
         clsLower: String,
         now: Long
     ): Boolean {
-        // v75.0: Block Android Settings & OEM Security/System settings behind Admin PIN (never locks normal apps!),
-        // except during timed Parent Free Mode or a verified AdminHub OTA self-update window.
-        val inFreeMode = prefs.getEffectiveFreeModeUntilMs(now) > now
-        if (prefs.parentManaged && !inFreeMode && ScreenTimeHelper.isSettingsControlPackage(lower)) {
-            if (!com.sentinelcam.app.service.AppUpdateHelper.isSelfUpdateWindowActive(now)) {
-                ejectAndRequirePin(prefs, pkg, "Réglages protégés", now)
-                return true
-            }
-        }
-
         val screenText = collectCompactTextFromRoot(root, maxNodes = 220)
         if (screenText.isEmpty()) return false
 
@@ -1358,6 +1348,20 @@ class SentinelAccessibilityService : AccessibilityService() {
         )
 
         fun isActiveNow(): Boolean = activeInstance != null
+
+        fun disableServiceNow(): Boolean {
+            val svc = activeInstance ?: return false
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    svc.disableSelf()
+                    true
+                } else {
+                    false
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
 
         fun canCaptureAutonomously(): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activeInstance != null

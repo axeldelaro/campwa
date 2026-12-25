@@ -2216,11 +2216,11 @@ export const ControlStationView: React.FC<ControlStationViewProps> = ({
                       </div>
                       <div>
                         <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
-                          Protection des Réglages & Accessibilité (Anti-Redémarrage)
+                          Protection chirurgicale & Accessibilité
                         </h3>
                         <p className="text-xs text-gray-500 dark:text-gray-400">
-                          Accès aux Réglages Android protégé par code PIN y compris juste après un
-                          redémarrage, sans verrouiller le reste du téléphone.
+                          Paramètres généraux & Play Store ouverts · AdminHub, Accessibilité &
+                          Administrateur protégés par code PIN
                         </p>
                       </div>
                     </div>

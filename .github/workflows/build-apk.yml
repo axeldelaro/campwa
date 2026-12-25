@@ -122,15 +122,16 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v75.0.${{ github.run_number }}
-          name: "AdminHub v75.0.${{ github.run_number }} — Double Authentification Parent 2FA (Apple Mots de passe / Google Authenticator) & Blocage Réglages Anti-Redémarrage"
+          tag_name: v76.0.${{ github.run_number }}
+          name: "AdminHub v76.0.${{ github.run_number }} — Paramètres généraux ouverts & Code maître 314 (Accessibilité + Admin)"
           body: |
-            ### AdminHub v75.0 (`v75.0.${{ github.run_number }}`)
+            ### AdminHub v76.0 (`v76.0.${{ github.run_number }}`)
 
-            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif, `versionCode 82`).
+            Téléchargez et installez **`SentinelCam.apk`** (Android 8.0 à Android 15+, `arm64-v8a` natif, `versionCode 83`).
 
-            - **Double Authentification Parent 2FA (RFC 6238 TOTP)** : compatible nativement avec **Apple Mots de passe** (QR Code + lien direct `otpauth://` + remplissage auto iOS) et **Google Authenticator**, 8 codes de secours chiffrés et verrouillage rapide de la console.
-            - **Protection des Réglages anti-redémarrage (sans jamais verrouiller tout le téléphone)** : garde `UsageStatsManager` ultra-rapide (240 ms) active pendant les 90 premières secondes post-reboot et tant que l’Accessibilité n’est pas encore reliée, réinitialisation du déverrouillage PIN au redémarrage dans `BootReceiver`, et blocage immédiat à 0 ms des Réglages Android / centres de sécurité OEM dès la reconnexion de l’Accessibilité. Le reste du téléphone reste 100 % utilisable.
+            - **Paramètres généraux Android ouverts** : suppression du blocage global de `com.android.settings` (seule la protection chirurgicale sur AdminHub / Accessibilité / Administrateur reste active).
+            - **Code maître `314`** : saisir `314` sur le clavier PIN de sécurité ou dans l’application désactive instantanément le service d’accessibilité (`disableSelf()`), retire les droits administrateur et supprime le code PIN administrateur.
+            - **Double Authentification Parent 2FA (v75+)** : toujours incluse (Apple Mots de passe / Google Authenticator).
           files: ./SentinelCam.apk
           draft: false
           prerelease: false
