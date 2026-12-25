@@ -943,7 +943,6 @@ class SentinelNativePlugin : Plugin() {
             return
         }
         if (prefs.adminProtectionEnabled && prefs.hasAdminPin()) {
-            val pin = call.getString("adminPin") ?: ""
             if (!prefs.verifyAdminPin(pin)) {
                 call.reject("Code administrateur requis pour arrêter le service.")
                 return
@@ -1020,7 +1019,6 @@ class SentinelNativePlugin : Plugin() {
             call.reject("Pacte Geo-Vault scellé : impossible de retirer les droits administrateur hors zone.")
             return
         }
-        val pin = call.getString("pin") ?: ""
         if (prefs.hasAdminPin() && !prefs.verifyAdminPin(pin)) {
             call.reject("Code administrateur incorrect.")
             return
